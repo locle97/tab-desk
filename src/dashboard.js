@@ -1131,7 +1131,7 @@ async function start() {
   if (PANEL) {
     await ASST.initAssistants({
       esc, toast, fav, siteName, renderMain: () => renderMain(), getModel: () => model, aiState: () => AIUI.aiState(),
-      openFullPage: () => openFullPage(), openSettings: () => AIUI.openAiSettings(),
+      openFullPage: () => openFullPage(), openSettings: () => AIUI.openAiSettings(), checkAll: o => AIUI.checkAll(o),
       activateTab: t => perform(() => A.activateTab(t)), focusGroup: g => doFocus(g),
     }).then(() => { assistantsReady = true; }, e => console.error('Assistants failed to start', e));
   }

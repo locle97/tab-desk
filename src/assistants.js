@@ -24,6 +24,7 @@ const IC = {
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>',
   bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
   bellOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.5 4.6 1.1 6M17 17H3s3-2 3-9c0-.8.2-1.6.4-2.3"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg>',
   expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>',
 };
 const KIND_COLOR = { action: 'var(--g-red)', update: 'var(--g-blue)', done: 'var(--g-green)' };
@@ -37,6 +38,9 @@ let mode = (() => { try { return localStorage.getItem(MODE_KEY) || 'assistants';
 const running = new Map(); // group key → { ctrl, text }
 const openedSeen = new Map(); // group key → when you last looked, before this visit
 let draft = '';
+let check = null;     // the running Check all: { done, total, stop }
+let lastCheck = null; // the last finished one: { at, ...result }
+const LAST_CHECK_KEY = 'assistantLastCheck';
 
 const esc = s => ctx.esc(s);
 const cvar = c => `var(--g-${c || 'grey'})`;
@@ -56,7 +60,8 @@ export function setMode(m) {
 
 export async function initAssistants(c) {
   ctx = c;
-  const r = await chrome.storage.local.get([ALERTS_KEY, SEEN_KEY, CHATS_KEY, ASSISTANT_SETTINGS_KEY]);
+  const r = await chrome.storage.local.get([ALERTS_KEY, SEEN_KEY, CHATS_KEY, ASSISTANT_SETTINGS_KEY, LAST_CHECK_KEY]);
+  lastCheck = r[LAST_CHECK_KEY] || null;
   alerts = r[ALERTS_KEY] || [];
   seen = r[SEEN_KEY] || {};
   chats = r[CHATS_KEY] || {};
@@ -134,8 +139,54 @@ function homeView() {
       <button role="tab" type="button" aria-selected="${seg === 'inbox'}" data-as="seg" data-seg="inbox">Inbox ${need.length ? `<span class="as-pill">${need.length}</span>` : ''}</button>
       <button role="tab" type="button" aria-selected="${seg === 'agents'}" data-as="seg" data-seg="agents">Assistants <span class="as-pill quiet">${gs.length}</span></button>
     </div>
+    ${checkBar(gs)}
     <div class="as-scroll">${body}</div>
   </div>`;
+}
+
+/** Check all: one button that checks every group's tabs, its progress, and what the last check found. */
+function checkBar(gs) {
+  if (check) {
+    const pct = check.total ? Math.round((check.done / check.total) * 100) : 0;
+    return `<div class="as-check running" role="status">
+      <div class="as-check-row"><span class="as-check-text">Checking ${check.done} of ${check.total} tab${check.total === 1 ? '' : 's'} in ${gs.length} group${gs.length === 1 ? '' : 's'}…</span>
+        <button class="btn sm ghost" type="button" data-as="check-stop">Stop</button></div>
+      <div class="as-progress"><i style="width:${pct}%"></i></div>
+    </div>`;
+  }
+  const tabs = gs.reduce((n, g) => n + g.tabs.length, 0);
+  return `<div class="as-check">
+    <div class="as-check-row"><span class="as-check-text">${lastCheck ? checkResult(lastCheck) : 'Check every group now instead of waiting for the next refresh.'}</span>
+      <button class="btn sm" type="button" data-as="check-all" ${gs.length && ctx.aiState().settings.enabled ? '' : 'disabled'} title="Read every tab in every group and summarize the ones that changed. Unchanged pages make no AI call.">${IC.refresh}Check all ${tabs}</button></div>
+  </div>`;
+}
+function checkResult(r) {
+  const when = Date.now() - r.at < 60000 ? 'just now' : `${ago(Date.now() - r.at)} ago`;
+  const bits = [`${r.changed} changed`];
+  if (r.needYou) bits.push(`${r.needYou} need${r.needYou === 1 ? 's' : ''} you`);
+  if (r.failed) bits.push(`${r.failed} failed`);
+  let t = `${r.stopped ? 'Stopped after checking' : 'Checked'} ${r.done} tab${r.done === 1 ? '' : 's'} ${when}: ${bits.join(', ')}.`;
+  if (r.skipped) t += ` Skipped ${r.skipped} page${r.skipped === 1 ? '' : 's'} Tab Desk can’t read (like chrome:// pages).`;
+  return esc(t);
+}
+
+function startCheck() {
+  if (check) return;
+  let paint = 0;
+  const repaint = () => { if (!paint) paint = requestAnimationFrame(() => { paint = 0; if (active()) ctx.renderMain(); }); };
+  const job = ctx.checkAll({
+    onStart: r => { check = { ...r, stop: () => job.stop() }; repaint(); },
+    onProgress: r => { if (check) { check.done = r.done; check.total = r.total; repaint(); } },
+  });
+  job.promise.then(r => {
+    check = null;
+    if (r) {
+      lastCheck = { at: Date.now(), ...r };
+      chrome.storage.local.set({ [LAST_CHECK_KEY]: lastCheck }).catch(() => {});
+      ctx.toast(r.needYou ? `${r.needYou} need${r.needYou === 1 ? 's' : ''} you. See the Inbox.` : r.changed ? `${r.changed} tab${r.changed === 1 ? '' : 's'} changed. Nothing needs you.` : 'Nothing changed.');
+    }
+    if (active()) ctx.renderMain();
+  });
 }
 
 /** A line under an empty Inbox when the AI that makes alerts isn't running. */
@@ -291,6 +342,8 @@ function onClick(e) {
     case 'classic': setMode('tabs'); break;
     case 'full': ctx.openFullPage(); break;
     case 'settings': ctx.openSettings(); break;
+    case 'check-all': startCheck(); break;
+    case 'check-stop': check?.stop(); break;
     case 'notify': {
       settings = { ...settings, notify: !settings.notify };
       chrome.storage.local.set({ [ASSISTANT_SETTINGS_KEY]: settings });
