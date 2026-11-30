@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   diffInsights, mergeAlerts, resolveAlert, wakeSnoozed, openAlerts, needsYou, badgeText, inboxOrder,
-  chatPrompt, linkCitations, digest, tabsForPrompt, trimChat, CHAT_MAX, ALERT_TTL, ago, headFor,
+  chatPrompt, linkCitations, citeLabels, digest, tabsForPrompt, trimChat, CHAT_MAX, ALERT_TTL, ago, headFor,
 } from '../src/lib/assistant-core.js';
 
 const U = 'https://github.com/acme/app/pull/1';
@@ -96,11 +96,20 @@ test('chatPrompt numbers the tabs, lists open changes and the conversation, and 
   assert.match(user, /User: hi\nYou: hello\n\nUser: What's new\?$/);
 });
 
-test('linkCitations turns [n] into tab buttons only for real tab numbers', () => {
-  const out = linkCitations('<p>See [1] and [3], not [0].</p>', 2);
-  assert.match(out, /data-n="1"/);
-  assert.doesNotMatch(out, /data-n="3"/);
-  assert.match(out, /\[3\]/);
+test('citations are named after the tab\'s site, or its title when two cited tabs share a site', () => {
+  const site = u => new URL(u).hostname.replace(/^www\./, '');
+  const cites = citeLabels([
+    { title: 'Fix login #12', url: 'https://github.com/a/b/pull/12' },
+    { title: 'Neon console', url: 'https://console.neon.tech/x' },
+    { title: 'Docs <draft>', url: 'https://www.notion.so/d' },
+    { title: 'Admin nav', url: 'http://localhost:3000/admin' },
+    { title: 'Dashboard', url: 'http://localhost:3000/dash' },
+  ], site);
+  assert.deepEqual(cites.map(c => c.label), ['github.com', 'console.neon.tech', 'notion.so', 'Admin nav', 'Dashboard']);
+  const out = linkCitations('<p>See [1] and [3], not [9] or [0].</p>', cites);
+  assert.match(out, /data-url="https:\/\/github.com\/a\/b\/pull\/12" title="Fix login #12">github.com<\/button>/);
+  assert.match(out, /title="Docs &lt;draft&gt;">notion.so</);
+  assert.match(out, /\[9\]/);
   assert.match(out, /\[0\]/);
 });
 

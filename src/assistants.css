@@ -80,7 +80,7 @@ body.panel .main.as-mode { overflow: hidden; padding: 0; display: flex; flex-dir
 .as-m.user .as-ts { text-align: right; }
 .as-m.bot .as-ts { grid-column: 2; }
 .as-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
-.as-cite { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; margin: 0 1px; border: 0; border-radius: 5px; background: color-mix(in srgb, var(--focus) 14%, transparent); color: var(--focus); font-size: 11px; font-weight: 600; vertical-align: 1px; font-variant-numeric: tabular-nums; }
+.as-cite { display: inline-block; max-width: 100%; height: 19px; line-height: 19px; padding: 0 6px; margin: 0 1px; border: 0; border-radius: 5px; background: color-mix(in srgb, var(--focus) 14%, transparent); color: var(--focus); font-size: 11.5px; font-weight: 600; vertical-align: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .as-cite:hover { background: var(--focus); color: var(--surface); }
 .as-digest { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-top: 4px; background: var(--surface); }
 .as-ditem { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 9px 12px; }

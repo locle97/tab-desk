@@ -8,10 +8,10 @@
 // The classic dashboard of group cards is one click away (and remembered).
 
 import * as AI from './lib/ai.js';
-import { CLOUDS, effectiveStatus, groupKey, renderSummary, STATUSES } from './lib/ai-core.js';
+import { CLOUDS, effectiveStatus, groupKey, insightKey, renderSummary, STATUSES } from './lib/ai-core.js';
 import {
   ALERTS_KEY, SEEN_KEY, CHATS_KEY, ASSISTANT_SETTINGS_KEY, DEFAULT_ASSISTANT_SETTINGS, KINDS,
-  openAlerts, needsYou, inboxOrder, digest, chatPrompt, linkCitations, tabsForPrompt, trimChat, ago,
+  openAlerts, needsYou, inboxOrder, digest, chatPrompt, linkCitations, citeLabels, tabsForPrompt, trimChat, ago,
 } from './lib/assistant-core.js';
 
 const MODE_KEY = 'tabdesk.panelMode';
@@ -192,7 +192,7 @@ function chatView(g) {
   let h = '';
   h += `<div class="as-m bot">${av(g)}<div class="as-b">${digestHtml(g, d, since)}</div></div>`;
   for (const m of msgs) h += msgHtml(g, m);
-  if (run) h += `<div class="as-m bot" data-live>${av(g)}<div class="as-b">${run.text ? answerHtml(g, run.text) : '<span class="as-typing"><i></i><i></i><i></i></span>'}</div></div>`;
+  if (run) h += `<div class="as-m bot" data-live>${av(g)}<div class="as-b">${run.text ? answerHtml(run.text, run.cites) : '<span class="as-typing"><i></i><i></i><i></i></span>'}</div></div>`;
   return `<div class="as-screen">
     ${header(`<button class="icon-btn" type="button" data-as="home" aria-label="Back to assistants">${IC.back}</button>
       ${av(g, 'as-av-lg')}
@@ -231,9 +231,10 @@ function msgHtml(g, m) {
     return `<div class="as-m bot">${av(g)}<div class="as-b"><p>To answer, I send this group’s tab titles, addresses and summaries to ${esc(name)}. You’ll only be asked once.</p>
       <div class="as-row"><button class="btn sm primary" type="button" data-as="consent">Send to ${esc(name)}</button><button class="btn sm ghost" type="button" data-as="settings">Settings</button></div></div></div>`;
   }
-  return `<div class="as-m bot${m.error ? ' err' : ''}">${av(g)}<div class="as-b">${m.error ? `<p>${esc(m.text)}</p>` : answerHtml(g, m.text, m.n)}</div><div class="as-ts">${whenOf(m.at)}${m.stopped ? ' · stopped' : ''}</div></div>`;
+  return `<div class="as-m bot${m.error ? ' err' : ''}">${av(g)}<div class="as-b">${m.error ? `<p>${esc(m.text)}</p>` : answerHtml(m.text, m.cites || citesFor(g))}</div><div class="as-ts">${whenOf(m.at)}${m.stopped ? ' · stopped' : ''}</div></div>`;
 }
-const answerHtml = (g, text, n = g.tabs.length) => linkCitations(renderSummary(text), n);
+const citesFor = g => citeLabels(g.tabs.map(t => ({ title: t.title, url: urlOf(t) })), ctx.siteName);
+const answerHtml = (text, cites) => linkCitations(renderSummary(text), cites);
 
 function tabsView(g) {
   const f = view.filter || 'all';
@@ -319,8 +320,10 @@ function onClick(e) {
       });
       break; }
     case 'cite': {
-      const n = +el.dataset.n;
-      if (g?.tabs[n - 1]) ctx.activateTab(g.tabs[n - 1]);
+      // Cited by address, so it still works after the group's tabs moved; reopen the page if it was closed.
+      const url = el.dataset.url;
+      const t = groups().flatMap(x => x.tabs).find(x => insightKey(urlOf(x)) === insightKey(url));
+      if (t) ctx.activateTab(t); else if (/^https?:/.test(url)) chrome.tabs.create({ url });
       break; }
     case 'open-tab': {
       const t = g?.tabs.find(x => x.id === +el.dataset.tid);
@@ -359,6 +362,7 @@ async function ask(g, question) {
   running.set(k, run);
   ctx.renderMain();
   const tabs = tabsForPrompt(g.tabs, url => AI.tabInsight(url));
+  run.cites = citeLabels(tabs, ctx.siteName);
   const prompt = chatPrompt({ name: g.name, tabs, alerts: openAlerts(alerts, g.name), history, question, lang: navigator.language?.slice(0, 2) || 'en', seenAt: openedSeen.get(k) || 0 });
   let paint = 0;
   try {
@@ -370,9 +374,9 @@ async function ask(g, question) {
         paint = requestAnimationFrame(() => { paint = 0; paintLive(g, run.text); });
       },
     });
-    pushMsg(k, { role: 'assistant', text: String(out || run.text).trim() || '(no answer)', at: Date.now(), n: tabs.length });
+    pushMsg(k, { role: 'assistant', text: String(out || run.text).trim() || '(no answer)', at: Date.now(), cites: run.cites });
   } catch (err) {
-    if (err?.name === 'AbortError') pushMsg(k, { role: 'assistant', text: run.text || 'Stopped.', at: Date.now(), n: tabs.length, stopped: true });
+    if (err?.name === 'AbortError') pushMsg(k, { role: 'assistant', text: run.text || 'Stopped.', at: Date.now(), cites: run.cites, stopped: true });
     else if (err?.code === 'consent') pushMsg(k, { role: 'assistant', consent: true, text: '', at: Date.now() });
     else pushMsg(k, { role: 'assistant', error: true, text: err?.message || String(err), at: Date.now() });
   } finally {
@@ -389,6 +393,6 @@ function paintLive(g, text) {
   if (!live) return;
   const box = live.closest('.as-msgs');
   const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-  live.innerHTML = answerHtml(g, text);
+  live.innerHTML = answerHtml(text, running.get(keyOf(g))?.cites || citesFor(g));
   if (atEnd) box.scrollTop = box.scrollHeight;
 }

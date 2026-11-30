@@ -177,13 +177,29 @@ export function ago(ms) {
 }
 
 /**
- * Turn [n] citations in rendered answer HTML into buttons that open that tab. `count` is how many tabs
- * were in the prompt; numbers outside 1..count stay as text.
+ * What each tab is called where the answer cites it: its site name, so you can tell at a glance what
+ * the assistant is talking about. When several cited tabs share a site, their (short) titles tell them apart.
+ * tabs: [{ title, url }]; siteOf(url) → "github.com". Returns [{ label, title, url }] in tab order.
  */
-export function linkCitations(html, count) {
+export function citeLabels(tabs, siteOf) {
+  const sites = tabs.map(t => siteOf(t.url) || shortTitle(t.title, 24) || 'tab');
+  const count = new Map();
+  for (const s of sites) count.set(s, (count.get(s) || 0) + 1);
+  return tabs.map((t, i) => ({
+    label: count.get(sites[i]) > 1 && t.title ? shortTitle(t.title, 28) : sites[i],
+    title: t.title || t.url, url: t.url,
+  }));
+}
+
+/**
+ * Turn [n] citations in rendered answer HTML into buttons named after that tab (see citeLabels) that
+ * open it. Numbers that aren't a cited tab stay as text. Labels are escaped here.
+ */
+export function linkCitations(html, cites) {
+  const e = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   return String(html).replace(/\[(\d{1,3})\]/g, (m, n) => {
-    const i = +n;
-    return i >= 1 && i <= count ? `<button class="as-cite" type="button" data-as="cite" data-n="${i}" title="Open tab ${i}">${i}</button>` : m;
+    const c = cites[+n - 1];
+    return c ? `<button class="as-cite" type="button" data-as="cite" data-url="${e(c.url)}" title="${e(c.title)}">${e(c.label)}</button>` : m;
   });
 }
 
