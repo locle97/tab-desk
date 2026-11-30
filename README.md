@@ -2,7 +2,12 @@
 
 A Chrome extension page for people who keep many tab groups open. It replaces squinting at the tab strip with:
 
-- **Side panel.** Clicking the toolbar icon (or `Alt+Shift+D`) opens Tab Desk in Chrome's side panel, so you can keep an eye on every group's progress while you work in one tab. It shows the dashboard cards in one column: each group's status pill and status bar, its summary, its first tabs with their status edges and summaries, and the Inbox. Statuses update live as summaries finish, whether they run in the panel or in the full page. Click a tab to switch to it; click a status edge to change it. Drag tabs and cards to reorder them, as on the full page. On top: the counts, **Full dashboard** (opens or focuses the full Tab Desk page), the sort menu, *Summarize all*, search and settings. Clicking a group's name, *Open details* or the Inbox opens that view in the full page. The panel stays open as you switch tabs.
+- **Assistants (side panel).** Each tab group is an assistant that watches its tabs, so you chat with your work instead of managing tabs. The side panel opens on them:
+  - **Inbox.** What changed in any group, with what needs you first. A tab that starts needing you (its status becomes *Need action*), a run that finishes (*Working* to *Idle*) and a page whose summary changed each make one card, with **Review** (switches to the tab), **Ask** (asks that group's assistant about it) and **Snooze 1 h** or **Dismiss**. A card closes by itself when the page no longer needs you. Things that need you also show as a count on the toolbar icon and as a Chrome notification (turn notifications off with the bell). Statuses you set by hand never make an alert, and a page summarized for the first time only does when it needs you.
+  - **Assistants.** One row per group with what needs you. Open one to chat: it starts with a digest of what changed since you last looked (made without a model), and you can ask anything (*What's new?*, *What needs me?*, *Summarize everything*, *What can I close?*). Questions go to the engine picked in Settings (the cloud you chose, or Chrome's on-device Prompt API) with the group's tab titles, addresses, statuses and summaries; nothing else is read for the chat. Answers cite tabs as numbers you can click to switch to that tab. Before the first cloud chat, Tab Desk asks once. Chats are kept on this device (the last 40 messages per group).
+  - **Tabs.** The *N tabs* button in a chat lists the tabs that assistant watches, with their status and summary. To add a tab, put it in the group.
+  - Alerts come from the summaries and statuses that the automatic refresh already writes, so they need AI summaries on with page access. The group cards (below) are one click away (the cards icon), and the panel remembers which view you used last.
+- **Side panel.** Clicking the toolbar icon (or `Alt+Shift+D`) opens Tab Desk in Chrome's side panel, so you can keep an eye on every group's progress while you work in one tab. It opens on the assistants (above); the cards icon there switches to the dashboard cards in one column: each group's status pill and status bar, its summary, its first tabs with their status edges and summaries, and the Inbox. Statuses update live as summaries finish, whether they run in the panel or in the full page. Click a tab to switch to it; click a status edge to change it. Drag tabs and cards to reorder them, as on the full page. On top: the counts, **Assistants** (back to the Inbox and chats), **Full dashboard** (opens or focuses the full Tab Desk page), the sort menu, *Summarize all*, search and settings. Clicking a group's name, *Open details* or the Inbox opens that view in the full page. The panel stays open as you switch tabs.
   - The full page opens from the panel, from the icon's right-click menu (*Open full dashboard*), or with `Alt+Shift+F`. On the full page, the panel icon at the right of the header opens the side panel.
   - When the full page is open, it runs the automatic summaries, so the panel doesn't do the same work twice.
 - **Dashboard.** Every open tab group on one page as a grid of cards, so you can keep track of several projects at once.
@@ -51,7 +56,7 @@ Most actions can be undone from the toast that follows them.
 2. Click **Load unpacked** and choose the `src/` folder.
 3. Click the Tab Desk toolbar icon, or press `Alt+Shift+D`, to open the side panel. `Alt+Shift+F` opens the full page, and `Alt+Shift+K` opens it with the palette ready. Right-click the icon for *Open full dashboard*. You can change the shortcuts at `chrome://extensions/shortcuts`.
 
-Requires Chrome 121 or later (AI summaries on-device need Chrome 138+). Permissions: `tabs` and `tabGroups` to read and manage tabs, `storage` for saved workspaces and settings, `favicon` to show site icons, `scripting` to read the text of a page you summarize, `sidePanel` for the side panel, `contextMenus` for the icon's right-click menu. Access to page content (`<all_urls>`), to the Gemini API and to the Claude API, and `nativeMessaging` (to talk to the Claude Code helper) are optional and only requested when you first use them.
+Requires Chrome 121 or later (AI summaries on-device need Chrome 138+). Permissions: `tabs` and `tabGroups` to read and manage tabs, `storage` for saved workspaces and settings, `favicon` to show site icons, `scripting` to read the text of a page you summarize, `sidePanel` for the side panel, `contextMenus` for the icon's right-click menu, `notifications` for assistant alerts that need you, `alarms` to bring snoozed alerts back. Access to page content (`<all_urls>`), to the Gemini API and to the Claude API, and `nativeMessaging` (to talk to the Claude Code helper) are optional and only requested when you first use them.
 
 ### Claude Code helper
 
@@ -75,7 +80,7 @@ No build step. The code is plain ES modules:
 | Path | What it does |
 | --- | --- |
 | `src/manifest.json` | Manifest V3 |
-| `src/background.js` | Makes the toolbar icon open the side panel; opens or focuses the full Tab Desk page; collapses other groups on tab switch when that setting is on |
+| `src/background.js` | Makes the toolbar icon open the side panel; opens or focuses the full Tab Desk page; collapses other groups on tab switch when that setting is on; turns summary and status changes into assistant alerts, the badge and notifications |
 | `src/dashboard.html`, `.css`, `.js` | The Tab Desk page |
 | `src/panel.html` | The side panel: the same page and code in a compact, dashboard-only mode |
 | `src/lib/model.js` | Pure helpers: building the view model, duplicates, site grouping, fuzzy search |
@@ -86,6 +91,8 @@ No build step. The code is plain ES modules:
 | `src/lib/ai-core.js` | Pure AI helpers: settings, instructions, engine choice, prompts, Gemini and Claude requests and stream parsing, safe Markdown rendering |
 | `src/lib/ai.js` | AI engines: on-device Summarizer API, Gemini API, Claude API, Claude Code through the helper, page text extraction, cache |
 | `src/ai-ui.js` | Summarize buttons, summary cards, AI settings and instruction dialogs |
+| `src/assistants.js`, `.css` | The side panel's assistants: Inbox, assistant list, chat and watched tabs |
+| `src/lib/assistant-core.js` | Pure helpers for assistants: alerts from insight changes, merging and snoozing alerts, the chat prompt, citations |
 | `native-host/` | The Claude Code helper (a Node.js native messaging host that runs `claude -p`) and its install scripts for macOS, Linux and Windows |
 
 ```sh

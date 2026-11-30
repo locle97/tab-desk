@@ -339,7 +339,74 @@ try {
   panel.on('console', m => { if (m.type() === 'error') errors.push(`panel: ${m.text()}`); });
   await panel.setViewportSize({ width: 380, height: 760 });
   await panel.goto(`chrome-extension://${extId}/panel.html`);
+
+  // Assistants: the panel opens on the Inbox; every tab group is an assistant.
+  await panel.waitForSelector('.as-screen .as-seg');
+  assert.match(await panel.textContent('.as-empty'), /Nothing needs you/);
+  await panel.click('[data-as=seg][data-seg=agents]');
+  const groupNames = await page.$$eval('.card:not(.inbox) .card-name', ns => ns.map(n => n.textContent));
+  assert.deepEqual(await panel.$$eval('.as-agent .as-name', ns => ns.map(n => n.textContent)), groupNames);
+  step('side panel opens on the assistants: Inbox, and one assistant per tab group');
+
+  // A page in a group starts needing you: the background makes an alert, a badge and keeps one card per page.
+  const watched = await panel.evaluate(async () => {
+    const tabs = await chrome.tabs.query({});
+    const t = tabs.find(x => x.groupId !== -1 && /\/pr\/1284$/.test(x.url));
+    const g = await chrome.tabGroups.get(t.groupId);
+    const url = t.url;
+    const ins = (await chrome.storage.local.get('aiTabInsights')).aiTabInsights || {};
+    ins[url] = { summary: 'Checks are running.', status: 'working', at: 1, checkedAt: 1 };
+    await chrome.storage.local.set({ aiTabInsights: ins });
+    await new Promise(r => setTimeout(r, 300));
+    ins[url] = { summary: 'Maya asked for changes on the retry logic.', status: 'action', at: 2, checkedAt: 2 };
+    await chrome.storage.local.set({ aiTabInsights: ins });
+    return { url, tabId: t.id, group: g.title };
+  });
+  await panel.click('[data-as=seg][data-seg=inbox]');
+  await panel.waitForSelector('.as-alert');
+  assert.equal(await panel.$$eval('.as-alert', n => n.length), 1);
+  assert.match(await panel.textContent('.as-alert'), new RegExp(`${watched.group}[\\s\\S]*Needs you[\\s\\S]*needs you[\\s\\S]*Maya asked for changes`));
+  assert.equal(await sw.evaluate(() => chrome.action.getBadgeText({})), '1');
+  if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'assistants-inbox.png') });
+  step('a tab that starts needing you shows in the Inbox with a badge on the toolbar icon');
+
+  // Ask: opens the chat with the digest; with no AI engine here, the answer says how to set one up.
+  await panel.click('.as-alert [data-as=ask]');
+  await panel.waitForSelector('.as-msgs .as-digest');
+  assert.match(await panel.textContent('.as-msgs'), /1 thing changed, and 1 needs you/);
+  await panel.waitForSelector('.as-m.bot.err, .as-m.bot [data-as=consent]');
+  assert.match(await panel.textContent('.as-m.user'), /Tell me more about this/);
+  await panel.fill('#asInput', 'Anything else?');
+  await panel.keyboard.press('Enter');
+  await panel.waitForFunction(() => document.querySelectorAll('.as-m.user').length === 2 && !document.querySelector('[data-live]'));
+  step('chat opens with a digest of what changed and sends questions');
+
+  // The tabs this assistant watches are one click away.
+  await panel.click('[data-as=tabs]');
+  await panel.waitForSelector('.as-tabs');
+  assert.ok(await panel.$$eval('.as-tab', n => n.length) >= 2);
+  assert.match(await panel.textContent('.as-tabs'), /Need action/);
+  await panel.click('[data-as=chat]');
+  await panel.waitForSelector('.as-msgs');
+  step('tab view lists the watched tabs with their status');
+
+  // Review: switches to the tab and clears the alert and the badge.
+  await panel.click('.as-msgs [data-as=review]');
+  await panel.waitForFunction(id => chrome.tabs.get(id).then(t => t.active), watched.tabId);
+  for (let k = 0; k < 30 && await sw.evaluate(() => chrome.action.getBadgeText({})) !== ''; k++) await panel.waitForTimeout(100);
+  assert.equal(await sw.evaluate(() => chrome.action.getBadgeText({})), '');
+  await panel.click('[data-as=home]');
+  await panel.click('[data-as=seg][data-seg=inbox]');
+  await panel.waitForSelector('.as-done');
+  assert.equal(await panel.$$eval('.as-alert', n => n.length), 0);
+  step('Review switches to the tab and clears the alert');
+
+  // The classic group cards are one click away, and the choice is remembered.
+  await panel.click('[data-as=classic]');
   await panel.waitForSelector('.card[data-card]');
+  await panel.reload();
+  await panel.waitForSelector('.card[data-card]');
+  assert.ok(await panel.isVisible('[data-act=assistants]'));
   assert.equal(await panel.isVisible('.side'), false, 'the panel has no group sidebar');
   assert.equal(await panel.isVisible('[data-act=view]'), false, 'no grid/list toggle in the panel');
   assert.equal(await panel.evaluate(() => getComputedStyle(document.querySelector('.cards')).gridTemplateColumns.split(' ').length), 1);
