@@ -83,6 +83,8 @@ function paintSideButton() {
 
 const esc = s => ctx.esc(s);
 export const aiEnabled = () => state.settings.enabled;
+/** The AI settings and what the engines can do, for the assistants view. */
+export const aiState = () => state;
 const urlOf = t => t.url || t.pendingUrl || '';
 
 /* ---------- markup hooks used by dashboard.js ---------- */

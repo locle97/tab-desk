@@ -606,10 +606,10 @@ body.panel .side { display: none; }
 body.panel .main { padding-inline: 10px; }
 body.panel .pane { padding: 0 0 24px; }
 .panel-bar { flex-direction: column; align-items: stretch; gap: 4px; padding: 8px 0 6px; margin-bottom: 10px; }
-.panel-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.panel-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .panel-top .brand-mark { width: 18px; height: 18px; flex: none; }
 .panel-count { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.panel-top .btn.sm { height: 30px; flex: none; }
+.panel-top .btn.sm { height: 30px; flex: none; padding-inline: 8px; }
 .panel-bar .dash-tools { width: 100%; flex-wrap: nowrap; gap: 2px; }
 .panel-bar .dash-tools .grow { flex: 1; }
 .panel-bar .icon-btn { width: 30px; height: 30px; }
