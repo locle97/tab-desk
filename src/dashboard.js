@@ -6,7 +6,6 @@ import {
 import * as A from './lib/actions.js';
 import { listWorkspaces, onWorkspacesChanged } from './lib/workspaces.js';
 import * as AIUI from './ai-ui.js';
-import * as ASST from './assistants.js';
 import { statusRank, STATUSES } from './lib/ai-core.js';
 
 const SELF_URL = chrome.runtime.getURL('dashboard.html');
@@ -25,7 +24,6 @@ let selected = new Set();
 let renaming = false;
 let deferred = false;
 let fullPageOpen = false;
-let assistantsReady = false; // the side panel's assistants view has loaded its alerts and chats
 let drag = null; // what is being dragged: {kind: 'group', id} or {kind: 'tab', ids}
 const showAllTabs = new Set(); // dashboard cards opened up to list every tab
 
@@ -236,7 +234,6 @@ const ICON = {
   expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>',
   panel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>',
-  chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg>',
   go: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>',
 };
 
@@ -326,9 +323,6 @@ function urlCounts() {
 
 function renderMain() {
   if (PANEL && view.kind !== 'dashboard') view = { kind: 'dashboard' }; // e.g. after a restore or a move
-  // The side panel opens on the assistants (Inbox and chat); the group cards are one click away.
-  if (PANEL && assistantsReady && ASST.active()) { closeMenu(); ASST.renderInto($('#main')); return; }
-  if (PANEL) ASST.leave($('#main'));
   const counts = urlCounts();
   if (view.kind === 'dashboard') { $('#main').innerHTML = renderDashboard(); packCards(); return; }
   let h = '<div class="pane">';
@@ -522,7 +516,6 @@ function panelBar() {
     <div class="panel-top">
       <span class="brand-mark" aria-hidden="true"><i style="background:var(--g-blue)"></i><i style="background:var(--g-purple)"></i><i style="background:var(--g-green)"></i><i style="background:var(--g-orange)"></i></span>
       <span class="panel-count">${plural(total, 'group')} · ${plural(model.tabCount, 'tab')}</span>
-      <button class="btn sm" data-act="assistants" type="button" title="Back to the Inbox and your assistants">${ICON.chat}<span>Assistants</span></button>
       <button class="btn sm primary" data-act="open-full" type="button" title="Open the full Tab Desk page in a tab">${ICON.expand}<span>Full dashboard</span></button>
     </div>
     <div class="dash-tools">
@@ -779,7 +772,6 @@ function handleAction(act, row, e) {
     case 'sum-all': return AIUI.summarizeAll(model.groups.map(x => x.id));
     case 'search': return openPalette();
     case 'open-full': return openFullPage();
-    case 'assistants': return ASST.setMode('assistants');
     case 'open-panel': return openSidePanel();
     case 'settings': return AIUI.openAiSettings();
     case 'card-all': {
@@ -1128,13 +1120,6 @@ async function start() {
   workspaces = await listWorkspaces();
   await AIUI.initAi({ esc, toast, openModal, closeModal, render: () => render(), renderMain: () => renderMain(), tabById, groupById, openMenu, menuItem, menuLabel, allTabs: () => allTabs(model), onPainted: onAiPainted })
     .catch(e => console.error('AI summaries failed to start', e));
-  if (PANEL) {
-    await ASST.initAssistants({
-      esc, toast, fav, siteName, renderMain: () => renderMain(), getModel: () => model, aiState: () => AIUI.aiState(),
-      openFullPage: () => openFullPage(), openSettings: () => AIUI.openAiSettings(),
-      activateTab: t => perform(() => A.activateTab(t)), focusGroup: g => doFocus(g),
-    }).then(() => { assistantsReady = true; }, e => console.error('Assistants failed to start', e));
-  }
   await refresh();
   // Tab Desk always opens on the dashboard, unless the side panel asked for a view (#group=12, #inbox).
   try { localStorage.removeItem('tabdesk.home'); } catch {}

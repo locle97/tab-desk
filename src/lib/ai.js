@@ -935,36 +935,3 @@ export async function downloadLocalModel(onProgress) {
   else throw new AiError('On-device AI isn’t available on this device.', 'local');
   return true;
 }
-
-/**
- * One chat turn with an assistant (a tab group). prompt: { system, user } from chatPrompt.
- * Uses the cloud the settings pick when the group engine would (Gemini, Claude or Claude Code), else
- * Chrome's on-device Prompt API. opts: { signal, onChunk(textSoFar), group }.
- * Throws AiError with code 'consent' when the cloud is picked but you haven't agreed to send to it yet.
- */
-export async function askAssistant({ system, user }, { signal, onChunk, group = '' } = {}) {
-  const st = await engineState();
-  const engine = pickEngine('group', st.settings, st.local, st.hasKey);
-  if (engine === 'cloud') {
-    if (!cloudConsent(st.settings)) throw new AiError(`Chat sends your tabs’ summaries to ${CLOUDS[st.settings.cloud].name}.`, 'consent');
-    // streamCloud hands onChunk the whole answer so far.
-    return logged({ kind: 'chat', engine: 'cloud', cloud: st.settings.cloud, model: cloudModel(st.settings), group, system, user },
-      meter => streamCloud(st.settings, { system, user, signal, meter, onChunk }));
-  }
-  if (st.localApi !== 'prompt') throw new AiError('Chat needs Chrome’s on-device Prompt API, or a cloud engine in Settings › General › Cloud.', 'no-engine');
-  const s = await self.LanguageModel.create({ ...lmIO(), initialPrompts: [{ role: 'system', content: system }] }).catch(e => { throw gestureError(e); });
-  try {
-    return await logged({ kind: 'chat', engine: 'local', api: 'prompt', group, system, user }, async () => {
-      if (typeof s.promptStreaming !== 'function') { const out = await s.prompt(user, { signal }); onChunk?.(out); return out; }
-      let so = '';
-      for await (const c of s.promptStreaming(user, { signal })) { so = c.startsWith(so) ? c : so + c; onChunk?.(so); }
-      return so;
-    });
-  } finally { s.destroy?.(); }
-}
-
-/** Agree to send to the cloud the settings pick (the chat asks first, in the panel). */
-export async function giveCloudConsent() {
-  const s = await getSettings();
-  return saveSettings({ [consentKey(s.cloud)]: Date.now() });
-}

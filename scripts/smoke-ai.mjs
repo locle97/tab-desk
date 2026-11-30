@@ -86,10 +86,7 @@ function fakes() {
       const ev = t => `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } })}\n\n`;
       const end = 'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n';
       const fmt = body.output_config?.format;
-      const chat = /^You are the assistant for/.test(String(body.system?.[0]?.text ?? body.system ?? ''));
-      const out = chat
-        ? ev('**/pr/5** needs you [1]: the page asks for a review. ') + ev('\n- /alpha is idle [2]\n- Nothing else changed.')
-        : fmt && fmt.schema.required.includes('status')
+      const out = fmt && fmt.schema.required.includes('status')
         ? ev('{"facts": "", "summary": "A cloud tab sentence from Claude. Extra.", ') + ev('"status": "idle"}')
         : fmt ? ev('{"summary": "A field sentence from Claude."}')
         : ev('This group is about **Claude** testing. ') + ev('Extra sentence.');
@@ -471,7 +468,6 @@ try {
   await panel.setViewportSize({ width: 380, height: 700 });
   panel.on('pageerror', e => errors.push(`panel: ${e.message}`));
   await panel.goto(`chrome-extension://${extId}/panel.html`);
-  await panel.click('[data-as=classic]'); // the panel opens on the assistants; these checks are about the group cards
   await panel.waitForSelector('.card:has-text("Research") .ai-gtext');
   assert.match(await panel.textContent('.card:has-text("Research") .card-head'), /Need action/);
   assert.equal(await panel.locator('.card-tab:has-text("/pr/5") .ai-edge.st-action').count(), 1);
@@ -596,43 +592,6 @@ try {
   assert.ok(saved.claudeConsentAt > 0 && saved.cloudConsentAt > 0);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'ai-claude.png') });
   step('Claude Haiku as the cloud: own key and consent, tab summary + status and group sentence from the Claude API');
-
-  // Chat with an assistant (a tab group) in the side panel: the tabs' summaries go to Claude, the answer
-  // streams in, and [n] citations open that tab.
-  {
-    const chatPanel = await ctx.newPage();
-    chatPanel.on('pageerror', e => errors.push(`panel: ${e.message}`));
-    await chatPanel.setViewportSize({ width: 380, height: 700 });
-    await chatPanel.goto(`chrome-extension://${extId}/panel.html`);
-    await chatPanel.click('[data-act=assistants]');
-    await chatPanel.click('[data-as=seg][data-seg=agents]');
-    await chatPanel.click('.as-agent:has-text("Research")');
-    await chatPanel.waitForSelector('.as-msgs');
-    await chatPanel.click('[data-as=say][data-say="What needs me?"]');
-    await chatPanel.waitForFunction(() => document.querySelectorAll('.as-m.bot .as-cite').length === 2 && !document.querySelector('[data-live]'));
-    assert.match(await chatPanel.textContent('.as-m.bot:last-of-type'), /\/pr\/5 needs you/);
-    const cf = await chatPanel.evaluate(() => window.__ai.fetches.at(-1));
-    assert.equal(cf.url, 'https://api.anthropic.com/v1/messages');
-    const sys = String(cf.body.system?.[0]?.text ?? cf.body.system);
-    assert.match(sys, /You are the assistant for "Research"/);
-    assert.match(cf.body.messages[0].content, /\[1\] .*\n.*\n {4}Status: /);
-    assert.match(cf.body.messages[0].content, /User: What needs me\?$/);
-    if (SHOTS) await chatPanel.screenshot({ path: join(SHOTS, 'assistants-chat.png') });
-    const target = await chatPanel.evaluate(async () => {
-      const tabs = await chrome.tabs.query({});
-      const g = (await chrome.tabGroups.query({})).find(x => x.title === 'Research');
-      return tabs.filter(t => t.groupId === g.id)[0].id;
-    });
-    await chatPanel.click('.as-m.bot .as-cite >> nth=0');
-    await chatPanel.waitForFunction(id => chrome.tabs.get(id).then(t => t.active), target);
-    // The conversation is kept: it shows again after a reload.
-    await chatPanel.reload();
-    await chatPanel.click('[data-as=seg][data-seg=agents]');
-    await chatPanel.click('.as-agent:has-text("Research")');
-    await chatPanel.waitForSelector('.as-m.user:has-text("What needs me?")');
-    await chatPanel.close();
-    step('chat with an assistant: tab summaries go to Claude, the answer streams in, citations open the tab, the chat is kept');
-  }
   // Claude Code (local): no key, a native messaging helper runs `claude -p`. The real helper, a fake claude.
   await page.click('#settingsBtn');
   await page.check('input[name=aiCloud][value=claudecode]');
