@@ -72,7 +72,7 @@ const STATUS_WORDS = (() => {
   const m = {};
   for (const k of STATUS_ORDER) { m[k] = k; m[STATUSES[k].label.toLowerCase()] = k; }
   Object.assign(m, {
-    'need-action': 'action', reference: 'info', unknown: 'unknown', ai: 'unknown',
+    'need-action': 'action', 'need-review': 'review', 'need-test': 'test', reference: 'info', unknown: 'unknown', ai: 'unknown',
     // Names from older versions, so rules written before still work.
     ...LEGACY_STATUS, 'needs you': 'action', 'needs-you': 'action', 'in progress': 'working', 'in-progress': 'working',
   });
@@ -90,7 +90,7 @@ const OPS = [
 
 /**
  * Parse status rules. Each line is `<status> when <condition> [and <condition>…]` or `<status> otherwise`.
- * Status: action/working/idle/info, or their labels (Need action, Working, Idle, Reference),
+ * Status: action/review/test/working/idle/info, or their labels (Need action, Need review, Need test, Working, Idle, Reference),
  * older names (Needs you, In progress, Waiting → Working, Done → Idle),
  * or `ai` to let the AI decide. Condition: `<field> <op> <value>` with op one of
  * is, is not, contains, does not contain, has, does not have (list items), matches /re/, does not match, is empty, is not empty.
@@ -242,7 +242,7 @@ export const PRESETS = [
     ].join('\n'),
     statusRules: [
       'idle when state matches /merged|closed/',
-      'need action when requested has {viewer}',
+      'need review when requested has {viewer}',
       'working when state is draft and author is {viewer}',
       'need action when author is {viewer} and mergebox matches /changes requested|conflict|not successful|failing|failed/',
       'need action when author is {viewer} and ci contains failure',

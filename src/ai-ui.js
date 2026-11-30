@@ -184,15 +184,45 @@ function groupStatusInner(g) {
   return `<span class="ai-st st-${s} static" title="Most urgent tab status in this group"><i></i>${esc(STATUSES[s].label)}${n > 1 ? ` · ${n}` : ''}</span>`;
 }
 
-/** Summarize several groups, one after another, after one access / consent check. */
-export function summarizeAll(ids) {
-  if (!aiEnabled() || !ids.length) return;
+/**
+ * Summarize several groups, one after another, after one access / consent check.
+ * `onProgress({ done, total, current })` is called as each tab finishes (total = tabs in all the groups),
+ * `onDone({ stopped })` once every group ran or `stopAll()` stopped the pass. Returns false when
+ * nothing started (AI off, or a consent or access question is showing instead).
+ */
+let allPass = null;
+export function summarizeAll(ids, { onProgress, onDone } = {}) {
+  if (!aiEnabled() || !ids.length) return false;
   const s = state.settings;
   const engine = chooseEngine({ kind: 'group', setting: s.engine, local: state.local, hasKey: state.hasKey });
-  if (!state.access && !s.pageAccessDeclined) return explainAccess(() => summarizeAll(ids));
-  if (engine === 'cloud' && !cloudConsent(s)) return askCloudConsent('group', () => summarizeAll(ids));
-  (async () => { for (const id of ids) await runGroup(id, false); })();
+  if (!state.access && !s.pageAccessDeclined) { explainAccess(() => summarizeAll(ids, { onProgress, onDone })); return false; }
+  if (engine === 'cloud' && !cloudConsent(s)) { askCloudConsent('group', () => summarizeAll(ids, { onProgress, onDone })); return false; }
+  const pass = allPass = { stopped: false, done: 0, skipped: 0, total: ids.reduce((n, id) => n + (ctx.groupById(id)?.tabs.length || 0), 0) };
+  (async () => {
+    for (const id of ids) {
+      if (pass.stopped) break;
+      const g = ctx.groupById(id);
+      onProgress?.({ done: pass.done, total: pass.total, current: g?.name || '' });
+      await runGroup(id, false, skipped => { pass.done++; if (skipped) pass.skipped++; onProgress?.({ done: pass.done, total: pass.total, current: g?.name || '' }); });
+    }
+    if (allPass === pass) allPass = null;
+    onDone?.({ stopped: pass.stopped, done: pass.done, skipped: pass.skipped, total: pass.total });
+  })();
+  return true;
 }
+/** Stop a running summarizeAll pass: no further group starts, and the current one is stopped. */
+export function stopAll() {
+  if (!allPass) return;
+  allPass.stopped = true;
+  for (const r of groupRuns.values()) r.ctrl?.abort();
+}
+/** A tab's one-line summary (the fact behind its status), or ''. */
+export function tabSummary(t) {
+  if (!aiEnabled()) return '';
+  return AI.tabInsight(urlOf(t))?.summary || '';
+}
+/** The tab is being read or summarized right now. */
+export const tabBusy = t => busy.has(t.id) || waking.has(t.id) || queued.has(t.id);
 /** Summarize one group and its tabs (call from a click). */
 export const summarizeGroup = g => start('group', g.id);
 export const sparkIcon = () => IC.spark;
@@ -464,7 +494,7 @@ async function wakeTab(tabId, reload) {
   }
 }
 
-async function runGroup(id, force) {
+async function runGroup(id, force, onTab = null) {
   const g = ctx.groupById(id);
   if (!g) return;
   groupRuns.get(id)?.ctrl?.abort();
@@ -476,10 +506,11 @@ async function runGroup(id, force) {
     // Every tab first, so the group sentence (and the status roll-up) uses fresh tab summaries.
     let done = 0;
     const tabs = g.tabs.filter(t => isReadableUrl(urlOf(t)) || !state.access);
+    for (let i = tabs.length; i < g.tabs.length; i++) onTab?.(true); // pages Tab Desk can't read (chrome:// and the like)
     run.statusText = `Summarizing tabs: 0 of ${tabs.length}`;
     paint();
     // Summarize again redoes the group's own tabs, not pages it shares with another group (see sharedPage).
-    await Promise.all(tabs.map(t => enqueue(t.id, force && !sharedPage(t), false, true).then(() => { done++; run.statusText = `Summarizing tabs: ${done} of ${tabs.length}`; paint(); })));
+    await Promise.all(tabs.map(t => enqueue(t.id, force && !sharedPage(t), false, true).then(() => { done++; onTab?.(); run.statusText = `Summarizing tabs: ${done} of ${tabs.length}`; paint(); })));
     if (run.ctrl.signal.aborted) throw new DOMException('Stopped', 'AbortError');
     const live = ctx.groupById(id) || g;
     await AI.summarizeGroup({ name: live.name, tabs: live.tabs }, {
@@ -920,7 +951,7 @@ const FIELDS_HINT = `# One per line: name: CSS selector (add @attribute to read 
 viewer: meta[name="user-login"] @content
 state: .State
 reviewers[]: .reviewer .name`;
-const STATUS_HINT = `# One per line, first match wins. Statuses: Need action, Working, Idle, Reference, or AI.
+const STATUS_HINT = `# One per line, first match wins. Statuses: Need action, Need review, Need test, Working, Idle, Reference, or AI.
 idle when state matches /merged|closed/
 need action when reviewers has {viewer}
 working when state is open

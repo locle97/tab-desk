@@ -63,8 +63,46 @@ try {
   assert.match(await page.textContent('#dupBtn'), /1 duplicate tab/);
   step('duplicate counter');
 
-  // Dashboard: the default view, one card per open group plus the Inbox.
+  // Board: the default view, one row per group in the lane of what it needs.
   assert.equal(await page.getAttribute('[data-nav=dashboard]', 'aria-current'), 'true');
+  await page.waitForFunction(() => document.querySelectorAll('.b-row').length === 2);
+  assert.deepEqual(await page.$$eval('.b-lane', ls => ls.map(l => l.dataset.lane)), ['action', 'review', 'test', 'working', 'idle']);
+  assert.deepEqual((await page.$$eval('.b-lane[data-lane=idle] .b-row .nm', ns => ns.map(n => n.textContent))).sort(), ['Checkout redesign', 'Incident 4821']);
+  assert.match(await page.textContent('.b-lane[data-lane=action] .b-empty'), /Nothing is blocked on you/);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board.png') });
+  step('board shows a row per group, in its lane');
+
+  // Resume card: a note is kept on this device.
+  await page.click('.b-row:has-text("Incident 4821") .b-main');
+  await page.waitForSelector('.b-detail textarea');
+  await page.fill('.b-detail textarea', 'Check the 5xx spike after the deploy');
+  await page.waitForTimeout(900);
+  await page.reload();
+  await page.waitForSelector('.b-row:has-text("Incident 4821") .b-noted');
+  step('a row opens its resume card; the note is saved');
+
+  // Drag a group to another lane: it stays there (set by you) and the toast can undo it.
+  await page.dragAndDrop('.b-row:has-text("Incident 4821")', '.b-lane[data-lane=action]');
+  await page.waitForSelector('.b-lane[data-lane=action] .b-row:has-text("Incident 4821") .b-manual');
+  assert.equal(await page.textContent('.b-lane[data-lane=action] .b-row:has-text("Incident 4821") .b-act'), 'Open');
+  await page.click('.toast button');
+  await page.waitForSelector('.b-lane[data-lane=idle] .b-row:has-text("Incident 4821")');
+  step('drag a row to another lane, and undo it');
+
+  // Columns: the five lanes side by side.
+  await page.click('[data-act=view][data-v=columns]');
+  await page.waitForFunction(() => { const n = document.querySelector('.board.cols'); return n && getComputedStyle(n).gridTemplateColumns.split(' ').length === 5; });
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-columns.png') });
+  // Keyboard: J selects the first row, Space opens it.
+  await page.click('.dash-count');
+  await page.keyboard.press('j');
+  await page.keyboard.press(' ');
+  await page.waitForSelector('.b-detail');
+  await page.keyboard.press('Escape');
+  step('columns layout and keyboard (J, Space, Esc)');
+
+  // Cards: the previous dashboard, one card per open group plus the Inbox.
+  await page.click('[data-act=view][data-v=grid]');
   await page.waitForFunction(() => document.querySelectorAll('.card[data-card]:not(.inbox)').length === 2);
   assert.deepEqual(await page.$$eval('.card:not(.inbox) .card-name', ns => ns.map(n => n.textContent)), ['Checkout redesign', 'Incident 4821']);
   assert.equal(await page.$$eval('.card:has-text("Checkout redesign") .card-tab', r => r.length), 3);
@@ -341,12 +379,21 @@ try {
   await panel.goto(`chrome-extension://${extId}/panel.html`);
   await panel.waitForSelector('.card[data-card]');
   assert.equal(await panel.isVisible('.side'), false, 'the panel has no group sidebar');
-  assert.equal(await panel.isVisible('[data-act=view]'), false, 'no grid/list toggle in the panel');
+  assert.equal(await panel.isVisible('[data-act=view][data-v=columns]'), false, 'no columns layout in the panel');
+  assert.equal(await panel.isVisible('[data-act=view][data-v=list]'), false, 'no grid/list toggle in the panel');
   assert.equal(await panel.evaluate(() => getComputedStyle(document.querySelector('.cards')).gridTemplateColumns.split(' ').length), 1);
   assert.equal(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'no sideways scroll');
   assert.equal(await panel.$$eval('.card', c => c.length), await page.$$eval('.card', c => c.length));
   if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'side-panel.png') });
   step('side panel shows the groups as one column of cards');
+  await panel.click('[data-act=view][data-v=board]');
+  await panel.waitForSelector('.b-row');
+  assert.equal(await panel.$$eval('.b-row', r => r.length), await page.$$eval('.card[data-card]:not(.inbox)', c => c.length));
+  assert.equal(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'no sideways scroll on the board');
+  if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'side-panel-board.png') });
+  await panel.click('[data-act=view][data-v=grid]');
+  await panel.waitForSelector('.card[data-card]');
+  step('side panel switches between the board and cards');
 
   // Drag a tab in the panel: the full page follows from Chrome's tab events.
   await page.click('[data-nav=dashboard]');
