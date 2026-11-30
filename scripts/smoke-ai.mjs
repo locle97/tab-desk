@@ -630,28 +630,8 @@ try {
     await chatPanel.click('[data-as=seg][data-seg=agents]');
     await chatPanel.click('.as-agent:has-text("Research")');
     await chatPanel.waitForSelector('.as-m.user:has-text("What needs me?")');
-    step('chat with an assistant: tab summaries go to Claude, the answer streams in, citations open the tab, the chat is kept');
-
-    // Check all: every grouped tab is read in one go; only pages that changed are summarized again.
-    await chatPanel.click('[data-as=home]');
-    const grouped = await chatPanel.evaluate(async () => {
-      const tabs = (await chrome.tabs.query({})).filter(t => t.groupId !== -1 && /^https?:/.test(t.url));
-      // Forget one page's summary, so it counts as changed.
-      const ins = (await chrome.storage.local.get('aiTabInsights')).aiTabInsights;
-      delete ins[tabs[0].url];
-      await chrome.storage.local.set({ aiTabInsights: ins });
-      return tabs.length;
-    });
-    const calls = await chatPanel.evaluate(() => window.__ai.fetches.length);
-    await chatPanel.click('[data-as=check-all]');
-    await chatPanel.waitForFunction(() => /^Checked \d+ tabs? /.test(document.querySelector('.as-check-text')?.textContent || ''), null, { timeout: 60000 });
-    const result = await chatPanel.textContent('.as-check-text');
-    assert.match(result, new RegExp(`^Checked ${grouped} tabs just now: [1-9]\\d* changed`));
-    const made = await chatPanel.evaluate(n => window.__ai.fetches.slice(n).filter(f => f.url.endsWith('/v1/messages')).length, calls);
-    assert.ok(made >= 1 && made < grouped, `only changed pages call the model (${made} calls for ${grouped} tabs)`);
-    if (SHOTS) await chatPanel.screenshot({ path: join(SHOTS, 'assistants-check-all.png') });
     await chatPanel.close();
-    step('Check all reads every grouped tab in one go and only summarizes pages that changed');
+    step('chat with an assistant: tab summaries go to Claude, the answer streams in, citations open the tab, the chat is kept');
   }
   // Claude Code (local): no key, a native messaging helper runs `claude -p`. The real helper, a fake claude.
   await page.click('#settingsBtn');

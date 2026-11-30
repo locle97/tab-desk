@@ -195,56 +195,6 @@ export function summarizeAll(ids) {
   if (engine === 'cloud' && !cloudConsent(s)) return askCloudConsent('group', () => summarizeAll(ids));
   (async () => { for (const id of ids) await runGroup(id, false); })();
 }
-/**
- * Check every tab in every group in one go, for the assistants' Inbox (call from a click).
- * Each tab is read and compared with its saved summary; the model is only called for pages that
- * changed, so the cost follows what changed, not how many tabs are open. Tabs Chrome hasn't loaded
- * are loaded to read them and put back to sleep, as with Summarize. No group sentences are written.
- * The background turns the new summaries and statuses into Inbox cards.
- * onProgress({ done, total }) while it runs. Resolves with
- * { total, done, changed, needYou, skipped, slept, failed, stopped } or null when it didn't start
- * (a permission or consent dialog opened instead; it starts again after you answer).
- * Returns { promise, stop }.
- */
-export function checkAll({ onProgress, onStart } = {}) {
-  let stopped = false;
-  let ids = [];
-  const stop = () => {
-    stopped = true;
-    // Drop what hasn't started yet; tabs already being read finish.
-    for (let i = queue.length - 1; i >= 0; i--) if (ids.includes(queue[i].tabId)) { queued.delete(queue[i].tabId); settle(queue.splice(i, 1)[0].tabId); }
-  };
-  const promise = new Promise(resolve => {
-    const run = async () => {
-      const groups = ctx.allTabs().filter(x => x.owner);
-      const readable = groups.filter(x => isReadableUrl(urlOf(x.t)) || !state.access);
-      ids = readable.map(x => x.t.id);
-      const before = new Map(readable.map(x => [x.t.id, AI.tabInsight(urlOf(x.t))?.at || 0]));
-      const slept = readable.filter(x => notLoaded(x.t)).length;
-      const res = { total: readable.length, done: 0, changed: 0, needYou: 0, skipped: groups.length - readable.length, slept, failed: 0, stopped: false };
-      onStart?.(res);
-      onProgress?.(res);
-      await Promise.all(readable.map(x => enqueue(x.t.id, false, false, true).then(() => {
-        if (stopped) return;
-        res.done++;
-        const ins = AI.tabInsight(urlOf(x.t));
-        if (tabErrors.has(x.t.id)) res.failed++;
-        else if ((ins?.at || 0) > before.get(x.t.id)) { res.changed++; if (effectiveStatus(ins) === 'action') res.needYou++; }
-        onProgress?.(res);
-      })));
-      res.stopped = stopped;
-      resolve(res);
-    };
-    if (!aiEnabled()) { resolve(null); return; }
-    const s = state.settings;
-    const engine = chooseEngine({ kind: 'tab', setting: s.engine, local: state.local, hasKey: state.hasKey });
-    if (!state.access && !s.pageAccessDeclined) { explainAccess(run); return; }
-    if (engine === 'cloud' && !cloudConsent(s)) { askCloudConsent('tab', run); return; }
-    run();
-  });
-  return { promise, stop };
-}
-
 /** Summarize one group and its tabs (call from a click). */
 export const summarizeGroup = g => start('group', g.id);
 export const sparkIcon = () => IC.spark;
