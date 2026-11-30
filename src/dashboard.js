@@ -6,6 +6,7 @@ import {
 import * as A from './lib/actions.js';
 import { listWorkspaces, onWorkspacesChanged } from './lib/workspaces.js';
 import * as AIUI from './ai-ui.js';
+import * as B from './board-ui.js';
 import { statusRank, STATUSES } from './lib/ai-core.js';
 
 const SELF_URL = chrome.runtime.getURL('dashboard.html');
@@ -234,6 +235,9 @@ const ICON = {
   expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>',
   panel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>',
+  lanes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
+  kanban: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1.2"/><rect x="10" y="4" width="5" height="11" rx="1.2"/><rect x="17" y="4" width="4" height="7" rx="1.2"/></svg>',
+  triage: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18l-7 8v6l-4 2v-8L3 5Z"/></svg>',
   go: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>',
 };
 
@@ -324,7 +328,19 @@ function urlCounts() {
 function renderMain() {
   if (PANEL && view.kind !== 'dashboard') view = { kind: 'dashboard' }; // e.g. after a restore or a move
   const counts = urlCounts();
-  if (view.kind === 'dashboard') { $('#main').innerHTML = renderDashboard(); packCards(); return; }
+  if (view.kind === 'dashboard') {
+    // Redraws come from tab and AI events too: keep a note being typed and the focused row.
+    const a = document.activeElement;
+    const note = a?.matches?.('[data-bnote]') ? { id: a.dataset.bnote, v: a.value, s: a.selectionStart, e: a.selectionEnd } : null;
+    const rowFocus = !note && a?.closest?.('.b-row')?.dataset.bgid;
+    const scroll = $('#main').scrollTop;
+    $('#main').innerHTML = renderDashboard();
+    packCards();
+    $('#main').scrollTop = scroll;
+    if (note) { const n = document.querySelector(`[data-bnote="${note.id}"]`); if (n) { n.value = note.v; n.focus(); n.setSelectionRange(note.s, note.e); } }
+    else if (rowFocus) document.querySelector(`.b-row[data-bgid="${rowFocus}"]`)?.focus({ preventScroll: true });
+    return;
+  }
   let h = '<div class="pane">';
   if (view.kind === 'group' && groupById(view.id)) {
     const g = groupById(view.id);
@@ -397,19 +413,25 @@ function renderMain() {
 const DASH_KEY = 'tabdesk.dashboard';
 const SORTS = { urgent: 'Most urgent', recent: 'Recently used', manual: 'Tab strip order' };
 const dash = (() => {
-  const d = { sort: 'urgent', view: 'grid' };
+  const d = { sort: 'urgent', view: 'board' };
   try {
     Object.assign(d, JSON.parse(localStorage.getItem(DASH_KEY)) || {});
     localStorage.removeItem('tabdesk.urgentFirst'); // replaced by the sort menu
   } catch {}
   if (!SORTS[d.sort]) d.sort = 'urgent';
-  if (d.view !== 'list') d.view = 'grid';
+  // The action board is the default; pages saved before it existed open on it once.
+  if (!d.board) { d.view = 'board'; d.board = 1; }
+  if (!['board', 'columns', 'grid', 'list'].includes(d.view)) d.view = 'board';
   delete d.doneOpen;
   return d;
 })();
 function saveDash() { try { localStorage.setItem(DASH_KEY, JSON.stringify(dash)); } catch {} }
 let dashSig = '';        // statuses the dashboard was last drawn with
 const CARD_TABS = { grid: 3, list: 6 }; // tabs on a collapsed card before "+ N more"
+/** The board (a list of lanes, or lanes side by side on the full page) instead of group cards. */
+const boardMode = () => dash.view === 'board' || dash.view === 'columns';
+const boardColumns = () => dash.view === 'columns' && !PANEL;
+function renderBoardIfShown() { if (view.kind === 'dashboard' && boardMode() && !drag && !renaming) renderMain(); }
 
 const tabSt = t => AIUI.tabStatusOf(t);
 const groupSt = g => (AIUI.aiEnabled() ? AIUI.groupStatus(g) : null);
@@ -432,7 +454,7 @@ function cardTab(t) {
 
 function cardTabList(key, tabs) {
   const all = showAllTabs.has(key);
-  const limit = CARD_TABS[PANEL ? 'grid' : dash.view];
+  const limit = CARD_TABS[PANEL || dash.view !== 'list' ? 'grid' : 'list'];
   const ordered = sortMode() === 'urgent' ? sortTabsBy(tabs, t => statusRank(tabSt(t))) : tabs;
   const { shown, hidden } = cardTabs(ordered, limit, all);
   let h = `<ul class="card-tabs">${shown.map(cardTab).join('')}</ul>`;
@@ -483,23 +505,42 @@ function inboxRow() {
   </section>`;
 }
 
+/** Board / Columns / Cards. The side panel has no room for columns. */
+function layoutSeg() {
+  const b = (v, icon, label, pressed) => `<button class="icon-btn" data-act="view" data-v="${v}" type="button" aria-pressed="${pressed}" title="${label}" aria-label="${label}">${icon}</button>`;
+  const cards = !boardMode();
+  return `<span class="seg" role="group" aria-label="Layout">
+    ${b('board', ICON.lanes, 'Board: groups by what they need, as a list', dash.view === 'board' || (PANEL && dash.view === 'columns'))}
+    ${PANEL ? '' : b('columns', ICON.kanban, 'Board as columns, side by side', dash.view === 'columns')}
+    ${b(PANEL ? 'grid' : (dash.view === 'list' ? 'list' : 'grid'), ICON.cols, 'Cards: every group with its tabs', cards)}
+  </span>${cards && !PANEL ? `<span class="seg" role="group" aria-label="Card layout">
+    <button class="icon-btn" data-act="view" data-v="grid" type="button" aria-pressed="${dash.view === 'grid'}" title="Cards in a grid" aria-label="Cards in a grid">${ICON.cols}</button>
+    <button class="icon-btn" data-act="view" data-v="list" type="button" aria-pressed="${dash.view === 'list'}" title="Cards in a list" aria-label="Cards in a list">${ICON.rows}</button>
+  </span>` : ''}`;
+}
+/** Triage all on the board; Summarize all with the cards. Same work: every group and its tabs. */
+function readAllButton({ icon = false } = {}) {
+  const running = AIUI.anyGroupRunning() || B.triageRunning();
+  if (boardMode()) return `<button class="btn sm${PANEL ? '' : ' primary'}" data-act="b-triage" type="button" ${running ? 'disabled' : ''} title="Read every open tab now and sort the groups by what they need">${ICON.triage}<span>Triage all</span></button>`;
+  return icon
+    ? `<button class="icon-btn" data-act="sum-all" type="button" ${running ? 'disabled' : ''} title="Summarize every group and its tabs" aria-label="Summarize all">${AIUI.sparkIcon()}</button>`
+    : `<button class="btn sm" data-act="sum-all" type="button" ${running ? 'disabled' : ''} title="Summarize every group and its tabs">${AIUI.sparkIcon()}<span>Summarize all</span></button>`;
+}
+
 function dashBar() {
   if (PANEL) return panelBar();
   const ai = AIUI.aiEnabled();
   const total = model.groups.length;
-  const left = `<span class="dash-count">${plural(total, 'group')} · ${plural(model.tabCount, 'tab')}${model.windowCount > 1 ? ` · ${plural(model.windowCount, 'window')}` : ''}</span>`;
-  const running = AIUI.anyGroupRunning();
+  const facts = `${plural(total, 'group')} · ${plural(model.tabCount, 'tab')}${model.windowCount > 1 ? ` · ${plural(model.windowCount, 'window')}` : ''}`;
+  const left = boardMode() ? `<span class="dash-count">${B.countsHtml()} <span class="b-facts">· ${facts}</span></span>` : `<span class="dash-count">${facts}</span>`;
   return `<div class="dash-bar">
     <h1 class="sr-only">Dashboard</h1>
     <div class="dash-chips">${left}</div>
     <div class="dash-tools">
-      <button class="btn sm ghost" data-act="sort" type="button" aria-haspopup="menu" title="Sort groups">${ICON.sort}<span>${SORTS[sortMode()]}</span></button>
-      <span class="seg" role="group" aria-label="Layout">
-        <button class="icon-btn" data-act="view" data-v="grid" type="button" aria-pressed="${dash.view === 'grid'}" title="Grid" aria-label="Grid">${ICON.cols}</button>
-        <button class="icon-btn" data-act="view" data-v="list" type="button" aria-pressed="${dash.view === 'list'}" title="List" aria-label="List">${ICON.rows}</button>
-      </span>
+      ${boardMode() ? '' : `<button class="btn sm ghost" data-act="sort" type="button" aria-haspopup="menu" title="Sort groups">${ICON.sort}<span>${SORTS[sortMode()]}</span></button>`}
+      ${layoutSeg()}
       ${ai && total ? AIUI.nextRefreshChip() : ''}
-      ${ai && total ? `<button class="btn sm" data-act="sum-all" type="button" ${running ? 'disabled' : ''} title="Summarize every group and its tabs">${AIUI.sparkIcon()}<span>Summarize all</span></button>` : ''}
+      ${ai && total ? readAllButton() : ''}
       <button class="btn sm dash-search" data-act="search" type="button" title="Jump to a tab or group">${ICON.search}<span>Search</span><kbd>${MOD} K</kbd></button>
       ${canOpenPanel() ? `<button class="icon-btn" data-act="open-panel" type="button" title="Open the side panel, to watch your groups while you work in a tab" aria-label="Open the side panel">${ICON.panel}</button>` : ''}
     </div>
@@ -510,19 +551,19 @@ function dashBar() {
 function panelBar() {
   const ai = AIUI.aiEnabled();
   const total = model.groups.length;
-  const running = AIUI.anyGroupRunning();
   return `<div class="dash-bar panel-bar">
     <h1 class="sr-only">Tab Desk side panel</h1>
     <div class="panel-top">
       <span class="brand-mark" aria-hidden="true"><i style="background:var(--g-blue)"></i><i style="background:var(--g-purple)"></i><i style="background:var(--g-green)"></i><i style="background:var(--g-orange)"></i></span>
-      <span class="panel-count">${plural(total, 'group')} · ${plural(model.tabCount, 'tab')}</span>
+      <span class="panel-count">${boardMode() ? B.countsHtml() : `${plural(total, 'group')} · ${plural(model.tabCount, 'tab')}`}</span>
       <button class="btn sm primary" data-act="open-full" type="button" title="Open the full Tab Desk page in a tab">${ICON.expand}<span>Full dashboard</span></button>
     </div>
     <div class="dash-tools">
-      <button class="btn sm ghost" data-act="sort" type="button" aria-haspopup="menu" title="Sort groups">${ICON.sort}<span>${SORTS[sortMode()]}</span></button>
+      ${boardMode() ? (ai && total ? readAllButton() : '') : `<button class="btn sm ghost" data-act="sort" type="button" aria-haspopup="menu" title="Sort groups">${ICON.sort}<span>${SORTS[sortMode()]}</span></button>`}
+      ${layoutSeg()}
       <span class="grow"></span>
       ${ai && total ? AIUI.nextRefreshChip() : ''}
-      ${ai && total ? `<button class="icon-btn" data-act="sum-all" type="button" ${running ? 'disabled' : ''} title="Summarize every group and its tabs" aria-label="Summarize all">${AIUI.sparkIcon()}</button>` : ''}
+      ${ai && total && !boardMode() ? readAllButton({ icon: true }) : ''}
       <button class="icon-btn" data-act="search" type="button" title="Jump to a tab or group (${MOD} K)" aria-label="Search">${ICON.search}</button>
       <button class="icon-btn" data-act="settings" type="button" title="Settings: tab strip, AI summaries and summary instructions" aria-label="Settings">${ICON.gear}</button>
     </div>
@@ -531,6 +572,18 @@ function panelBar() {
 
 function renderDashboard() {
   dashSig = statusSig();
+  if (boardMode()) {
+    B.prepareBoard();
+    let b = `<div class="pane wide dash is-board">${dashBar()}`;
+    if (!model.groups.length && !model.inbox.length) b += `<div class="empty"><strong>No open tabs</strong>Open some tabs and group them to see them here.</div>`;
+    else {
+      if (!model.groups.length) b += `<div class="notice">No tab groups yet. Select tabs in the Inbox and move them to a new group.</div>`;
+      else b += B.renderBoard({ columns: boardColumns() });
+      if (model.inbox.length) b += inboxRow();
+    }
+    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> do it</span><span><kbd>Space</kbd> open</span><span><kbd>N</kbd> note</span><span>Drag a row to another lane</span></div>`;
+    return b + '</div>';
+  }
   const sorted = sortGroups(model.groups, sortMode(), g => statusRank(groupSt(g)));
   let h = `<div class="pane wide dash${dash.view === 'list' && !PANEL ? ' is-list' : ''}">${dashBar()}`;
   if (!model.groups.length && !model.inbox.length) h += `<div class="empty"><strong>No open tabs</strong>Open some tabs and group them to see them here.</div>`;
@@ -739,6 +792,8 @@ document.addEventListener('click', e => {
   const act = e.target.closest('[data-act]');
   const row = e.target.closest('.tab, .card-tab, .inbox-tab');
   if (act) return handleAction(act, row, e);
+  const brow = e.target.closest('.b-row');
+  if (brow) return B.toggleRow(+brow.dataset.bgid);
   if (row?.classList.contains('tab') && !e.target.closest('input,button')) {
     const x = tabById(+row.dataset.id);
     if (x) perform(() => A.activateTab(x.t));
@@ -751,6 +806,7 @@ function handleAction(act, row, e) {
   const card = act.closest('[data-card]');
   const g = card ? groupById(+card.dataset.card) : view.kind === 'group' ? groupById(view.id) : null;
   const ws = () => workspaces.find(w => w.id === act.closest('[data-wid]').dataset.wid);
+  if (a.startsWith('b-') && B.handleBoardAction(a, act, e)) return;
   switch (a) {
     case 'select':
       e.stopPropagation();
@@ -804,6 +860,10 @@ document.addEventListener('keydown', e => {
     if (menuEl) return closeMenu();
     if (!$('#modal').hidden) return closeModal();
   }
+  if (!mod && !e.altKey && !e.shiftKey && view.kind === 'dashboard' && boardMode() && $('#pal').hidden && $('#modal').hidden && !menuEl
+    && !e.target.closest?.('input, textarea, select, [contenteditable], .b-sheet') && (!e.target.closest?.('button') || e.target.closest('.b-row') || e.key !== 'Enter' && e.key !== ' ')) {
+    if (B.boardKey(e)) { e.preventDefault(); return; }
+  }
   if (e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     const dir = e.key === 'ArrowUp' ? -1 : 1;
     const gEl = e.target.closest?.('#nav [data-gid]');
@@ -846,6 +906,7 @@ const cardsAxis = () => { const c = $('.cards'); return c && getComputedStyle(c)
 /** Where a drop at this point would go, or null when it would do nothing. */
 function dropTarget(e) {
   const at = s => e.target.closest?.(s);
+  if (drag?.kind === 'lane') return B.laneDropTarget(e, drag.id);
   if (drag?.kind === 'group') {
     const id = drag.id;
     const card = at('.card[data-card]');
@@ -880,11 +941,21 @@ function dropTarget(e) {
 }
 
 function markDragging(on) {
-  const sel = !drag ? [] : drag.kind === 'group' ? [`[data-gid="${drag.id}"]`, `.card[data-card="${drag.id}"]`] : drag.ids.map(id => `[data-dtab="${id}"]`);
+  const sel = !drag ? [] : drag.kind === 'lane' ? [`[data-bgid="${drag.id}"]`] : drag.kind === 'group' ? [`[data-gid="${drag.id}"]`, `.card[data-card="${drag.id}"]`] : drag.ids.map(id => `[data-dtab="${id}"]`);
   if (sel.length) document.querySelectorAll(sel.join(',')).forEach(n => n.classList.toggle('is-dragging', on));
 }
 
 document.addEventListener('dragstart', e => {
+  const lEl = e.target.closest?.('.b-row, .b-done-row');
+  if (lEl) {
+    // A board row: drop it on another lane to put the group there.
+    drag = { kind: 'lane', id: +lEl.dataset.bgid };
+    closeMenu();
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(drag));
+    requestAnimationFrame(() => markDragging(true));
+    return;
+  }
   const tEl = e.target.closest?.('[data-dtab]');
   const gEl = !tEl && e.target.closest?.('#nav .nav-row, .card-head');
   if (!tEl && !gEl) return;
@@ -935,6 +1006,9 @@ function endDrag() {
 }
 
 document.addEventListener('focusout', e => { if (e.target.id === 'renameInput') commitRename(); });
+document.addEventListener('input', e => { if (e.target.matches?.('[data-bnote]')) B.onNoteInput(e.target); });
+['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, () => B.noteActivity(), { capture: true, passive: true }));
+chrome.tabs.onActivated.addListener(({ tabId }) => { const x = tabById(tabId); B.noteActiveTab(x?.t, x?.owner); });
 
 function finishRename() {
   if (deferred) { deferred = false; refresh(); } else renderMain();
@@ -1120,6 +1194,10 @@ async function start() {
   workspaces = await listWorkspaces();
   await AIUI.initAi({ esc, toast, openModal, closeModal, render: () => render(), renderMain: () => renderMain(), tabById, groupById, openMenu, menuItem, menuLabel, allTabs: () => allTabs(model), onPainted: onAiPainted })
     .catch(e => console.error('AI summaries failed to start', e));
+  await B.initBoard({
+    model: () => model, AIUI, A, ICON, PANEL, esc, toast, perform, titleOf, setView, doSaveClose,
+    renderMain: () => renderMain(), renderBoardIfShown,
+  }).catch(e => console.error('Board failed to start', e));
   await refresh();
   // Tab Desk always opens on the dashboard, unless the side panel asked for a view (#group=12, #inbox).
   try { localStorage.removeItem('tabdesk.home'); } catch {}

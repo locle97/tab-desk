@@ -283,7 +283,7 @@ test('pruneCache keeps a summary that was checked recently even if written long 
 test('geminiRequest asks for JSON with a status enum when json is set', () => {
   const r = geminiRequest({ model: 'm', system: 's', user: 'u', json: true });
   assert.equal(r.body.generationConfig.responseMimeType, 'application/json');
-  assert.deepEqual(r.body.generationConfig.responseSchema.properties.status.enum, ['action', 'working', 'idle', 'info', 'unknown']);
+  assert.deepEqual(r.body.generationConfig.responseSchema.properties.status.enum, ['action', 'review', 'test', 'working', 'idle', 'info', 'unknown']);
   assert.equal(geminiRequest({ model: 'm', system: 's', user: 'u' }).body.generationConfig.responseMimeType, undefined);
 });
 

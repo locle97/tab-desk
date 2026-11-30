@@ -131,7 +131,7 @@ test('GitHub PR preset: status follows who you are and what the page shows', () 
   const d = v => decideStatus(rules, { ...base, ...v })?.status;
   assert.equal(d({ state: 'Merged' }), 'idle');
   assert.equal(d({ state: 'Closed', author: 'me' }), 'idle');
-  assert.equal(d({ requested: ['Awaiting requested review from me'] }), 'action');
+  assert.equal(d({ requested: ['Awaiting requested review from me'] }), 'review');
   assert.equal(d({ requested: ['Awaiting requested review from someone'] }), 'info');
   assert.equal(d({ author: 'me', state: 'Draft' }), 'working');
   assert.equal(d({ author: 'me', mergebox: ['Changes requested'] }), 'action');
