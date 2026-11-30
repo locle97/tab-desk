@@ -30,6 +30,16 @@ body.panel .main.as-mode { overflow: hidden; padding: 0; display: flex; flex-dir
 .as-empty { text-align: center; color: var(--muted); padding: 22px 14px; border: 1px dashed var(--line); border-radius: 12px; display: grid; gap: 4px; font-size: 13px; }
 .as-empty b { color: var(--ink); font-size: 14px; }
 
+/* Check all */
+.as-check { margin: 0 10px 6px; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); display: grid; gap: 6px; }
+.as-check-row { display: flex; align-items: center; gap: 8px; }
+.as-check-text { flex: 1; min-width: 0; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.as-check .btn { flex: none; }
+.as-check .btn svg { width: 13px; height: 13px; }
+.as-check.running .as-check-text { color: var(--ink); }
+.as-progress { height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+.as-progress i { display: block; height: 100%; background: var(--focus); transition: width .2s; }
+
 /* Alerts */
 .as-alerts { display: grid; gap: 8px; }
 .as-alert { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 10px 12px 10px 14px; position: relative; overflow: hidden; display: grid; gap: 4px; }
