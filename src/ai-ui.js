@@ -1084,9 +1084,9 @@ export async function openAiSettings(opts = {}) {
       <p class="ai-muted ai-small ai-indent">Watchers and stage checks on a <code>github.com/…/pull/…</code> or <code>…/actions/runs/…</code> tab ask <code>gh</code> on this computer instead of reading the page: every check, review and merge state, and the failed log of a run. Uses the Claude Code helper above (install it even if you don’t use Claude Code) and your <code>gh auth login</code>. Falls back to the page when <code>gh</code> isn’t there.</p>
       <div class="ai-status-line"><span class="ai-dot unavailable" id="ghDot"></span><span id="ghMsg">Press Test gh to check the helper and the GitHub CLI.</span><button class="btn sm" id="ghTest" type="button">Test gh</button></div>
 
-      <h3>Watch checks</h3>
-      ${radio('aiJudge', 'ai', s.watchJudge, 'Your AI engine decides', 'Every check where the page changed asks your engine whether it happened, and why.')}
-      ${radio('aiJudge', 'jev', s.watchJudge, 'Jev classifies, your AI engine explains', `TypeSafe’s Jev decides first, fast and cheap: done, failed, needs you or not yet. “Not yet” costs no AI call. Only when it’s decided does your engine write the one-sentence reason. When Jev is less sure than the threshold below, or fails, your engine decides as before.`)}
+      <h3>Watch and stage checks</h3>
+      ${radio('aiJudge', 'ai', s.watchJudge, 'Your AI engine decides', 'Every watch check, and every “Ready for …” stage check, where the page changed asks your engine, and why.')}
+      ${radio('aiJudge', 'jev', s.watchJudge, 'Jev classifies, your AI engine explains', `TypeSafe’s Jev decides first, fast and cheap: done (or ready for the next stage), failed, needs you or not yet. It does this for watchers and for the “Ready for …” stage checks. “Not yet” costs no AI call. Only when it’s decided does your engine write the one-sentence reason. When Jev is less sure than the threshold below, or fails, your engine decides as before.`)}
       <div class="ai-jev" ${s.watchJudge === 'jev' ? '' : 'hidden'}>
       <label class="ai-field ai-every"><span>Trust Jev from (% sure)</span><input id="aiJevConf" type="number" min="0" max="100" step="5" value="${s.jevConfidence}" inputmode="numeric"></label>
       <div class="ai-muted ai-small">Higher sends more checks to your AI engine (more accurate, costs more). Lower trusts Jev more often (cheaper). Default ${Math.round(JEV_MIN_CONFIDENCE * 100)}%.</div>
@@ -1095,7 +1095,7 @@ export async function openAiSettings(opts = {}) {
         <button class="btn sm" id="jevShow" type="button">Show</button>
         <button class="btn sm" id="jevTest" type="button">Test</button>
       </div>
-      <div class="ai-muted ai-small" id="jevMsg">Get a key at <a href="${JEV_KEY_PAGE}" target="_blank" rel="noopener">the TypeSafe console</a>. It’s stored unencrypted in this Chrome profile only. With Jev on, the page text of watched tabs is sent to TypeSafe on each check where it changed (about $0.04 per million tokens).</div>
+      <div class="ai-muted ai-small" id="jevMsg">Get a key at <a href="${JEV_KEY_PAGE}" target="_blank" rel="noopener">the TypeSafe console</a>. It’s stored unencrypted in this Chrome profile only. With Jev on, the page text of watched tabs, and of tasks being stage-checked, is sent to TypeSafe on each check where it changed (about $0.04 per million tokens).</div>
       </div>
 
       <h3>Privacy</h3>
@@ -1378,7 +1378,7 @@ export async function openAiSettings(opts = {}) {
         await AI.setApiKey(newKeys[c], c);
         if (!newKeys[c] && keys[c]) chrome.permissions.remove({ origins: ORIGINS[c] }).catch(() => {});
       }
-      if (judge === 'jev' && !newJev) { ctx.toast('Jev needs an API key from the TypeSafe console. Your AI engine decides watch checks until you add one.'); }
+      if (judge === 'jev' && !newJev) { ctx.toast('Jev needs an API key from the TypeSafe console. Your AI engine decides watch and stage checks until you add one.'); }
       if (newJev !== jevKey) await AI.setJevKey(newJev);
       await saveTabStrip({ collapseOthers: $b('#stripCollapseOthers').checked });
       // Every Tab Desk page applies the new lanes when this is stored (board-ui.js loadLanes).

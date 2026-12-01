@@ -17,7 +17,7 @@ import {
 } from './ai-core.js';
 import { fieldPlanFor, foundAny, factsLine, fieldsBlock } from './fields.js';
 import { ghTarget, ghRequest, ghBlock } from './gh.js';
-import { JEV_URL, JEV_ORIGINS, jevThreshold, JEV_BUDGET, JEV_USD_PER_TOKEN, jevRequest, parseJev, jevError, reasonPrompt, reasonOf, notYetLine } from './jev.js';
+import { JEV_URL, JEV_ORIGINS, jevThreshold, JEV_BUDGET, JEV_USD_PER_TOKEN, jevRequest, jevStageRequest, JEV_STAGE_VERDICTS, parseJev, jevError, reasonPrompt, stageReasonPrompt, reasonOf, notYetLine } from './jev.js';
 import { pageBlocks, stagePrompt, watchPrompt, parseVerdict, STAGE_SCHEMA, WATCH_SCHEMA, VERDICTS, WATCH_STATES } from './stage-ai.js';
 
 const SETTINGS_KEY = 'aiSettings';
@@ -888,20 +888,20 @@ async function askText({ kind, system, user, group, signal, engine, st }) {
 /* ---------- Jev: classify a watch check ---------- */
 
 /** One call to Jev. Returns parseJev's answer; throws AiError. */
-async function askJev({ key, body, group, signal }) {
+async function askJev({ key, body, group, signal, kind = 'watch-jev', question = 'state', allowed }) {
   const user = typeof body.state === 'string' ? body.state : JSON.stringify(body.state);
-  return logged({ kind: 'watch-jev', engine: 'jev', model: body.model, group, system: body.questions.state.instructions, user }, async meter => {
+  return logged({ kind, engine: 'jev', model: body.model, group, system: body.questions[question].instructions, user }, async meter => {
     let res;
     try {
       res = await fetch(JEV_URL, { method: 'POST', signal, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     } catch (e) {
       if (e?.name === 'AbortError') throw e;
-      throw new AiError('Couldn’t reach Jev (api.typesafe.ai). Check your connection, and that Tab Desk may reach it (Settings › General › Watch checks).', 'network');
+      throw new AiError('Couldn’t reach Jev (api.typesafe.ai). Check your connection, and that Tab Desk may reach it (Settings › General › Watch and stage checks).', 'network');
     }
     const text = await res.text().catch(() => '');
     if (!res.ok) { const e = jevError(res.status, text); throw new AiError(e.message, e.code); }
     let j; try { j = JSON.parse(text); } catch { throw new AiError('Jev’s reply wasn’t JSON.', 'empty'); }
-    const r = parseJev(j);
+    const r = parseJev(j, allowed ? { question, allowed } : undefined);
     Object.assign(meter, { input: r.input, costUsd: r.input * JEV_USD_PER_TOKEN });
     return r;
   });
@@ -987,18 +987,44 @@ async function promptPages(tabs, { withText, access, settings = null }) {
  * Ask whether a task is ready for its next stage.
  * stage: { label, who, exit }; next: label of the next stage. Returns { verdict, reason, at, engine }.
  */
-export async function stageCheck(group, { stage, next, history = '', signal } = {}) {
+export async function stageCheck(group, { stage, next, history = '', lastSig = '', previous = null, signal } = {}) {
   const st = await engineState();
   const engine = pickEngine('group', st.settings, st.local, st.hasKey);
   const access = await hasPageAccess();
-  const withText = engine === 'local' || !!cloudConsent(st.settings);
+  const consent = engine === 'local' || !!cloudConsent(st.settings);
+  const jevKey = st.settings.watchJudge === 'jev' && access ? await getJevKey() : '';
   const tabs = [...group.tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0)).slice(0, MAX_GROUP_TABS);
-  const pages = await promptPages(tabs, { withText, access, settings: st.settings });
+  // Jev reads the page text (you agreed to that when you turned it on); your engine gets it only with its own consent.
+  const read = await promptPages(tabs, { withText: consent || !!jevKey, access, settings: st.settings });
+  const pages = consent ? read : read.map(({ text, gh, fields, states, ...p }) => p);
+  // Same pages, same stage, same decisions as last time: the last answer still holds, with no call at all.
+  const sig = fnv(JSON.stringify([stage.label, stage.exit, next, String(history).replace(/\d+ (min|h) ago/g, ''), read.map(p => [p.url, p.title, p.sig || p.unreadable || p.summary || ''])]));
+  if (lastSig && sig === lastSig && previous && VERDICTS.includes(previous.verdict)) return { verdict: previous.verdict, reason: previous.reason || '', at: Date.now(), engine: previous.engine || engine, sig, unchanged: true };
+  // Jev first, as for watch checks: "not yet" costs no AI call; a decided verdict gets its reason from your engine.
+  if (jevKey) {
+    let j = null;
+    try {
+      j = await askJev({ key: jevKey, body: jevStageRequest({ name: group.name, stage, next, history, state: pageBlocks(read, JEV_BUDGET) }), group: group.name, signal, kind: 'stage-jev', question: 'verdict', allowed: JEV_STAGE_VERDICTS });
+    } catch (e) {
+      if (e?.name === 'AbortError') throw e;
+      console.warn('Jev failed; the AI decides this stage check', e);
+    }
+    if (j && j.confidence >= jevThreshold(st.settings)) {
+      if (j.state === 'not_yet') return { verdict: 'not_yet', reason: notYetLine(j.confidence), at: Date.now(), engine: 'jev', confidence: j.confidence, sig };
+      const rp = stageReasonPrompt({ name: group.name, stage, next, verdict: j.state, pageText: pageBlocks(pages, engine === 'local' ? 6000 : 60000), lang: uiLang() });
+      let reason = '';
+      try { reason = reasonOf(await askText({ kind: 'stage-reason', ...rp, group: group.name, signal, engine, st }), j.state); } catch (e) {
+        if (e?.name === 'AbortError' || e?.code === 'no-local') throw e;
+        reason = reasonOf('', j.state);
+      }
+      return { verdict: j.state, reason, at: Date.now(), engine: 'jev', confidence: j.confidence, sig };
+    }
+  }
   const { system, user } = stagePrompt({ name: group.name, stage, next, pages, history, lang: uiLang(), budget: engine === 'local' ? 6000 : 60000 });
   const text = await askJson({ kind: 'stage', system, user, schema: STAGE_SCHEMA, group: group.name, signal, engine, st });
   const r = parseVerdict(text, 'verdict', VERDICTS);
   if (!r) throw new AiError('The AI’s answer wasn’t one of ready, not yet or needs you.', 'empty');
-  return { ...r, at: Date.now(), engine };
+  return { ...r, at: Date.now(), engine, sig };
 }
 
 /**
