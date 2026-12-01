@@ -67,6 +67,7 @@ export async function initAi(c) {
   AI.onSettingsChanged(async () => { await refreshState(); ctx.render(); kickAuto(); });
   AI.onInsightsChanged(schedulePaint);
   watchTabs();
+  followWatchers();
   loadLastRefresh();
   chrome.permissions.onAdded.addListener(refreshAccess);
   chrome.permissions.onRemoved.addListener(refreshAccess);
@@ -498,6 +499,32 @@ function watchTabs() {
   chrome.tabs.onRemoved.addListener(id => { marks.delete(id); sighted.delete(id); titles.delete(id); });
 }
 
+/* ---------- watched tabs: no summaries while watching ---------- */
+// A watched tab changes all the time while its agent or pipeline runs. Summarizing it on every change
+// spends tokens on news the watcher is already following, so the automatic summaries skip it while a
+// watcher checks it. When the watcher settles (done, failed, needs you), the tab is summarized once.
+const watchedTabIds = new Set();     // tab ids with a running watcher
+let watcherStates = new Map();       // watcher id -> state, to notice the moment one settles
+
+function followWatchers() {
+  const apply = (list, first) => {
+    const prev = watcherStates;
+    watcherStates = new Map((list || []).map(w => [w.id, w.state]));
+    watchedTabIds.clear();
+    for (const w of list || []) if (w.state === 'on' && w.tabId != null) watchedTabIds.add(w.tabId);
+    if (first) return;
+    // Settled just now: summarize its tab once, with the result in.
+    for (const w of list || []) {
+      if (w.state === 'on' || prev.get(w.id) !== 'on' || w.tabId == null || watchedTabIds.has(w.tabId)) continue;
+      if (runner && state.settings.enabled && state.access && refreshAllowed()) { tabErrors.delete(w.tabId); enqueue(w.tabId, false); }
+    }
+  };
+  chrome.storage.local.get('watchers').then(r => apply(r.watchers, true)).catch(() => {});
+  chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.watchers) apply(ch.watchers.newValue, false); });
+}
+/** True while a watcher checks this tab: the automatic summaries leave it alone. */
+export const isWatchedTab = id => watchedTabIds.has(id);
+
 /** Look again after `ms`, unless a pass is already due sooner. */
 function kickAuto(ms = 250) {
   const at = Date.now() + ms;
@@ -543,6 +570,8 @@ async function autoPass() {
   // Change signals: read the tab and mark its summary outdated if the page changed.
   for (const { t, owner } of items) {
     if (!liveTab(t) || checking.has(t.id) || queued.has(t.id) || busy.has(t.id)) continue;
+    // Watched: no summary until the watcher has a result (it summarizes the tab then).
+    if (watchedTabIds.has(t.id)) { marks.delete(t.id); continue; }
     const m = marks.get(t.id);
     // You left this tab: summarize it (the model is skipped when the page didn't change).
     if (m?.reason === 'left' && canRun && !t.active) {
@@ -575,7 +604,7 @@ async function autoPass() {
     if (Date.now() >= due) {
       lastRefresh = Date.now();
       chrome.storage.local.set({ [LAST_REFRESH_KEY]: lastRefresh });
-      for (const { t } of items) if (liveTab(t) && !tabErrors.has(t.id)) { refreshing.add(t.id); enqueue(t.id, false); }
+      for (const { t } of items) if (liveTab(t) && !tabErrors.has(t.id) && !watchedTabIds.has(t.id)) { refreshing.add(t.id); enqueue(t.id, false); }
       next = Math.min(next, nextRefreshAt(lastRefresh, s.every));
     } else next = Math.min(next, due);
   }
