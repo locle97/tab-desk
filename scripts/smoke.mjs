@@ -55,7 +55,8 @@ try {
     await chrome.tabGroups.update(g2, { title: 'Incident 4821', color: 'red' });
   }, { a: `http://localhost:${port}`, b: `http://127.0.0.1:${port}` });
 
-  await page.waitForFunction(() => document.querySelectorAll('[data-nav=group]').length === 2);
+  // Wait for both groups and their titles (a group shows as Untitled for a moment after it's made).
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-nav=group] .name')].map(n => n.textContent).join('|') === 'Checkout redesign|Incident 4821');
   const names = await page.$$eval('[data-nav=group] .name', ns => ns.map(n => n.textContent));
   assert.deepEqual(names, ['Checkout redesign', 'Incident 4821']);
   step('sidebar lists live groups');
@@ -121,6 +122,7 @@ try {
   // The opened card: what's going on, the tabs to jump to, no history or move buttons.
   await page.click(`${brow('Incident 4821')} .b-main`);
   await page.waitForSelector('.b-detail .b-now');
+  assert.equal(await page.isVisible(`${brow('Incident 4821')} .b-desc`), false, 'the open card says it; the row doesn’t repeat it');
   assert.ok(await page.$$eval('.b-detail .b-tab', ns => ns.length) >= 1);
   assert.equal(await page.$$eval('.b-detail [data-act=b-move], .b-detail .b-trail', ns => ns.length), 0);
   const cardOrder = () => page.$$eval('.b-detail .b-tabrow', ns => ns.map(n => +n.dataset.tid));
@@ -164,6 +166,8 @@ try {
   if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
   await page.waitForFunction(id => document.querySelectorAll(`.b-detail .b-tabrow[data-tid="${id}"] .b-wlist li`).length === 2, wTab);
   assert.equal(await page.locator('.b-detail .b-wlist li').count(), 2, 'watchers show only on the tab they watch');
+  assert.deepEqual(await page.$$eval('.b-detail .b-wlist li .b-dim', ns => ns.map(n => n.title === n.textContent && n.title.length > 0)), [true, true], 'hover shows a watcher’s whole line');
+  assert.equal(await page.$$eval('.b-detail .b-wlist li', ns => ns.every(n => getComputedStyle(n.querySelector('.b-dim')).whiteSpace === 'nowrap')), true, 'the line stays one line');
   assert.match(await page.getAttribute(`.b-detail .b-tabrow[data-tid="${wTab}"] .b-tabwatch`, 'title'), /2 running/);
   if (SHOTS) { if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`); await page.waitForSelector('.b-wlist li'); await page.screenshot({ path: join(SHOTS, 'board-watchers.png') }); }
   assert.ok((await sw.evaluate(async () => (await chrome.alarms.getAll()).map(a => a.name))).some(n => n.startsWith('watch:')));
@@ -239,6 +243,23 @@ try {
   await wp.close();
   await page.bringToFront();
   step('right-click › More options… opens the Watch sheet for that tab');
+
+  // Closing a watched tab stops its watcher at once.
+  const gone = await ctx.newPage();
+  await gone.goto(`http://127.0.0.1:${port}/news/9`);
+  const goneW = await page.evaluate(async () => {
+    const W = await import('./lib/watch.js');
+    const [t] = await chrome.tabs.query({ url: '*://127.0.0.1/news/9' });
+    return (await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: 'Something happens', every: 300, giveUp: 3600 })).id;
+  });
+  await gone.close();
+  await page.waitForFunction(async id => {
+    const w = ((await chrome.storage.local.get('watchers')).watchers || []).find(x => x.id === id);
+    return w?.state === 'stopped' && w.reason === 'Its tab was closed.';
+  }, goneW);
+  assert.equal((await sw.evaluate(async id => !!(await chrome.alarms.get(`watch:${id}`)), goneW)), false);
+  await page.evaluate(async id => { const W = await import('./lib/watch.js'); await W.removeWatcher(id); }, goneW);
+  step('closing a watched tab stops its watcher at once');
 
   // Columns: the five stages side by side.
   await page.click('[data-act=view][data-v=columns]');

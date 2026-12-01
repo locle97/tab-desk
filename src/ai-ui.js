@@ -116,7 +116,7 @@ export function tabLine(t) {
 function tabLineInner(t) {
   if (waking.has(t.id)) return '<span class="ai-spin" aria-hidden="true"></span><span class="ai-dim">Loading the tab to read it…</span>';
   if (busy.has(t.id)) return '<span class="ai-spin" aria-hidden="true"></span><span class="ai-dim">Summarizing…</span>';
-  if (tabErrors.has(t.id)) return `<span class="ai-bad">${esc(tabErrors.get(t.id))}</span>`;
+  if (tabErrors.has(t.id)) return `<span class="ai-bad" title="${esc(tabErrors.get(t.id))}">${esc(tabErrors.get(t.id))}</span>`;
   const ins = AI.tabInsight(urlOf(t));
   if (ins?.summary) {
     if (ins.stale) return `<span class="ai-sum is-stale" title="${esc(ins.summary)}\n${esc(STALE)}"><span class="ai-stale-tag">Outdated</span> ${esc(ins.summary)}</span>`;

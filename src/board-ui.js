@@ -215,9 +215,9 @@ function verdictHtml(r) {
   const v = r.v;
   const next = LANE_LABEL[nextOf(r.stage)];
   if (r.busy && checking.has(r.name)) return `<div class="b-desc"><span class="ai-spin" aria-hidden="true"></span>Checking whether it’s ready for ${esc(next)}…</div>`;
-  if (v?.verdict === 'ready') return `<div class="b-desc b-v ready"><span class="b-vi" aria-hidden="true">✓</span><span><b>Ready for ${esc(next)}.</b> ${esc(r.text)}</span></div>`;
-  if (v?.verdict === 'needs_you' && !v.ack) return `<div class="b-desc b-v needs"><span class="b-vi" aria-hidden="true">!</span><span><b>Needs you.</b> ${esc(r.text)}</span></div>`;
-  return `<div class="b-desc">${r.busy ? '<span class="ai-spin" aria-hidden="true"></span>' : ''}${v ? 'Not yet. ' : ''}${esc(r.text)}</div>`;
+  if (v?.verdict === 'ready') return `<div class="b-desc b-v ready"><span class="b-vi" aria-hidden="true">✓</span><span title="Ready for ${esc(next)}. ${esc(r.text)}"><b>Ready for ${esc(next)}.</b> ${esc(r.text)}</span></div>`;
+  if (v?.verdict === 'needs_you' && !v.ack) return `<div class="b-desc b-v needs"><span class="b-vi" aria-hidden="true">!</span><span title="Needs you. ${esc(r.text)}"><b>Needs you.</b> ${esc(r.text)}</span></div>`;
+  return `<div class="b-desc" title="${v ? 'Not yet. ' : ''}${esc(r.text)}">${r.busy ? '<span class="ai-spin" aria-hidden="true"></span>' : ''}${v ? 'Not yet. ' : ''}${esc(r.text)}</div>`;
 }
 
 /** What a watcher looks for, in a few words: its quick prompt's name, the stage, or your words. */
@@ -307,9 +307,11 @@ function detail(r) {
   const tabs = [...r.g.tabs].sort((a, b) => (a.windowId - b.windowId) || (a.index - b.index));
   // A watcher watches one tab, so it shows on that tab's row: what it looks for, how it's going, and
   // Change / Stop (or Watch again / Dismiss). Each tab has its own Watch button.
-  const wLi = w => `<li class="st-${esc(w.state)}" data-wid="${esc(w.id)}">${watchMark(w)}<span class="b-w-text"><b>${esc(watchWhat(w))}</b><span class="b-dim">${w.state === 'on' ? '' : `${esc(W_STATE[w.state])}, no more checks. `}${w.checks} ${w.checks === 1 ? 'check' : 'checks'}${w.lastCheck ? `, last ${agoText(w.lastCheck)}` : ''}${w.reason ? `: ${esc(w.reason)}` : ''}${w.error && w.state === 'on' ? ` · ${esc(w.error)}` : ''}</span></span>
+  // Long lines are cut with an ellipsis; hovering shows the whole text.
+  const wLine = w => `${w.state === 'on' ? '' : `${W_STATE[w.state]}, no more checks. `}${w.checks} ${w.checks === 1 ? 'check' : 'checks'}${w.lastCheck ? `, last ${agoText(w.lastCheck)}` : ''}${w.reason ? `: ${w.reason}` : ''}${w.error && w.state === 'on' ? ` · ${w.error}` : ''}`;
+  const wLi = (w, gone = false) => `<li class="st-${esc(w.state)}" data-wid="${esc(w.id)}">${watchMark(w)}<span class="b-w-text"><b title="Watching for: ${esc(w.guide)}">${esc(watchWhat(w))}</b><span class="b-dim" title="${esc(wLine(w))}">${esc(wLine(w))}</span></span>
     ${w.state === 'on' ? `<button class="link" data-act="b-watch" data-wid="${esc(w.id)}" type="button">Change</button><button class="link" data-act="b-wstop" type="button">Stop</button>`
-      : `<button class="link" data-act="b-wresume" type="button" title="Start checking again with the same words">Watch again</button><button class="link" data-act="b-wseen" type="button">Dismiss</button>`}</li>`;
+      : `${gone ? '' : '<button class="link" data-act="b-wresume" type="button" title="Start checking again with the same words">Watch again</button>'}<button class="link" data-act="b-wseen" type="button">Dismiss</button>`}</li>`;
   const tabLi = t => {
     const sum = ai ? ctx.AIUI.tabSummary(t) : '';
     const url = urlOf(t);
@@ -317,7 +319,7 @@ function detail(r) {
     const mine = ai ? r.watchers.filter(w => W.watchesTab(w, t)) : [];
     const running = mine.filter(w => w.state === 'on').length;
     return `<li class="b-tabrow${mine.length ? ' watched' : ''}${t.active ? ' active' : ''}" data-tid="${t.id}"><div class="b-tabhead"><button class="b-tab" data-act="b-tab" data-tid="${t.id}" type="button" title="Switch to this tab\n${esc(url)}">
-      ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span>${sum ? `<span class="b-tab-sum">${esc(sum)}</span>` : ''}</span>
+      ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t" title="${esc(ctx.titleOf(t))}\n${esc(url)}">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span>${sum ? `<span class="b-tab-sum" title="${esc(sum)}">${esc(sum)}</span>` : ''}</span>
       ${t.active ? '<span class="live" title="The visible tab in its window"></span>' : ''}</button>
       ${ai ? `<button class="b-tabwatch${running ? ' on' : ''}" data-act="b-watch" data-tid="${t.id}" type="button" title="${running ? `Add another watcher on this tab (${running} running)` : 'Watch this tab: get a notification when something happens on it'}" aria-label="Watch ${esc(ctx.titleOf(t))}">${ctx.ICON.eye || ''}<span>Watch</span></button>` : ''}</div>
       ${mine.length ? `<ul class="b-wlist">${mine.map(wLi).join('')}</ul>` : ''}</li>`;
@@ -330,7 +332,7 @@ function detail(r) {
       <select id="bplace-${r.g.id}" data-bplace="${r.g.id}">${LANES.map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
       <span class="b-saved">New tasks start in ${esc(LANE_LABEL[LANES[0]])}. Place it once; after that, drag it one stage at a time.</span></div>`}
     <div><div class="b-label">${r.g.tabs.length} ${r.g.tabs.length === 1 ? 'tab' : 'tabs'}</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}</div>
-    ${lost.length ? `<div><div class="b-label">Watching a closed tab</div><ul class="b-wlist">${lost.map(wLi).join('')}</ul></div>` : ''}
+    ${lost.length ? `<div><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}
     <div><label class="b-label" for="bnote-${r.g.id}">Your note</label>
       <textarea id="bnote-${r.g.id}" data-bnote="${r.g.id}" rows="2" placeholder="Where to pick up, what’s left, what to check">${esc(e.note || '')}</textarea>
       <div class="b-saved" id="bsaved-${r.g.id}">${e.noteAt ? `Saved ${esc(hhmm(e.noteAt))}` : ''}</div></div>
