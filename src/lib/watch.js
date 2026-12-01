@@ -6,8 +6,13 @@
 //
 // Stored in chrome.storage.local:
 //   watchers:      [{ id, group, groupId, tabIds, urls, guide, kind: 'custom'|'stage', stage, every, until,
-//                     notify, askStage, move, state: 'on'|'met'|'failed'|'stopped', reason, lastCheck,
-//                     lastSig, checks, errors, notified, created }]
+//                     giveUp, notify, askStage, move, state, reason, lastCheck, lastSig, checks, errors,
+//                     notified, seen, created, since }]
+//   watchPresets:  [{ label, guide }]  your quick prompts for the Watch sheet (Settings › Stages)
+//
+// A watcher is 'on' (checking, shown blue) until its goal settles: 'met' (green), 'failed' (red),
+// 'needs_you' (orange) or 'stopped' (gave up, too many errors, or you stopped it). A settled watcher
+// checks no more; resumeWatcher() starts it again with the same words.
 //   stageVerdicts: { [group name]: { stage, verdict, reason, at, by, move? } }  (also written by stage checks)
 
 import * as AI from './ai.js';
@@ -19,12 +24,29 @@ export const EVERY = [30, 60, 300, 900];           // seconds
 export const GIVE_UP = [3600, 4 * 3600, 12 * 3600, 0]; // seconds, 0 = never
 export const MAX_ERRORS = 5;
 export const MAX_PER_TASK = 6;
-export const PRESETS = {
-  agent: { label: 'Agent finishes', guide: 'The agent (Claude Code or another assistant) has finished its task and is no longer running. Also tell me if it stops to ask me something.' },
-  ci: { label: 'CI passes or fails', guide: 'Every check or pipeline run has finished. Tell me whether they passed, or which one failed.' },
-  deploy: { label: 'Deploy is live', guide: 'The deploy shows as live or ready and its link works.' },
-  change: { label: 'Page changes', guide: 'Something meaningful changed on the page: a new comment or reply, a status change, a new result.' },
-};
+export const SETTLED = ['met', 'failed', 'needs_you', 'stopped'];
+export const PRESETS_KEY = 'watchPresets';
+export const MAX_PRESETS = 10;
+export const DEFAULT_PRESETS = [
+  { label: 'Agent finishes', guide: 'The agent (Claude Code or another assistant) has finished its task and is no longer running. Also tell me if it stops to ask me something.' },
+  { label: 'CI passes or fails', guide: 'Every check or pipeline run has finished. Tell me whether they passed, or which one failed.' },
+  { label: 'Deploy is live', guide: 'The deploy shows as live or ready and its link works.' },
+  { label: 'Page changes', guide: 'Something meaningful changed on the page: a new comment or reply, a status change, a new result.' },
+];
+
+/** Your quick prompts, cleaned. Nothing stored yet gives the defaults; an empty list stays empty. */
+export function cleanPresets(raw) {
+  if (!Array.isArray(raw)) return DEFAULT_PRESETS.map(p => ({ ...p }));
+  const seen = new Set();
+  return raw.map(p => ({ label: String(p?.label || '').trim().slice(0, 40), guide: String(p?.guide || '').trim().slice(0, 600) }))
+    .filter(p => p.label && p.guide && !seen.has(p.label.toLowerCase()) && seen.add(p.label.toLowerCase()))
+    .slice(0, MAX_PRESETS);
+}
+export async function loadPresets() { return cleanPresets((await chrome.storage.local.get(PRESETS_KEY))[PRESETS_KEY]); }
+export async function savePresets(list) { const out = cleanPresets(list); await chrome.storage.local.set({ [PRESETS_KEY]: out }); return out; }
+
+/** How long a watcher keeps trying before it gives up, in seconds (0 = never). */
+export const giveUpOf = w => w.giveUp ?? (w.until ? Math.round((w.until - w.created) / 1000) : 0);
 
 const alarmName = id => `watch:${id}`;
 export const idOfAlarm = name => (String(name).startsWith('watch:') ? name.slice(6) : null);
@@ -65,12 +87,13 @@ export async function startWatcher(w) {
   const rec = {
     id, group: w.group, groupId: w.groupId ?? null, tabIds: w.tabIds || [], urls: w.urls || [], guide: String(w.guide || '').trim().slice(0, 600),
     kind: w.kind === 'stage' ? 'stage' : 'custom', stage: w.stage || null, every: EVERY.includes(w.every) ? w.every : 60,
-    until: w.giveUp ? now + w.giveUp * 1000 : 0, notify: w.notify !== false, askStage: !!w.askStage, move: !!w.move,
-    state: 'on', reason: '', lastCheck: 0, lastSig: '', checks: 0, errors: 0, notified: '', created: now,
+    until: w.giveUp ? now + w.giveUp * 1000 : 0, giveUp: GIVE_UP.includes(w.giveUp) ? w.giveUp : (w.giveUp ? Math.round(w.giveUp) : 0), notify: w.notify !== false, askStage: !!w.askStage, move: !!w.move,
+    state: 'on', reason: '', lastCheck: 0, lastSig: '', checks: 0, errors: 0, notified: '', created: now, since: now,
   };
-  // A task can have several watchers. A new one replaces only a running one that asks the same thing
-  // (the same words, or a second "ready for the next stage" watcher), and a task keeps at most MAX_PER_TASK.
-  const same = x => x.group === rec.group && x.state === 'on' && (rec.kind === 'stage' ? x.kind === 'stage' : x.kind === 'custom' && x.guide === rec.guide);
+  // A task can have several watchers. A new one replaces one that asks the same thing (the same words,
+  // or a second "ready for the next stage" watcher), running or settled, and a task keeps at most
+  // MAX_PER_TASK running.
+  const same = x => x.group === rec.group && (rec.kind === 'stage' ? x.kind === 'stage' : x.kind === 'custom' && x.guide === rec.guide);
   const dropped = [];
   await edit(list => {
     let out = list.filter(x => (same(x) ? (dropped.push(x.id), false) : true));
@@ -92,6 +115,19 @@ export async function stopWatcher(id, reason = 'Stopped by you.') {
 export async function removeWatcher(id) {
   await chrome.alarms.clear(alarmName(id)).catch(() => {});
   await edit(list => list.filter(w => w.id !== id));
+}
+/** Start a settled watcher again with the same words and tabs: it is blue and checking until it settles. */
+export async function resumeWatcher(id) {
+  const now = Date.now();
+  let rec = null;
+  await edit(list => list.map(w => {
+    if (w.id !== id) return w;
+    const g = giveUpOf(w);
+    rec = { ...w, state: 'on', giveUp: g, until: g ? now + g * 1000 : 0, since: now, errors: 0, error: '', notified: '', seen: false };
+    return rec;
+  }));
+  if (rec) await schedule(rec);
+  return rec;
 }
 async function schedule(w) {
   await chrome.alarms.create(alarmName(w.id), { delayInMinutes: 0.1, periodInMinutes: Math.max(0.5, w.every / 60) });
@@ -134,7 +170,7 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
   const now = Date.now();
   if (w.until && now > w.until) {
     await chrome.alarms.clear(alarmName(id)).catch(() => {});
-    const reason = `Gave up after ${fmtTime((w.until - w.created) / 1000)} without it happening.`;
+    const reason = `Gave up after ${fmtTime(giveUpOf(w))} without it happening.`;
     if (w.notify) await notifyFn(w, `${w.group}: stopped watching`, reason);
     return updateWatcher(id, { state: 'stopped', reason });
   }
@@ -161,32 +197,41 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
   if (toVerdict && w.stage && (w.kind === 'stage' || w.askStage)) {
     await writeVerdict(w.group, { stage: w.stage, verdict: toVerdict, reason: r.reason, at: now, by: 'watch', ...(toVerdict === 'ready' && w.move ? { move: true } : {}) });
   }
-  if (r.state === 'met' || r.state === 'failed') {
+  // The goal settled: done, failed or waiting for you. Stop checking until you start it again.
+  if (r.state === 'met' || r.state === 'failed' || r.state === 'needs_you') {
     await chrome.alarms.clear(alarmName(id)).catch(() => {});
-    const mins = Math.max(1, Math.round((now - w.created) / 60000));
-    if (w.notify) await notifyFn({ ...w, tabIds }, r.state === 'met' ? `${w.group}: done` : `${w.group}: it failed`, `${r.reason || ''} Watched for ${mins} min, ${w.checks + 1} checks.`.trim());
-    return updateWatcher(id, { ...patch, state: r.state });
-  }
-  if (r.state === 'needs_you' && w.notified !== r.reason) {
-    if (w.notify) await notifyFn({ ...w, tabIds }, `${w.group}: needs you`, r.reason || 'It is waiting for you.');
-    patch.notified = r.reason;
+    const mins = Math.max(1, Math.round((now - (w.since || w.created)) / 60000));
+    const title = { met: `${w.group}: done`, failed: `${w.group}: it failed`, needs_you: `${w.group}: needs you` }[r.state];
+    const body = r.state === 'needs_you' ? `${r.reason || 'It is waiting for you.'} Watching is paused.` : `${r.reason || ''} Watched for ${mins} min, ${w.checks + 1} checks.`;
+    if (w.notify) await notifyFn({ ...w, tabIds, state: r.state }, title, body.trim());
+    return updateWatcher(id, { ...patch, state: r.state, notified: r.reason || '', seen: false });
   }
   return updateWatcher(id, patch);
 }
 
-/** A Chrome notification for a watcher. Clicking it switches to the watched tab. */
+/**
+ * A Chrome notification for a watcher. Clicking it switches to the watched tab. Its buttons are spelled
+ * in its id (o = open the tab, r = keep watching), so a click knows what each one does.
+ */
 export async function notify(w, title, message) {
+  const btns = `${w.tabIds?.length ? 'o' : ''}${w.state === 'needs_you' ? 'r' : ''}`;
   try {
-    await chrome.notifications.create(`watch:${w.id}:${Date.now()}`, {
+    await chrome.notifications.create(`watch:${w.id}:${Date.now()}:${btns}`, {
       type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: String(title).slice(0, 120), message: String(message || '').slice(0, 300),
-      priority: 2, buttons: w.tabIds?.length ? [{ title: 'Open the tab' }] : [],
+      priority: 2, buttons: [...btns].map(b => ({ title: b === 'o' ? 'Open the tab' : 'Keep watching' })),
     });
   } catch (e) { console.error('Notification failed', e); }
 }
+/** What button `index` of watcher notification `notificationId` does: 'open' or 'resume'. */
+export function buttonOf(notificationId, index) {
+  const b = (String(notificationId).split(':')[3] ?? 'o')[index];
+  return b === 'r' ? 'resume' : 'open';
+}
+export const idOfNotification = notificationId => String(notificationId).split(':')[1];
 
 /** Switch to a watcher's first tab (from a notification click). */
 export async function openWatched(notificationId) {
-  const id = String(notificationId).split(':')[1];
+  const id = idOfNotification(notificationId);
   const w = (await listWatchers()).find(x => x.id === id);
   const tabs = w ? await watchedTabs(w) : [];
   const t = tabs[0];

@@ -59,18 +59,54 @@ test('an unchanged page costs no AI call; met notifies, stops the alarm and mark
   assert.deepEqual([v.stage, v.verdict, v.by, v.move], ['build', 'ready', 'watch', true]);
 });
 
-test('needs you notifies once per new reason and keeps watching; closed tabs and timeouts stop it', async () => {
+test('needs you notifies once and pauses; Keep watching resumes it; timeouts stop it', async () => {
   const w = await start();
   const notes = [];
-  const n = async (_, t) => notes.push(t);
+  const n = async (x, t) => notes.push([t, x.state]);
   await W.runCheck(w.id, { notifyFn: n, check: async () => ({ state: 'needs_you', reason: 'Asks to approve', sig: 'a' }) });
-  await W.runCheck(w.id, { notifyFn: n, check: async () => ({ state: 'needs_you', reason: 'Asks to approve', sig: 'b' }) });
-  assert.deepEqual(notes, ['Pay: needs you']);
-  assert.equal((await W.listWatchers())[0].state, 'on');
+  let cur = (await W.listWatchers())[0];
+  assert.deepEqual([cur.state, cur.reason, cur.seen], ['needs_you', 'Asks to approve', false]);
+  assert.equal(alarms.has(`watch:${w.id}`), false, 'no more checks while it waits for you');
+  await W.runCheck(w.id, { notifyFn: n, check: async () => assert.fail('a paused watcher is not checked') });
+  assert.deepEqual(notes, [['Pay: needs you', 'needs_you']]);
+  // Keep watching: blue again, same words, fresh time to give up, page signature kept.
+  await W.updateWatcher(w.id, { until: 1, seen: true });
+  const r = await W.resumeWatcher(w.id);
+  assert.deepEqual([r.state, r.guide, r.lastSig, r.seen], ['on', 'Claude finished', 'a', false]);
+  assert.ok(r.until > Date.now() + 3500 * 1000);
+  assert.ok(alarms.has(`watch:${w.id}`));
   await W.updateWatcher(w.id, { until: Date.now() - 1 });
   await W.runCheck(w.id, { notifyFn: n, check: async () => assert.fail('no check after giving up') });
-  assert.equal((await W.listWatchers())[0].state, 'stopped');
-  assert.equal(notes.at(-1), 'Pay: stopped watching');
+  cur = (await W.listWatchers())[0];
+  assert.deepEqual([cur.state, cur.reason], ['stopped', 'Gave up after 1 h without it happening.']);
+  assert.equal(notes.at(-1)[0], 'Pay: stopped watching');
+});
+
+test('failed settles red and stops; watching the same words again replaces the settled one', async () => {
+  const w = await start();
+  await W.runCheck(w.id, { notifyFn: async () => {}, check: async () => ({ state: 'failed', reason: 'Build broke', sig: 'x' }) });
+  assert.equal((await W.listWatchers())[0].state, 'failed');
+  assert.equal(alarms.has(`watch:${w.id}`), false);
+  const again = await start();
+  assert.deepEqual((await W.listWatchers()).map(x => [x.id, x.state]), [[again.id, 'on']]);
+});
+
+test('quick prompts: defaults until you save, cleaned, and an empty list stays empty', async () => {
+  assert.deepEqual((await W.loadPresets()).map(p => p.label), W.DEFAULT_PRESETS.map(p => p.label));
+  const out = await W.savePresets([{ label: ' PR approved ', guide: 'The PR is approved.' }, { label: 'pr approved', guide: 'dupe' }, { label: 'No words', guide: ' ' }, null]);
+  assert.deepEqual(out, [{ label: 'PR approved', guide: 'The PR is approved.' }]);
+  assert.deepEqual(await W.loadPresets(), out);
+  await W.savePresets([]);
+  assert.deepEqual(await W.loadPresets(), []);
+  assert.equal(W.cleanPresets(Array.from({ length: 20 }, (_, i) => ({ label: `p${i}`, guide: 'x' }))).length, W.MAX_PRESETS);
+});
+
+test('notification buttons: open the tab, and Keep watching on a paused watcher', () => {
+  assert.equal(W.buttonOf('watch:abc:1:or', 0), 'open');
+  assert.equal(W.buttonOf('watch:abc:1:or', 1), 'resume');
+  assert.equal(W.buttonOf('watch:abc:1:r', 0), 'resume');
+  assert.equal(W.buttonOf('watch:abc:1', 0), 'open', 'older notifications only had Open');
+  assert.equal(W.idOfNotification('watch:abc:1:or'), 'abc');
 });
 
 test('errors are counted and stop the watcher after a few in a row; the on-device case is handed over', async () => {

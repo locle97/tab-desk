@@ -28,6 +28,7 @@ let entries = {};
 let meta = {};
 let verdicts = {};
 let watchers = [];
+let presets = W.cleanPresets(null); // your quick prompts for the Watch sheet (Settings › Stages)
 let access = false;
 let rows = [];               // last drawn rows: { g, name, stage, v, lead, text, since, busy, watchers, placed }
 let openId = null;           // group id whose resume card is open
@@ -59,11 +60,12 @@ function applyLanes(raw) {
 export async function initBoard(c) {
   ctx = c;
   try {
-    const got = await chrome.storage.local.get([GROUPS_KEY, META_KEY, W.VERDICT_KEY, W.WATCH_KEY]);
+    const got = await chrome.storage.local.get([GROUPS_KEY, META_KEY, W.VERDICT_KEY, W.WATCH_KEY, W.PRESETS_KEY]);
     entries = forgetOld(got[GROUPS_KEY] || {});
     meta = got[META_KEY] || {};
     verdicts = got[W.VERDICT_KEY] || {};
     watchers = got[W.WATCH_KEY] || [];
+    presets = W.cleanPresets(got[W.PRESETS_KEY]);
     access = await AI.hasPageAccess().catch(() => false);
   } catch (e) { console.error('Board storage failed to load', e); }
   const away = awayFor(meta.lastActive);
@@ -75,6 +77,7 @@ export async function initBoard(c) {
     if (ch[META_KEY]) meta = { ...meta, ...(ch[META_KEY].newValue || {}) };
     if (ch[W.VERDICT_KEY]) verdicts = ch[W.VERDICT_KEY].newValue || {};
     if (ch[W.WATCH_KEY]) watchers = ch[W.WATCH_KEY].newValue || [];
+    if (ch[W.PRESETS_KEY]) presets = W.cleanPresets(ch[W.PRESETS_KEY].newValue);
     if ((ch[GROUPS_KEY] || ch[W.VERDICT_KEY] || ch[W.WATCH_KEY]) && !editing()) ctx.renderBoardIfShown();
   });
   chrome.permissions?.onAdded?.addListener(() => { AI.hasPageAccess().then(a => { access = a; }); });
@@ -129,7 +132,12 @@ const statusOf = t => ctx.AIUI.tabStatusOf(t);
 /** Your note and recent moves on a task, for the AI. */
 export const contextFor = name => historyContext(entries[name]);
 const hhmm = at => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-const watchersOf = name => watchers.filter(w => w.group === name && w.state === 'on');
+// A row shows its running watchers (blue) and the ones that settled and you haven't dismissed yet
+// (green done, red failed, orange needs you, grey stopped), for a day.
+const SETTLED_FOR = 24 * 3600 * 1000;
+const shownOnRow = w => w.state === 'on' || (!w.seen && Date.now() - (w.lastCheck || w.created) < SETTLED_FOR);
+const watchersOf = name => watchers.filter(w => w.group === name && shownOnRow(w)).sort((a, b) => (a.state === 'on') - (b.state === 'on'));
+const runningOf = name => watchers.filter(w => w.group === name && w.state === 'on');
 const urlOf = t => t.url || t.pendingUrl || '';
 
 /** Work out every task's stage and row. Applies automatic moves and starts stage watchers. */
@@ -169,7 +177,7 @@ function maybeStageWatch(g, e, stage) {
   if (!s?.watch || !access || !ctx.AIUI.aiEnabled() || e.autoWatch === `${stage}:${e.since}` || !g.tabs.length) return;
   setEntry(g.name, { ...e, autoWatch: `${stage}:${e.since}` });
   const ready = s.watch === 'ready';
-  if (watchersOf(g.name).some(w => (ready ? w.kind === 'stage' : w.guide === s.watch))) return;
+  if (runningOf(g.name).some(w => (ready ? w.kind === 'stage' : w.guide === s.watch))) return;
   W.startWatcher({
     group: g.name, groupId: g.id, tabIds: g.tabs.map(t => t.id), urls: g.tabs.map(urlOf),
     guide: ready ? s.exit : s.watch, kind: ready ? 'stage' : 'custom', stage, every: 60, giveUp: 12 * 3600, notify: true, askStage: true,
@@ -210,21 +218,26 @@ function verdictHtml(r) {
   return `<div class="b-desc">${r.busy ? '<span class="ai-spin" aria-hidden="true"></span>' : ''}${v ? 'Not yet. ' : ''}${esc(r.text)}</div>`;
 }
 
-/** What a watcher looks for, in a few words: its preset's name, the stage, or your words. */
+/** What a watcher looks for, in a few words: its quick prompt's name, the stage, or your words. */
 function watchWhat(w) {
   if (w.kind === 'stage') return `Ready for ${LANE_LABEL[nextOf(w.stage)] || 'the next stage'}`;
-  const p = Object.values(W.PRESETS).find(x => x.guide === w.guide);
+  const p = presets.find(x => x.guide === w.guide) || W.DEFAULT_PRESETS.find(x => x.guide === w.guide);
   return p ? p.label : (w.guide.length > 36 ? `${w.guide.slice(0, 34).trim()}…` : w.guide);
 }
+const W_STATE = { on: 'Watching', met: 'Done', failed: 'Failed', needs_you: 'Needs you', stopped: 'Stopped' };
+const W_ICON = { met: '✓', failed: '✕', needs_you: '!', stopped: '■' };
 function watchTip(w) {
+  if (w.state !== 'on') return `${W_STATE[w.state] || w.state}${w.reason ? `: ${w.reason}` : ''}\nWatched for: ${w.guide}\nNo more checks. Click to watch again or dismiss.`;
   return `Watching for: ${w.guide}${w.lastCheck ? `\nLast check ${agoText(w.lastCheck)}${w.reason ? `: ${w.reason}` : ''}` : ''}${w.error ? `\nLast check failed: ${w.error}` : ''}\nClick to change or stop.`;
 }
-/** The running watchers on a row, as chips (two at most, then "+N"). */
+/** A watcher's dot: a blue pulse while it checks, else the colored mark of how it settled. */
+const watchMark = w => (w.state === 'on' ? '<span class="pulse" aria-hidden="true"></span>' : `<span class="mark" aria-hidden="true">${W_ICON[w.state] || '■'}</span>`);
+/** The watchers on a row, as chips (two at most, then "+N"). Settled ones first, in their color. */
 function watchChips(r) {
   const list = r.watchers;
   if (!list.length) return '';
   const esc = ctx.esc;
-  const chip = w => `<button class="b-watch" data-act="b-watch" data-wid="${esc(w.id)}" type="button" title="${esc(watchTip(w))}"><span class="pulse" aria-hidden="true"></span>${esc(watchWhat(w))}${w.lastCheck ? `<span class="ago"> · ${agoText(w.lastCheck)}</span>` : ''}</button>`;
+  const chip = w => `<button class="b-watch st-${esc(w.state)}" data-act="b-watch" data-wid="${esc(w.id)}" type="button" title="${esc(watchTip(w))}">${watchMark(w)}${esc(watchWhat(w))}${w.state === 'on' ? (w.lastCheck ? `<span class="ago"> · ${agoText(w.lastCheck)}</span>` : '') : `<span class="ago"> · ${esc(W_STATE[w.state].toLowerCase())}${w.lastCheck ? ` ${agoText(w.lastCheck)}` : ''}</span>`}</button>`;
   const more = list.length > 2 ? `<button class="b-watch more" data-act="b-open" type="button" title="See every watcher on this task">+${list.length - 2}</button>` : '';
   return `<div class="b-watches">${list.slice(0, 2).map(chip).join('')}${more}</div>`;
 }
@@ -235,7 +248,6 @@ export function renderBoard({ columns = false } = {}) {
   if (openId != null && !rows.some(r => r.g.id === openId)) openId = null;
   let h = `<div class="board${columns ? ' cols' : ''}" id="board" style="--lanes:${LANES.length}">`;
   h += backStrip();
-  h += watchStrip();
   h += `<div class="b-triage" id="bTriage"${triage ? '' : ' hidden'}>${triage ? triageInner() : ''}</div>`;
   LANES.forEach((lane, li) => {
     const list = sortRows(rows.filter(r => r.stage === lane));
@@ -246,7 +258,8 @@ export function renderBoard({ columns = false } = {}) {
     if (!list.length) h += `<div class="b-empty">Nothing in ${esc(s.label)}.</div>`;
     for (const r of list) {
       const e = entryOf(r.name);
-      const btns = rowButtons(r.stage, r.v, r.text, { watching: r.watchers.length > 0, canWatch: ctx.AIUI.aiEnabled() });
+      const running = r.watchers.filter(w => w.state === 'on').length;
+      const btns = rowButtons(r.stage, r.v, r.text, { watching: running > 0, canWatch: ctx.AIUI.aiEnabled() });
       const needs = r.v?.verdict === 'needs_you' && !r.v.ack;
       h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}${needs ? ' needs' : ''}${r.v?.verdict === 'ready' ? ' ready' : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${openId === r.g.id}" title="Click to see what’s going on and its tabs. Drag to the next stage, or back.">
         <div class="b-main">
@@ -254,7 +267,7 @@ export function renderBoard({ columns = false } = {}) {
           ${verdictHtml(r)}
           ${watchChips(r)}
         </div>
-        <span class="b-btns">${needs ? `<button class="b-ack" data-act="b-ack" type="button" title="Acknowledge: nothing for you to do here. The flag goes until the AI finds something new (A)" aria-label="Acknowledge ${esc(r.name)}">${ICON.check}</button>` : ''}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${r.watchers.length}</span>` : ''}</button>`).join('')}</span>
+        <span class="b-btns">${needs ? `<button class="b-ack" data-act="b-ack" type="button" title="Acknowledge: nothing for you to do here. The flag goes until the AI finds something new (A)" aria-label="Acknowledge ${esc(r.name)}">${ICON.check}</button>` : ''}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${running}</span>` : ''}</button>`).join('')}</span>
       </div>`;
       if (openId === r.g.id) h += detail(r);
     }
@@ -297,8 +310,9 @@ function detail(r) {
       ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span>${sum ? `<span class="b-tab-sum">${esc(sum)}</span>` : ''}</span>
       ${st ? `<span class="b-tab-st st-${esc(st)}"><i></i>${esc(STATUS_LABEL[st] || st)}</span>` : ''}${t.active ? '<span class="live" title="The visible tab in its window"></span>' : ''}</button></li>`;
   };
-  const wl = r.watchers.map(w => `<li data-wid="${esc(w.id)}"><span class="pulse" aria-hidden="true"></span><span class="b-w-text"><b>${esc(watchWhat(w))}</b><span class="b-dim">${w.checks} ${w.checks === 1 ? 'check' : 'checks'}${w.lastCheck ? `, last ${agoText(w.lastCheck)}` : ''}${w.reason ? `: ${esc(w.reason)}` : ''}${w.error ? ` · ${esc(w.error)}` : ''}</span></span>
-    <button class="link" data-act="b-watch" data-wid="${esc(w.id)}" type="button">Change</button><button class="link" data-act="b-wstop" type="button">Stop</button></li>`).join('');
+  const wl = r.watchers.map(w => `<li class="st-${esc(w.state)}" data-wid="${esc(w.id)}">${watchMark(w)}<span class="b-w-text"><b>${esc(watchWhat(w))}</b><span class="b-dim">${w.state === 'on' ? '' : `${esc(W_STATE[w.state])}, no more checks. `}${w.checks} ${w.checks === 1 ? 'check' : 'checks'}${w.lastCheck ? `, last ${agoText(w.lastCheck)}` : ''}${w.reason ? `: ${esc(w.reason)}` : ''}${w.error && w.state === 'on' ? ` · ${esc(w.error)}` : ''}</span></span>
+    ${w.state === 'on' ? `<button class="link" data-act="b-watch" data-wid="${esc(w.id)}" type="button">Change</button><button class="link" data-act="b-wstop" type="button">Stop</button>`
+      : `<button class="link" data-act="b-wresume" type="button" title="Start checking again with the same words">Watch again</button><button class="link" data-act="b-wseen" type="button">Dismiss</button>`}</li>`).join('');
   return `<div class="b-detail" data-bgid="${r.g.id}" data-lane="${r.stage}">
     <div class="b-now"><p class="b-now-say">${head}${esc(said)}${when}</p><p class="b-now-stage">${stageLine}</p></div>
     ${r.placed ? '' : `<div class="b-place"><label class="b-label" for="bplace-${r.g.id}">Which stage is it in?</label>
@@ -328,15 +342,6 @@ function backStrip() {
     <div class="b-back-changes">${esc(changesLine(changes))}</div>
     ${cur ? `<div class="b-back-note" data-bgid="${cur.g.id}"><div class="txt"><span class="grp">You were on ${esc(cur.name)}</span><span class="said">${e?.note ? `“${esc(e.note)}”` : 'No note left.'}</span></div><button class="b-act" data-act="b-resume" type="button">Resume</button></div>` : ''}
   </section>`;
-}
-
-/** Watchers that finished in the last two hours, so you see what they found. Running ones show on their rows. */
-function watchStrip() {
-  const esc = ctx.esc;
-  const recent = watchers.filter(w => w.state !== 'on' && !w.seen && Date.now() - (w.lastCheck || w.created) < 2 * 3600 * 1000);
-  if (!recent.length) return '';
-  const label = { met: 'Done', failed: 'Failed', stopped: 'Stopped' };
-  return `<section class="b-wstrip" aria-label="Watchers that finished">${recent.map(w => `<div class="b-wrow" data-wid="${esc(w.id)}"><span class="state ${w.state}">${label[w.state] || w.state}</span><b>${esc(w.group)}</b><span class="why">${esc(w.reason || '')}</span><button class="link" data-act="b-wseen" type="button">Dismiss</button></div>`).join('')}</section>`;
 }
 
 /* ---------- check all stages ---------- */
@@ -455,7 +460,7 @@ function go(r, t = r?.lead) {
 /** Values a button's link or text can use. */
 const buttonVars = r => ({ url: r.lead ? urlOf(r.lead) : '', title: r.lead ? ctx.titleOf(r.lead) : '', group: r.name, summary: r.lead ? ctx.AIUI.tabSummary(r.lead) : '' });
 function buttonTip(b, r) {
-  if (b.action === 'watch') return r.watchers.length ? `Add another watcher (${r.watchers.length} running)` : 'Keep checking this task and notify me when something happens';
+  if (b.action === 'watch') { const n = r.watchers.filter(w => w.state === 'on').length; return n ? `Add another watcher (${n} running)` : 'Keep checking this task and notify me when something happens'; }
   if (b.action === 'open') return `Switch to ${r.lead ? ctx.titleOf(r.lead) : r.name}`;
   if (b.action === 'openNext') return `Switch to the tab and move it to ${LANE_LABEL[b.to]}`;
   if (b.action === 'link') return `Open ${fillTemplate(b.arg, buttonVars(r), { link: true })}`;
@@ -500,23 +505,33 @@ function openWatch(r, w = null) {
   const esc = ctx.esc;
   const s = STAGE[r.stage];
   const next = LANE_LABEL[nextOf(r.stage)];
-  const presets = { ...W.PRESETS, ready: { label: `Ready for ${next}`, guide: s?.exit || '' } };
-  // A new watcher starts from the first preset this task isn't watched for yet.
-  const taken = new Set(r.watchers.map(x => (x.kind === 'stage' ? 'ready' : Object.keys(W.PRESETS).find(k => W.PRESETS[k].guide === x.guide))));
-  const order = r.stage === 'done' ? ['agent', 'ci', 'deploy', 'change'] : s?.who === 'agent' ? ['agent', 'ready', 'ci', 'deploy', 'change'] : ['ready', 'ci', 'deploy', 'change', 'agent'];
-  const curKey = w ? (w.kind === 'stage' ? 'ready' : Object.keys(W.PRESETS).find(k => W.PRESETS[k].guide === w.guide) || 'custom') : (order.find(k => !taken.has(k)) || 'custom');
-  const guide = w ? w.guide : presets[curKey]?.guide || '';
+  const settled = w && w.state !== 'on';
+  // Your quick prompts (Settings › Stages), plus "Ready for <next stage>": first in a stage you work in,
+  // second in a stage an agent works in, and none once the task is done.
+  const mine = presets.map((p, i) => [`p${i}`, p]);
+  const ready = ['ready', { label: `Ready for ${next}`, guide: s?.exit || '' }];
+  const list = r.stage === 'done' ? mine : s?.who === 'agent' ? [...mine.slice(0, 1), ready, ...mine.slice(1)] : [ready, ...mine];
+  const chips = Object.fromEntries(list);
+  const keyOf = x => (x.kind === 'stage' ? 'ready' : list.find(([k, p]) => k !== 'ready' && p.guide === x.guide)?.[0]);
+  // A new watcher starts from the first quick prompt this task isn't watched for yet.
+  const taken = new Set(r.watchers.filter(x => x.state === 'on').map(keyOf));
+  const curKey = w ? (keyOf(w) || 'custom') : (list.map(([k]) => k).find(k => !taken.has(k)) || 'custom');
+  const guide = w ? w.guide : chips[curKey]?.guide || '';
   const every = w?.every || 60;
-  const giveUp = w ? (w.until ? Math.round((w.until - w.created) / 1000) : 0) : 4 * 3600;
+  const giveUp = w ? W.giveUpOf(w) : 4 * 3600;
   const tabSel = new Set(w ? w.tabIds : r.g.tabs.filter(t => t === r.lead || r.g.tabs.length <= 3).map(t => t.id));
   const fmt = sec => (sec >= 3600 ? `${sec / 3600} hour${sec === 3600 ? '' : 's'}` : sec >= 60 ? `${sec / 60} min` : `${sec} s`);
-  const others = r.watchers.filter(x => x !== w);
-  ctx.openModal(`<div class="dialog-head"><h2>${w ? 'Change a watcher on' : 'Watch'} “${esc(r.name)}”</h2><p>Tab Desk keeps checking these tabs and notifies you when it happens. The AI is only asked when a page changed.${others.length ? ` ${others.length} other ${others.length === 1 ? 'watcher keeps' : 'watchers keep'} running.` : ''}</p></div>
+  const others = r.watchers.filter(x => x !== w && x.state === 'on');
+  const title = !w ? 'Watch' : settled ? 'Watch again:' : 'Change a watcher on';
+  const outcome = settled ? `<p class="w-result st-${esc(w.state)}"><span class="mark" aria-hidden="true">${W_ICON[w.state] || '■'}</span><span><b>${esc(W_STATE[w.state] || w.state)}</b>${w.lastCheck ? ` ${agoText(w.lastCheck)}` : ''}${w.reason ? `: ${esc(w.reason)}` : ''} It checks no more until you start it again.</span></p>` : '';
+  ctx.openModal(`<div class="dialog-head"><h2>${title} “${esc(r.name)}”</h2><p>Tab Desk keeps checking these tabs until it happens, notifies you, then stops. The AI is only asked when a page changed.${others.length ? ` ${others.length} other ${others.length === 1 ? 'watcher keeps' : 'watchers keep'} running.` : ''}</p></div>
     <div class="dialog-body w-sheet">
+      ${outcome}
       ${access ? '' : '<p class="w-warn">Watching reads the pages of these tabs. Allow page access in Settings › General › Privacy first.</p>'}
-      <div class="w-field"><span class="w-label">Start from</span><div class="w-chips" id="wPresets">${Object.entries(presets).map(([k, p]) => `<button class="w-chip" type="button" data-p="${k}" aria-pressed="${k === curKey}">${esc(p.label)}</button>`).join('')}<button class="w-chip" type="button" data-p="custom" aria-pressed="${curKey === 'custom'}">My own words</button></div></div>
+      <div class="w-field"><span class="w-label">Start from</span><div class="w-chips" id="wPresets">${list.map(([k, p]) => `<button class="w-chip" type="button" data-p="${k}" aria-pressed="${k === curKey}" title="${esc(p.guide)}">${esc(p.label)}</button>`).join('')}<button class="w-chip" type="button" data-p="custom" aria-pressed="${curKey === 'custom'}">My own words</button></div>
+        <span class="w-hint">Change these quick prompts in Settings › Stages.</span></div>
       <label class="w-field"><span class="w-label">Tell me when…</span><textarea id="wGuide" rows="3" maxlength="600" placeholder="For example: the deploy on Vercel shows Ready, or it fails.">${esc(guide)}</textarea>
-        <span class="w-hint">Your words go to the AI with the pages on every check where something changed. Say what “done” looks like and what should stop the watch early.</span></label>
+        <span class="w-hint">Your words go to the AI with the pages on every check where something changed. Say what “done” looks like and what should stop the watch early. <button class="link" id="wSavePreset" type="button" ${curKey === 'custom' ? '' : 'hidden'}>Save as a quick prompt</button></span></label>
       <div class="w-field"><span class="w-label">Watch these tabs</span><div class="w-tabs">${r.g.tabs.map(t => `<label><input type="checkbox" data-tid="${t.id}" ${tabSel.has(t.id) ? 'checked' : ''}><span>${esc(ctx.titleOf(t))}</span></label>`).join('')}</div></div>
       <div class="w-grid">
         <div class="w-field"><span class="w-label">Check every</span><div class="w-seg" id="wEvery">${W.EVERY.map(x => `<button type="button" data-v="${x}" aria-pressed="${x === every}">${fmt(x)}</button>`).join('')}</div></div>
@@ -527,22 +542,41 @@ function openWatch(r, w = null) {
         ${r.stage !== 'done' ? `<label class="w-check"><input type="checkbox" id="wAsk" ${w ? (w.askStage ? 'checked' : '') : 'checked'}><span>Mark it “Ready for ${esc(next)}” on the board</span></label>
         <label class="w-check"><input type="checkbox" id="wMove" ${w?.move ? 'checked' : ''}><span>Move it to ${esc(next)} on its own</span></label>` : ''}
       </div>
-      ${w ? `<p class="w-hint">Watching since ${esc(hhmm(w.created))} · ${w.checks} ${w.checks === 1 ? 'check' : 'checks'}${w.lastCheck ? ` · last ${agoText(w.lastCheck)}` : ''}${w.reason ? ` · “${esc(w.reason)}”` : ''}${w.error ? ` · ${esc(w.error)}` : ''}</p>` : ''}
+      ${w && !settled ? `<p class="w-hint">Watching since ${esc(hhmm(w.since || w.created))} · ${w.checks} ${w.checks === 1 ? 'check' : 'checks'}${w.lastCheck ? ` · last ${agoText(w.lastCheck)}` : ''}${w.reason ? ` · “${esc(w.reason)}”` : ''}${w.error ? ` · ${esc(w.error)}` : ''}</p>` : ''}
     </div>
-    <div class="dialog-foot">${w ? '<button class="btn" data-m="wstop" type="button">Stop watching</button><span class="grow"></span>' : ''}<button class="btn" data-m="cancel" type="button">Cancel</button><button class="btn primary" data-m="ok" type="button">${w ? 'Update' : 'Start watching'}</button></div>`,
+    <div class="dialog-foot">${settled ? '<button class="btn" data-m="wseen" type="button">Dismiss</button><span class="grow"></span>' : w ? '<button class="btn" data-m="wstop" type="button">Stop watching</button><span class="grow"></span>' : ''}<button class="btn" data-m="cancel" type="button">Cancel</button><button class="btn primary" data-m="ok" type="button">${settled ? 'Watch again' : w ? 'Update' : 'Start watching'}</button></div>`,
   box => {
     const $b = q => box.querySelector(q);
     let key = curKey;
+    const saveBtn = $b('#wSavePreset');
+    const pick = k => {
+      key = k;
+      box.querySelectorAll('#wPresets .w-chip').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.p === k)));
+      saveBtn.hidden = k !== 'custom';
+    };
     box.querySelectorAll('#wPresets .w-chip').forEach(c => c.onclick = () => {
-      key = c.dataset.p;
-      box.querySelectorAll('#wPresets .w-chip').forEach(x => x.setAttribute('aria-pressed', String(x === c)));
-      if (key !== 'custom') $b('#wGuide').value = presets[key].guide;
+      pick(c.dataset.p);
+      if (key !== 'custom') $b('#wGuide').value = chips[key].guide;
       else $b('#wGuide').focus();
     });
-    $b('#wGuide').addEventListener('input', () => { if (key !== 'custom' && $b('#wGuide').value !== presets[key]?.guide) { key = 'custom'; box.querySelectorAll('#wPresets .w-chip').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.p === 'custom'))); } });
+    $b('#wGuide').addEventListener('input', () => { if (key !== 'custom' && $b('#wGuide').value !== chips[key]?.guide) pick('custom'); });
+    // Keep your own words as a quick prompt, named after their first few words (rename it in Settings).
+    saveBtn.onclick = async () => {
+      const text = $b('#wGuide').value.trim();
+      if (!text) { ctx.toast('Write what to watch for first.'); $b('#wGuide').focus(); return; }
+      if (presets.some(p => p.guide === text)) { ctx.toast('That’s already a quick prompt.'); return; }
+      if (presets.length >= W.MAX_PRESETS) { ctx.toast(`You have ${W.MAX_PRESETS} quick prompts. Remove one in Settings › Stages first.`); return; }
+      const words = text.replace(/[.!?].*$/s, '').split(/\s+/).slice(0, 4).join(' ');
+      let label = words.length > 30 ? `${words.slice(0, 29).trim()}…` : words;
+      for (let n = 2; presets.some(p => p.label.toLowerCase() === label.toLowerCase()); n++) label = `${words.slice(0, 26)} ${n}`;
+      presets = await W.savePresets([...presets, { label, guide: text }]);
+      saveBtn.hidden = true;
+      ctx.toast(`Saved “${esc(label)}” as a quick prompt. Rename or remove it in Settings › Stages.`);
+    };
     box.querySelectorAll('#wEvery button').forEach(b => b.onclick = () => box.querySelectorAll('#wEvery button').forEach(x => x.setAttribute('aria-pressed', String(x === b))));
     $b('[data-m=cancel]').onclick = () => ctx.closeModal();
-    if (w) $b('[data-m=wstop]').onclick = async () => { await W.stopWatcher(w.id); ctx.closeModal(); ctx.toast(`Stopped watching ${esc(r.name)}`); };
+    if (w && !settled) $b('[data-m=wstop]').onclick = async () => { await W.stopWatcher(w.id); ctx.closeModal(); ctx.toast(`Stopped watching ${esc(r.name)}`); };
+    if (settled) $b('[data-m=wseen]').onclick = async () => { await W.updateWatcher(w.id, { seen: true }); ctx.closeModal(); };
     $b('[data-m=ok]').onclick = async () => {
       const text = $b('#wGuide').value.trim();
       const ids = [...box.querySelectorAll('[data-tid]:checked')].map(x => +x.dataset.tid);
@@ -562,7 +596,7 @@ function openWatch(r, w = null) {
         notify: $b('#wNotify').checked, askStage: !!$b('#wAsk')?.checked, move: !!$b('#wMove')?.checked,
       });
       ctx.closeModal();
-      ctx.toast(w ? 'Watcher updated.' : `Watching ${esc(r.name)}. You’ll get a notification when it happens.`);
+      ctx.toast(settled ? `Watching ${esc(r.name)} again.` : w ? 'Watcher updated.' : `Watching ${esc(r.name)}. You’ll get a notification when it happens.`);
     };
   });
 }
@@ -580,6 +614,7 @@ export function handleBoardAction(a, el, e) {
     case 'b-wstop': { const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.stopWatcher(wid).then(() => ctx.toast('Stopped watching.')); return true; }
     case 'b-open': e.stopPropagation(); if (openId !== id) toggleRow(id); return true;
     case 'b-tab': { const t = r?.g.tabs.find(x => x.id === +el.dataset.tid); if (t) { selId = id; go(r, t); } return true; }
+    case 'b-wresume': { e.stopPropagation(); const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.resumeWatcher(wid).then(x => x && ctx.toast(`Watching ${ctx.esc(x.group)} again.`)); return true; }
     case 'b-wseen': { const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.updateWatcher(wid, { seen: true }); return true; }
     case 'b-tabs': return r && ctx.setView({ kind: 'group', id }), true;
     case 'b-save-close': return r && ctx.doSaveClose(r.g), true;

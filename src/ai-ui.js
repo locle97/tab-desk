@@ -6,6 +6,8 @@
 import { lanesPanelHtml, wireLanes } from './lanes-ui.js';
 import { currentLanes } from './lib/board.js';
 import { LANES_KEY } from './lib/lanes.js';
+import { presetsPanelHtml, wirePresets } from './watch-presets-ui.js';
+import { loadPresets, savePresets } from './lib/watch.js';
 import * as AI from './lib/ai.js';
 import {
   groupKey, chooseEngine, DEFAULT_MODEL, DEFAULT_CLAUDE_MODEL, DEFAULT_CLAUDE_CODE_MODEL, CLAUDE_CODE_MODEL_RE, claudeCodeInstallCommand, CLOUDS, cloudOf, cloudConsent, usageSummary, USAGE_PROVIDERS, consentKey, MAX_INSTRUCTIONS, MAX_RULES, STATUSES, STATUS_ORDER,
@@ -1081,6 +1083,7 @@ export async function openAiSettings(opts = {}) {
   const os = /Win/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'win' : /Mac/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'mac' : 'linux';
   const saved = await AI.insightCount();
   const strip = await getTabStrip();
+  const watchPresets = await loadPresets().catch(() => []);
   const groupRows = Object.entries(s.groups);
   const rules = [...s.rules];
   if (newRule != null && !rules.some(r => r.pattern === newRule)) rules.push({ pattern: newRule, instructions: '' });
@@ -1158,6 +1161,7 @@ export async function openAiSettings(opts = {}) {
 
       <section class="settings-panel" role="tabpanel" id="setPanel-board" aria-labelledby="setTab-board" ${tab === 'board' ? '' : 'hidden'}>
       ${lanesPanelHtml(esc)}
+      ${presetsPanelHtml()}
       </section>
 
       <section class="settings-panel" role="tabpanel" id="setPanel-instructions" aria-labelledby="setTab-instructions" ${tab === 'instructions' ? '' : 'hidden'}>
@@ -1243,6 +1247,7 @@ export async function openAiSettings(opts = {}) {
       };
     });
     const lanesEd = wireLanes(box, currentLanes(), { esc, toast: ctx.toast });
+    const presetsEd = wirePresets(box, watchPresets, { esc, toast: ctx.toast });
     const removedGroups = new Set();
     const wireRule = el => {
       const pat = el.querySelector('.ai-rule-pat');
@@ -1351,6 +1356,8 @@ export async function openAiSettings(opts = {}) {
     $b('[data-m=ok]').onclick = async () => {
       const lanesOut = lanesEd.collect();
       if (lanesOut.error) { ctx.toast(esc(lanesOut.error)); return; }
+      const presetsOut = presetsEd.collect();
+      if (presetsOut.error) { ctx.toast(esc(presetsOut.error)); return; }
       const cloud = box.querySelector('input[name=aiCloud]:checked')?.value || 'gemini';
       const ccModel = $b('#aiModel-claudecode').value.trim() || DEFAULT_CLAUDE_CODE_MODEL;
       if (!CLAUDE_CODE_MODEL_RE.test(ccModel)) { ctx.toast('The Claude Code model name can only have letters, numbers, dots, dashes and colons.'); return; }
@@ -1398,6 +1405,7 @@ export async function openAiSettings(opts = {}) {
       await saveTabStrip({ collapseOthers: $b('#stripCollapseOthers').checked });
       // Every Tab Desk page applies the new lanes when this is stored (board-ui.js loadLanes).
       if (lanesEd.changed()) await chrome.storage.local.set({ [LANES_KEY]: lanesOut.lanes });
+      if (presetsEd.changed()) await savePresets(presetsOut.presets);
       await AI.saveSettings({
         enabled: $b('#aiEnabled').checked,
         tabLines: $b('#aiTabLines').checked,
