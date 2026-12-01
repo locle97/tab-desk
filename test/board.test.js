@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   laneOfStatus, groupLane, leadTab, actionLabel, trackLane, sortRows, changesSince, changesLine,
-  needsNote, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, NOTE_ASK_MS, FORGET_MS, TRAIL_MAX,
+  needsNote, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, NOTE_ASK_MS, FORGET_MS, TRAIL_MAX, ackLane, recordMove, historyContext,
 } from '../src/lib/board.js';
 
 const tab = (url, lastAccessed = 0) => ({ url, lastAccessed });
@@ -26,17 +26,47 @@ test('a group sits in the lane of its most urgent tab', () => {
   assert.equal(groupLane([], statusFrom({})).lane, 'idle');
 });
 
-test('a lane you set stays until the tabs change, then the tabs decide again', () => {
+test('a lane you set holds until a tab status written after it asks more of you', () => {
   const tabs = [tab('a'), tab('b')];
-  const st = { a: 'working', b: 'review' };
-  const { sig } = groupLane(tabs, statusFrom(st));
-  const entry = { override: { lane: 'idle', sig } };
-  let r = groupLane(tabs, statusFrom(st), entry);
-  assert.deepEqual([r.lane, r.manual, r.expired], ['idle', true, false]);
-  r = groupLane(tabs, statusFrom({ ...st, a: 'action' }), entry);
-  assert.deepEqual([r.lane, r.manual, r.expired], ['action', false, true]);
-  r = groupLane([...tabs, tab('new')], statusFrom(st), entry);
-  assert.equal(r.expired, true);
+  const st = { a: 'action', b: 'working' };
+  const at = { a: 100, b: 100 };
+  const written = t => at[t.url] || 0;
+  const entry = { override: { lane: 'working', at: 200 } };
+  // You handled the request and handed it back: the old Need action (written before) doesn't pull it back.
+  let r = groupLane(tabs, statusFrom(st), entry, 300, written);
+  assert.deepEqual([r.lane, r.manual, r.expired], ['working', true, false]);
+  // Triage re-read the page and wrote Working again: still yours.
+  r = groupLane(tabs, statusFrom({ ...st, a: 'working' }), entry, 300, t => (t.url === 'a' ? 250 : 100));
+  assert.equal(r.lane, 'working');
+  // The agent asks something new after your move: back to Need action.
+  r = groupLane(tabs, statusFrom(st), entry, 300, t => (t.url === 'a' ? 250 : 100));
+  assert.deepEqual([r.lane, r.manual, r.expired, r.reason], ['action', false, true, 'action']);
+  // Done comes back for new work, not for a newer "finished".
+  const done = { override: { lane: 'done', at: 200 } };
+  assert.equal(groupLane([tab('a')], statusFrom({ a: 'idle' }), done, 300, () => 250).lane, 'done');
+  assert.equal(groupLane([tab('a')], statusFrom({ a: 'review' }), done, 300, () => 250).lane, 'review');
+  // A lane more urgent than the tabs (you said "Needs me now") stays until you move it.
+  assert.equal(groupLane([tab('a')], statusFrom({ a: 'working' }), { override: { lane: 'action', at: 200 } }, 300, () => 250).lane, 'action');
+});
+
+test('Acknowledge parks a group in Agent working while a tab runs, else Idle; moves go on the trail', () => {
+  assert.equal(ackLane([tab('a'), tab('b')], statusFrom({ a: 'review', b: 'working' })), 'working');
+  assert.equal(ackLane([tab('a')], statusFrom({ a: 'review' })), 'idle');
+  const e = recordMove({ lane: 'review', since: 1, trail: [] }, 'idle', 'Acknowledged: nothing to do', 500, { kind: 'ack' });
+  assert.deepEqual(e.override, { lane: 'idle', at: 500, kind: 'ack' });
+  assert.deepEqual(e.trail, [{ at: 500, lane: 'idle', text: 'Acknowledged: nothing to do', by: 'you' }]);
+  assert.equal(trackLane(e, 'idle', 'x', 600).changed, false, 'the move is not logged twice');
+});
+
+test('the AI gets your recent moves and note as context', () => {
+  const now = 10 * 60000;
+  assert.equal(historyContext({}, now), '');
+  const ctx = historyContext({ note: 'Answered the migration question', noteAt: now - 5 * 60000,
+    trail: [{ at: now - 60000, lane: 'action', text: 'agent asked' }, { at: now - 2 * 60000, lane: 'working', text: 'Handed back to agent', by: 'you' }] }, now);
+  assert.match(ctx, /2 min ago: Handed back to agent \(now Agent working\)/);
+  assert.match(ctx, /Their note \(5 min ago\): Answered the migration question/);
+  assert.match(ctx, /only for something new since then/);
+  assert.doesNotMatch(ctx, /agent asked/);
 });
 
 test('a snoozed group waits in Idle until the snooze ends', () => {

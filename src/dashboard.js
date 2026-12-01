@@ -581,7 +581,7 @@ function renderDashboard() {
       else b += B.renderBoard({ columns: boardColumns() });
       if (model.inbox.length) b += inboxRow();
     }
-    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> do it</span><span><kbd>Space</kbd> open</span><span><kbd>N</kbd> note</span><span>Drag a row to another lane</span></div>`;
+    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> do it</span><span><kbd>Space</kbd> open</span><span><kbd>A</kbd> acknowledge</span><span><kbd>N</kbd> note</span><span>Drag a row to another lane</span></div>`;
     return b + '</div>';
   }
   const sorted = sortGroups(model.groups, sortMode(), g => statusRank(groupSt(g)));
@@ -1192,7 +1192,7 @@ async function start() {
   $('#kbdHint').textContent = `${MOD} K`;
   selfWindowId = (await chrome.tabs.getCurrent())?.windowId ?? (await chrome.windows.getCurrent()).id;
   workspaces = await listWorkspaces();
-  await AIUI.initAi({ esc, toast, openModal, closeModal, render: () => render(), renderMain: () => renderMain(), tabById, groupById, openMenu, menuItem, menuLabel, allTabs: () => allTabs(model), onPainted: onAiPainted })
+  await AIUI.initAi({ esc, toast, openModal, closeModal, render: () => render(), renderMain: () => renderMain(), tabById, groupById, openMenu, menuItem, menuLabel, allTabs: () => allTabs(model), onPainted: onAiPainted, boardContextFor: name => B.contextFor(name) })
     .catch(e => console.error('AI summaries failed to start', e));
   await B.initBoard({
     model: () => model, AIUI, A, ICON, PANEL, esc, toast, perform, titleOf, setView, doSaveClose,

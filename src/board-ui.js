@@ -8,7 +8,7 @@
 //   boardMeta:   { current: group name, enteredAt, lastActive }
 
 import {
-  LANES, LANE_LABEL, LANE_WHY, LANE_EMPTY, MOVES, SNOOZE_MS, groupLane, leadTab, actionLabel, trackLane, sortRows,
+  LANES, LANE_LABEL, LANE_WHY, LANE_EMPTY, MOVES, SNOOZE_MS, groupLane, leadTab, actionLabel, trackLane, sortRows, ackLane, recordMove, historyContext,
   changesSince, changesLine, needsNote, awayFor, forgetOld, ageLabel, awayLabel,
 } from './lib/board.js';
 
@@ -86,6 +86,11 @@ export function noteActiveTab(t, group) {
 /* ---------- drawing ---------- */
 
 const statusOf = t => ctx.AIUI.tabStatusOf(t);
+const writtenAt = t => ctx.AIUI.tabWrittenAt(t);
+const YOU_LANES = ['action', 'review', 'test'];
+
+/** Your note and recent moves on a group, for the AI prompt of its tabs. */
+export const contextFor = name => historyContext(entries[name]);
 const hhmm = at => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 /** Work out every group's lane and row, and record lane changes on its trail. */
@@ -94,7 +99,7 @@ function buildRows() {
   const out = [];
   for (const g of ctx.model().groups) {
     let e = entryOf(g.name);
-    const r = groupLane(g.tabs, statusOf, e, now);
+    const r = groupLane(g.tabs, statusOf, e, now, writtenAt);
     if (r.expired) e = { ...e, override: undefined };
     const lead = leadTab(g.tabs, statusOf, r.manual ? r.auto : r.lane);
     const summary = lead ? ctx.AIUI.tabSummary(lead) : '';
@@ -139,10 +144,10 @@ export function renderBoard({ columns = false } = {}) {
       const label = actionLabel(lane, r.text);
       h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${openId === r.g.id}" title="Click for your note and what changed. Drag to another lane.">
         <div class="b-main">
-          <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span>${fresh.has(r.name) ? '<span class="b-new" title="Moved by the last Triage all"></span>' : ''}${e.note ? `<span class="b-noted" title="${esc(e.note)}">${ICON.pen}</span>` : ''}${r.manual ? '<span class="b-manual" title="You put it here. It stays until its tabs change.">set by you</span>' : ''}<span class="b-age" title="In ${LANE_LABEL[lane]} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
+          <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span>${fresh.has(r.name) ? '<span class="b-new" title="Moved by the last Triage all"></span>' : ''}${e.note ? `<span class="b-noted" title="${esc(e.note)}">${ICON.pen}</span>` : ''}${r.manual ? `<span class="b-manual" title="You put it here. It stays until a tab shows something new after that.">${e.override?.kind === 'ack' ? 'acknowledged' : 'set by you'}</span>` : ''}<span class="b-age" title="In ${LANE_LABEL[lane]} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
           <div class="b-desc">${r.busy ? '<span class="ai-spin" aria-hidden="true"></span>' : ''}${esc(r.text)}</div>
         </div>
-        <button class="b-act" data-act="b-go" type="button" title="Switch to ${esc(r.lead ? ctx.titleOf(r.lead) : r.name)}">${label}</button>
+        <span class="b-btns">${YOU_LANES.includes(lane) ? `<button class="b-ack" data-act="b-ack" type="button" title="Acknowledge: nothing for you to do. It moves to ${LANE_LABEL[ackLane(r.g.tabs, statusOf)]} until something new happens (A)" aria-label="Acknowledge ${esc(r.name)}">${ICON.check}</button>` : ''}<button class="b-act" data-act="b-go" type="button" title="Switch to ${esc(r.lead ? ctx.titleOf(r.lead) : r.name)}">${label}</button></span>
       </div>`;
       if (openId === r.g.id) h += detail(r);
     }
@@ -160,12 +165,13 @@ function detail(r) {
   const e = entryOf(r.name);
   const trail = (e.trail || []).slice(-4);
   const moves = [...(MOVES[r.lane] || [])];
+  if (YOU_LANES.includes(r.lane)) moves.unshift(['Acknowledge', 'ack']);
   if (r.manual) moves.push(['Let the AI decide', 'auto']);
   return `<div class="b-detail" data-bgid="${r.g.id}" data-lane="${r.lane}">
     <div><label class="b-label" for="bnote-${r.g.id}">Your note</label>
       <textarea id="bnote-${r.g.id}" data-bnote="${r.g.id}" rows="2" placeholder="Where to pick up, what’s left, what to check">${esc(e.note || '')}</textarea>
       <div class="b-saved" id="bsaved-${r.g.id}">${e.noteAt ? `Saved ${esc(hhmm(e.noteAt))}` : ''}</div></div>
-    ${trail.length ? `<div><div class="b-label">Since you last looked</div><ol class="b-trail">${trail.map(x => `<li><time>${esc(hhmm(x.at))}</time><span><b>${LANE_LABEL[x.lane] || ''}</b>${x.text ? ` · ${esc(x.text)}` : ''}</span></li>`).join('')}</ol></div>` : ''}
+    ${trail.length ? `<div><div class="b-label">Since you last looked</div><ol class="b-trail">${trail.map(x => `<li${x.by === 'you' ? ' class="by-you"' : ''}><time>${esc(hhmm(x.at))}</time><span><b>${LANE_LABEL[x.lane] || ''}</b>${x.text ? ` · ${x.by === 'you' ? 'You: ' : ''}${esc(x.text)}` : ''}</span></li>`).join('')}</ol></div>` : ''}
     <div class="b-moves">${moves.map(([label, to]) => `<button class="btn sm" data-act="b-move" data-to="${to}" type="button">${label}</button>`).join('')}
       <span class="grow"></span>
       ${ctx.AIUI.aiEnabled() ? `<button class="btn sm ghost" data-act="b-sum" type="button" title="Read this group’s tabs again now">${ctx.AIUI.sparkIcon()}Summarize</button>` : ''}
@@ -232,19 +238,23 @@ export function triageAll() {
 const rowOf = id => rows.find(r => r.g.id === id);
 
 /** Put a group in a lane by hand ('auto' gives it back to its tabs; 'snooze' hides it for an hour). */
-export function setLane(id, to) {
+export function setLane(id, to, label = '') {
   const r = rowOf(id);
   if (!r) return;
   const prev = entryOf(r.name);
-  const e = { ...prev };
+  let e = { ...prev };
   let msg;
   if (to === 'snooze') { e.snoozeUntil = Date.now() + SNOOZE_MS; msg = `Snoozed ${ctx.esc(r.name)} until ${hhmm(e.snoozeUntil)}`; }
   else if (to === 'auto') { delete e.override; delete e.snoozeUntil; msg = `${ctx.esc(r.name)} follows its tabs again`; }
-  else {
-    const sig = groupLane(r.g.tabs, statusOf, {}).sig;
-    e.override = { lane: to, sig, at: Date.now() };
+  else if (to === 'ack') {
+    const lane = ackLane(r.g.tabs, statusOf);
+    e = recordMove(e, lane, 'Acknowledged: nothing to do', Date.now(), { kind: 'ack' });
     delete e.snoozeUntil;
-    msg = `Moved ${ctx.esc(r.name)} to ${LANE_LABEL[to]}. It stays there until its tabs change`;
+    msg = `Acknowledged ${ctx.esc(r.name)}. It's in ${LANE_LABEL[lane]} until something new happens`;
+  } else {
+    e = recordMove(e, to, label || `Moved it to ${LANE_LABEL[to]}`);
+    delete e.snoozeUntil;
+    msg = `Moved ${ctx.esc(r.name)} to ${LANE_LABEL[to]}. It stays there until something new happens`;
   }
   setEntry(r.name, e);
   openId = null;
@@ -304,7 +314,8 @@ export function handleBoardAction(a, el, e) {
   const r = rowOf(id);
   switch (a) {
     case 'b-go': e.stopPropagation(); selId = id; return go(r), true;
-    case 'b-move': return setLane(id, el.dataset.to), true;
+    case 'b-move': return setLane(id, el.dataset.to, el.textContent.trim()), true;
+    case 'b-ack': e.stopPropagation(); selId = id; return setLane(id, 'ack'), true;
     case 'b-sum': return r && ctx.AIUI.summarizeGroup(r.g), true;
     case 'b-tabs': return r && ctx.setView({ kind: 'group', id }), true;
     case 'b-save-close': return r && ctx.doSaveClose(r.g), true;
@@ -350,6 +361,7 @@ export function boardKey(e) {
   else if (k === 'k' || k === 'ArrowUp') i = Math.max(0, i < 0 ? 0 : i - 1);
   else if (k === 'Enter' && selId != null) { go(rowOf(selId)); return true; }
   else if (k === ' ' && selId != null) { toggleRow(selId); return true; }
+  else if (k === 'a' && selId != null) { const r = rowOf(selId); if (r && YOU_LANES.includes(r.lane)) setLane(selId, 'ack'); return true; }
   else if (k === 'n' && selId != null) { openId = null; toggleRow(selId, true); return true; }
   else if (k === 'Escape' && openId != null) { openId = null; ctx.renderMain(); return true; }
   else return false;
@@ -368,5 +380,5 @@ export function laneDropTarget(e, id) {
   const r = rowOf(id);
   const to = zone.dataset.laneDrop;
   if (!r || r.lane === to) return null;
-  return { el: zone, place: 'into', run: () => setLane(id, to) };
+  return { el: zone, place: 'into', run: () => setLane(id, to, `Dragged it to ${LANE_LABEL[to]}`) };
 }

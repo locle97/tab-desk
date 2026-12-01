@@ -35,24 +35,68 @@ export function laneOfStatus(s) {
   return s === 'action' || s === 'review' || s === 'test' || s === 'working' ? s : 'idle';
 }
 
-/** Fingerprint of a group's tabs and their statuses, to tell when "its tabs changed". */
-export function statusSig(tabs, statusOf) {
-  return tabs.map(t => `${t.url || t.pendingUrl || ''}=${statusOf(t) || ''}`).sort().join('|');
+/** Lanes from most to least urgent. Done is the least. */
+const URGENCY = ['action', 'review', 'test', 'working', 'idle', 'done'];
+export const moreUrgent = (a, b) => URGENCY.indexOf(a) < URGENCY.indexOf(b);
+
+/**
+ * The lane a group is in.
+ * A lane you set (by a move, a drag or Acknowledge) holds until something new happens: a tab status
+ * written after your move that is more urgent than the lane you chose. Statuses the AI wrote before
+ * your move are what you already dealt with, so they never pull the group back. (A re-read of an
+ * unchanged page keeps its old status and time, so Triage all doesn't undo your move either.)
+ * `writtenAt(t)` is when a tab's status was last written (0 when unknown).
+ * `expired` tells the caller to forget the lane you set; `reason` is the tab status that ended it.
+ * A snoozed group waits in Idle until the snooze ends.
+ */
+export function groupLane(tabs, statusOf, entry = {}, now = Date.now(), writtenAt = () => 0) {
+  const auto = laneOfStatus(rollupStatus(tabs.map(statusOf)));
+  const o = entry.override;
+  let manual = !!o, reason = null;
+  if (o) {
+    // Only statuses written after your move count, and only when they ask more of you than your lane.
+    const fresh = tabs.filter(t => statusOf(t) && writtenAt(t) > (o.at || 0));
+    const newer = laneOfStatus(rollupStatus(fresh.map(statusOf)));
+    // A group you marked Done only comes back for work: a newer "finished" (Idle) doesn't reopen it.
+    if (fresh.length && moreUrgent(newer, o.lane) && !(o.lane === 'done' && newer === 'idle')) { manual = false; reason = newer; }
+  }
+  const lane = manual ? o.lane : auto;
+  const snoozed = !!entry.snoozeUntil && entry.snoozeUntil > now && lane !== 'done';
+  return { lane: snoozed ? 'idle' : lane, auto, manual, snoozed, expired: !!o && !manual, reason };
+}
+
+/** Where Acknowledge puts a group: Agent working if one of its tabs still runs, else Idle. */
+export function ackLane(tabs, statusOf) {
+  return tabs.some(t => statusOf(t) === 'working') ? 'working' : 'idle';
 }
 
 /**
- * The lane a group is in. A lane you set wins while the group's tabs and their statuses are the same
- * as when you set it; once they change, the tabs decide again (`expired` tells the caller to forget it).
- * A snoozed group waits in Idle until the snooze ends.
+ * Note a move you made (a drag, a move button, Acknowledge) on the group's trail and put it in that
+ * lane, so trackLane doesn't log the same change again. Returns a new entry.
  */
-export function groupLane(tabs, statusOf, entry = {}, now = Date.now()) {
-  const sig = statusSig(tabs, statusOf);
-  const auto = laneOfStatus(rollupStatus(tabs.map(statusOf)));
-  const o = entry.override;
-  const manual = !!o && o.sig === sig;
-  const lane = manual ? o.lane : auto;
-  const snoozed = !!entry.snoozeUntil && entry.snoozeUntil > now && lane !== 'done';
-  return { lane: snoozed ? 'idle' : lane, auto, manual, snoozed, sig, expired: !!o && !manual };
+export function recordMove(entry = {}, lane, text, now = Date.now(), { kind = 'move', max = TRAIL_MAX } = {}) {
+  const e = { ...entry, lane, since: now, seen: now };
+  e.trail = [...(entry.trail || []), { at: now, lane, text: String(text || '').slice(0, 160), by: 'you' }].slice(-max);
+  e.override = { lane, at: now, kind };
+  return e;
+}
+
+/**
+ * What the AI should know about your decisions on this group when it reads its tabs: your note and
+ * your last moves, with how long ago. Empty when there is nothing.
+ */
+export function historyContext(entry, now = Date.now(), max = 3) {
+  if (!entry) return '';
+  const ago = at => { const m = Math.max(1, Math.round((now - at) / 60000)); return m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
+  const mine = (entry.trail || []).filter(x => x.by === 'you').slice(-max);
+  const note = String(entry.note || '').replace(/\s+/g, ' ').trim();
+  if (!mine.length && !note) return '';
+  const lines = ['The person’s own decisions on this work (newer than the page state they saw then):'];
+  for (const x of mine) lines.push(`- ${ago(x.at)}: ${x.text || `moved it to ${LANE_LABEL[x.lane] || x.lane}`} (now ${LANE_LABEL[x.lane] || x.lane})`);
+  if (note) lines.push(`- Their note${entry.noteAt ? ` (${ago(entry.noteAt)})` : ''}: ${note.slice(0, 300)}`);
+  lines.push('A request, question, review or test that was already on the page when they decided is handled. ' +
+    'Choose Need action, Need review or Need test only for something new since then.');
+  return lines.join('\n');
 }
 
 /**

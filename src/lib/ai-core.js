@@ -490,7 +490,8 @@ export function previousBlock(prev, now = Date.now()) {
 }
 
 const PREVIOUS_RULE = `If a previous analysis is given, use it as context: keep its status while the page still supports it, ` +
-  `change it when the page shows the state moved on (for example a merge, a new question, a finished run). The page always wins over the previous analysis.`;
+  `change it when the page shows the state moved on (for example a merge, a new question, a finished run). The page always wins over the previous analysis. ` +
+  `If the person's own decisions are given (they handled it, handed it back, acknowledged it), treat what was already on the page then as dealt with, and only choose Need action, Need review or Need test for something new since.`;
 
 /** The fixed part of every tab prompt: the reply format. Detailed instructions go after it. */
 export function baseTabPrompt(lang = 'en') {
