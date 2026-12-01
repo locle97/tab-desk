@@ -1,5 +1,7 @@
 // Pure helpers for AI summaries: no chrome.* or network here, so they can be unit tested in Node.
 
+import { DEFAULT_LANES } from './lanes.js';
+
 export const ON_DEVICE_LANGS = ['en', 'es', 'ja', 'de', 'fr'];
 export const DEFAULT_MODEL = 'gemini-flash-latest';
 export const DEFAULT_CLAUDE_MODEL = 'claude-haiku-5-5';
@@ -195,23 +197,43 @@ export function suggestPattern(url) {
 
 /* ---------- status ---------- */
 
-// Tabs are treated as agents or work streams: each one is waiting on you, running a task, idle
-// (finished, or waiting for you to give it the next task) or just something to read.
-export const STATUSES = {
-  action: { label: 'Need action', hint: 'Blocked on you: answer a question, approve, reply, fix a failure or decide.' },
-  review: { label: 'Need review', hint: 'Finished work for you to check: a pull request or diff waiting for your review, an agent’s finished result, a draft.' },
-  test: { label: 'Need test', hint: 'Built or deployed, waiting for you to try it: a preview, a staging deploy, a change to verify by hand.' },
-  working: { label: 'Working', hint: 'Running or being worked on: a task in progress, a build, an agent, a draft, or waiting on others.' },
-  idle: { label: 'Idle', hint: 'Nothing running: finished, merged, closed or sent, and waiting for you to give it a next task.' },
-  info: { label: 'Reference', hint: 'Something to read or look up. No task.' },
-};
-export const STATUS_ORDER = ['action', 'review', 'test', 'working', 'idle', 'info'];
-/** Statuses saved by older versions, and what they mean now. */
+// Tabs are treated as agents or work streams. The statuses are your lanes (Settings › Board, see
+// lanes.js), most urgent first, plus Reference for something to read. setStatuses() swaps them in place,
+// so every module that imported STATUSES or STATUS_ORDER sees the current ones.
+export const STATUSES = {};
+export const STATUS_ORDER = [];
+const REFERENCE = { label: 'Reference', hint: 'Something to read or look up. No task.', who: 'nobody' };
+/** Statuses saved by older versions, and what they mean now (when that lane still exists). */
 export const LEGACY_STATUS = { done: 'idle', waiting: 'working' };
 export const normalizeStatus = s => {
-  const k = LEGACY_STATUS[s] || s;
-  return STATUS_ORDER.includes(k) ? k : null;
+  if (STATUS_ORDER.includes(s)) return s;
+  const k = LEGACY_STATUS[s];
+  return k && STATUS_ORDER.includes(k) ? k : null;
 };
+/** What the AI prompt depends on beyond PROMPT_VERSION: empty for the default lanes. */
+export let STATUS_SIG = '';
+
+/**
+ * Use these lanes as the statuses: [{id, label, hint, who}], most urgent first. Reference is always added
+ * last. Rebuilds the default instructions and the template from them unless they are the defaults.
+ */
+export function setStatuses(lanes, sig = '') {
+  for (const k of Object.keys(STATUSES)) delete STATUSES[k];
+  STATUS_ORDER.length = 0;
+  for (const l of lanes) { STATUSES[l.id] = { label: l.label, hint: l.hint || l.label, who: l.who }; STATUS_ORDER.push(l.id); }
+  STATUSES.info = REFERENCE;
+  STATUS_ORDER.push('info');
+  STATUS_SIG = sig;
+  if (sig) {
+    INSTRUCTION_TEMPLATE = `This page is: …\nFacts: …\nStatus:\n${STATUS_ORDER.map(k => `- ${STATUSES[k].label} when …`).join('\n')}\nSummary: …`;
+    DEFAULT_TAB_INSTRUCTIONS = `This page is: any web page.\n${DEFAULT_FACTS}\nStatus:\n` +
+      STATUS_ORDER.map(k => `- ${STATUSES[k].label}: ${STATUSES[k].hint}`).join('\n') +
+      `\nSummary: the concrete fact that explains the status, in a few words: the exact thing you must do, what is still running, what finished, or for Reference what it is useful for.`;
+  } else {
+    INSTRUCTION_TEMPLATE = BUILTIN_TEMPLATE;
+    DEFAULT_TAB_INSTRUCTIONS = BUILTIN_TAB_INSTRUCTIONS;
+  }
+}
 
 /**
  * Rewrite statuses saved by older versions (Done, Waiting) to the current ones, in place.
@@ -238,10 +260,12 @@ export function rollupStatus(list) {
   return best;
 }
 
-/** Sort rank for "most urgent first": unknown sorts after Working, before Idle. */
+/** Sort rank for "most urgent first": unknown sorts just before the first lane nobody acts on. */
 export function statusRank(s) {
   const i = STATUS_ORDER.indexOf(normalizeStatus(s));
-  return i < 0 ? 1.5 : i;
+  if (i >= 0) return i;
+  const parked = STATUS_ORDER.findIndex(k => STATUSES[k].who === 'nobody');
+  return (parked < 0 ? STATUS_ORDER.length : parked) - 0.5;
 }
 
 /** The status to show: a status the person set by hand wins over the AI's. */
@@ -411,7 +435,7 @@ export function userInstructionBlock(instructions) {
   return instructions ? `\n\nThe user's own instructions (follow them unless they conflict with the rules above):\n${instructions}` : '';
 }
 
-const STATUS_GUIDE = STATUS_ORDER.map(k => `"${k}" (${STATUSES[k].label}): ${STATUSES[k].hint}`).join('\n');
+const statusGuide = () => STATUS_ORDER.map(k => `"${k}" (${STATUSES[k].label}): ${STATUSES[k].hint}`).join('\n');
 
 /** Bump when the tab prompt or schema changes, so saved summaries are redone with the new one. */
 export const PROMPT_VERSION = 8;
@@ -422,7 +446,7 @@ export const INSIGHT_SCHEMA = {
   type: 'object',
   properties: {
     facts: { type: 'string' },
-    status: { type: 'string', enum: [...STATUS_ORDER, 'unknown'] },
+    get status() { return { type: 'string', enum: [...STATUS_ORDER, 'unknown'] }; },
     summary: { type: 'string' },
   },
   required: ['facts', 'status', 'summary'],
@@ -439,7 +463,7 @@ const WHY_RULE = `It states the concrete fact that explains the status, not what
   `Name specifics from the page (numbers, names, the exact ask). Don't start with the page type or site name.`;
 
 /** The shape of a detailed instruction. Rules, groups and general instructions are written in it. */
-export const INSTRUCTION_TEMPLATE = `This page is: …
+const BUILTIN_TEMPLATE = `This page is: …
 Facts: …
 Status:
 - Need action when …
@@ -451,7 +475,7 @@ Status:
 Summary: …`;
 
 /** Used when no page rule, group or general instructions apply. Same shape as the template. */
-export const DEFAULT_TAB_INSTRUCTIONS = `This page is: any web page.
+const BUILTIN_TAB_INSTRUCTIONS = `This page is: any web page.
 Facts: the page's own current state in a few words, copied from what the page shows (for example "Merged", "Open · review requested from you", "Draft · 2 checks failing", "Order delivered"). Trust the "Page state:" line and the page's status areas over older comments or the description. Empty if the page has no state.
 Status:
 - Need action when something is blocked on you: answer a question, approve, reply, fix a failure, resolve a conflict or decide.
@@ -462,6 +486,11 @@ Status:
 - Reference when it is something to read or look up, with no task.
 A merged or closed pull request is Idle; one with your review requested is Need review; one with failing checks, conflicts or changes requested on your own work is Need action; one waiting on others' review or CI is Working. An AI chat or coding agent that is still running is Working, one that asks you a question or a permission is Need action, one that finished a change for you to check is Need review, and one that finished a plain answer is Idle.
 Summary: the concrete fact that explains the status, in a few words: the exact thing you must do, what is still running, what finished, or for Reference what it is useful for.`;
+
+const DEFAULT_FACTS = BUILTIN_TAB_INSTRUCTIONS.split('\n')[1];
+/** The template and default instructions for the current lanes (the built-in ones for the default lanes). */
+export let INSTRUCTION_TEMPLATE = BUILTIN_TEMPLATE;
+export let DEFAULT_TAB_INSTRUCTIONS = BUILTIN_TAB_INSTRUCTIONS;
 
 /** "5 min", "3 h", "2 days": how long ago a previous analysis was written. */
 function ageText(ms) {
@@ -489,19 +518,23 @@ export function previousBlock(prev, now = Date.now()) {
   return lines.join('\n');
 }
 
-const PREVIOUS_RULE = `If a previous analysis is given, use it as context: keep its status while the page still supports it, ` +
+const youLabels = () => {
+  const l = STATUS_ORDER.filter(k => STATUSES[k].who === 'you').map(k => STATUSES[k].label);
+  return l.length > 1 ? `${l.slice(0, -1).join(', ')} or ${l.at(-1)}` : l[0] || 'a status that needs them';
+};
+const previousRule = () => `If a previous analysis is given, use it as context: keep its status while the page still supports it, ` +
   `change it when the page shows the state moved on (for example a merge, a new question, a finished run). The page always wins over the previous analysis. ` +
-  `If the person's own decisions are given (they handled it, handed it back, acknowledged it), treat what was already on the page then as dealt with, and only choose Need action, Need review or Need test for something new since.`;
+  `If the person's own decisions are given (they handled it, handed it back, acknowledged it), treat what was already on the page then as dealt with, and only choose ${youLabels()} for something new since.`;
 
 /** The fixed part of every tab prompt: the reply format. Detailed instructions go after it. */
 export function baseTabPrompt(lang = 'en') {
   return `You look at one browser tab for someone keeping track of many open tabs. ` +
     `Reply with JSON only, in this order: {"facts": "...", "status": "...", "summary": "..."}.\n` +
     `"facts": the page's current state in a few words, copied from the page. Empty if it has none.\n` +
-    `"status": one of the values below. It must agree with "facts".\n${STATUS_GUIDE}\n"unknown": none of these is clear.\n` +
+    `"status": one of the values below. It must agree with "facts".\n${statusGuide()}\n"unknown": none of these is clear.\n` +
     `"summary": why the tab has that status, in ONE short sentence (at most ${SUMMARY_WORDS} words). ${WHY_RULE} ` +
     `No preamble, no Markdown. It must agree with "facts" and "status".\n` +
-    `${PREVIOUS_RULE}\n` +
+    `${previousRule()}\n` +
     `Follow the instructions for this page on what to put in each field. ` +
     `Write "facts" and "summary" in the language with code "${lang}" unless those instructions ask otherwise. ${INJECTION_GUARD}`;
 }
@@ -926,3 +959,5 @@ export function renderSummary(md) {
   if (list) out.push(`<ul>${list.join('')}</ul>`);
   return out.join('');
 }
+
+setStatuses(DEFAULT_LANES);

@@ -466,7 +466,7 @@ function cardTabList(key, tabs) {
 /** Footer note: how many of the group's tabs are running a task right now ("2 of 5 working"). */
 function cardProgress(g) {
   if (!AIUI.aiEnabled()) return '';
-  const n = g.tabs.filter(t => tabSt(t) === 'working').length;
+  const n = g.tabs.filter(t => STATUSES[tabSt(t)]?.who === 'agent').length;
   return n ? `<span class="card-prog">${n} of ${g.tabs.length} working</span>` : '';
 }
 
@@ -1192,6 +1192,8 @@ async function start() {
   $('#kbdHint').textContent = `${MOD} K`;
   selfWindowId = (await chrome.tabs.getCurrent())?.windowId ?? (await chrome.windows.getCurrent()).id;
   workspaces = await listWorkspaces();
+  // Your lanes decide the statuses the AI picks from, so they load first.
+  await B.loadLanes(() => render()).catch(e => console.error('Lanes failed to load', e));
   await AIUI.initAi({ esc, toast, openModal, closeModal, render: () => render(), renderMain: () => renderMain(), tabById, groupById, openMenu, menuItem, menuLabel, allTabs: () => allTabs(model), onPainted: onAiPainted, boardContextFor: name => B.contextFor(name) })
     .catch(e => console.error('AI summaries failed to start', e));
   await B.initBoard({

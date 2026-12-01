@@ -6,11 +6,13 @@
 // Stored in chrome.storage.local (this device only), so every Tab Desk page shares it:
 //   boardGroups: { [group name]: { note, noteAt, override: {lane, sig, at}, snoozeUntil, lane, since, trail, seen } }
 //   boardMeta:   { current: group name, enteredAt, lastActive }
+//   boardLanes:  [lane, …] your lane setup from Settings › Board (lib/lanes.js); missing means the defaults
 
 import {
-  LANES, LANE_LABEL, LANE_WHY, LANE_EMPTY, MOVES, SNOOZE_MS, groupLane, leadTab, actionLabel, trackLane, sortRows, ackLane, recordMove, historyContext,
-  changesSince, changesLine, needsNote, awayFor, forgetOld, ageLabel, awayLabel,
+  LANES, LANE_LABEL, LANE_WHY, LANE_EMPTY, LANE_WHO, LANE_COLOR, MOVES, SNOOZE_MS, groupLane, leadTab, rowButtons, trackLane, sortRows, ackLane, recordMove, historyContext,
+  changesSince, changesLine, needsNote, awayFor, forgetOld, ageLabel, awayLabel, setLanes, isYouLane,
 } from './lib/board.js';
+import { LANES_KEY, fillTemplate, safeLink } from './lib/lanes.js';
 
 const GROUPS_KEY = 'boardGroups';
 const META_KEY = 'boardMeta';
@@ -26,6 +28,27 @@ let triage = null;           // { running, done, total, current } | { result: ht
 const fresh = new Set();     // group names moved by the last Triage all
 let saveTimer = null;
 const dirty = new Set();      // names changed here and not saved yet
+
+/**
+ * Load your lane setup and use it for the board and the AI statuses. Call before anything summarizes.
+ * When another page saves a new setup, it is applied here too and `onChange` redraws.
+ */
+export async function loadLanes(onChange) {
+  try { applyLanes((await chrome.storage.local.get(LANES_KEY))[LANES_KEY]); } catch (e) { console.error('Lane setup failed to load', e); applyLanes(null); }
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area === 'local' && ch[LANES_KEY]) { applyLanes(ch[LANES_KEY].newValue); onChange?.(); }
+  });
+}
+function applyLanes(raw) {
+  setLanes(raw);
+  // Lane colors, for the board and the status pills.
+  let el = document.getElementById('laneColors');
+  if (!el) { el = document.createElement('style'); el.id = 'laneColors'; document.head.append(el); }
+  el.textContent = LANES.map(l => {
+    const c = `var(--g-${LANE_COLOR[l]})`;
+    return `.st-${l}{--s:${c}}.b-lane[data-lane="${l}"]:not([data-who="nobody"]){--lc:${c}}.b-back-note .b-act[data-lane="${l}"]{--lc2:${c}}`;
+  }).join('\n');
+}
 
 export async function initBoard(c) {
   ctx = c;
@@ -87,7 +110,6 @@ export function noteActiveTab(t, group) {
 
 const statusOf = t => ctx.AIUI.tabStatusOf(t);
 const writtenAt = t => ctx.AIUI.tabWrittenAt(t);
-const YOU_LANES = ['action', 'review', 'test'];
 
 /** Your note and recent moves on a group, for the AI prompt of its tabs. */
 export const contextFor = name => historyContext(entries[name]);
@@ -116,8 +138,8 @@ function buildRows() {
 /** Counts for the header: "3 need you · 2 working". */
 export function boardCounts() {
   const list = rows.length ? rows : [];
-  const you = list.filter(r => r.lane === 'action' || r.lane === 'review' || r.lane === 'test').length;
-  return { you, working: list.filter(r => r.lane === 'working').length };
+  const you = list.filter(r => isYouLane(r.lane)).length;
+  return { you, working: list.filter(r => LANE_WHO[r.lane] === 'agent').length };
 }
 export function countsHtml() {
   const { you, working } = boardCounts();
@@ -131,23 +153,23 @@ export function renderBoard({ columns = false } = {}) {
   const ICON = ctx.ICON, esc = ctx.esc;
   const now = Date.now();
   if (openId != null && !rows.some(r => r.g.id === openId)) openId = null;
-  let h = `<div class="board${columns ? ' cols' : ''}" id="board">`;
+  let h = `<div class="board${columns ? ' cols' : ''}" id="board" style="--lanes:${LANES.length}">`;
   h += backStrip();
   h += `<div class="b-triage" id="bTriage"${triage ? '' : ' hidden'}>${triage ? triageInner() : ''}</div>`;
   for (const lane of LANES) {
     const list = sortRows(rows.filter(r => r.lane === lane && !(r.lane === 'done')));
-    h += `<section class="b-lane" data-lane="${lane}" data-lane-drop="${lane}" aria-label="${LANE_LABEL[lane]}">
-      <div class="b-lane-head"><span class="b-lane-dot"></span>${LANE_LABEL[lane]} <span class="n">${list.length}</span><span class="why">${LANE_WHY[lane]}</span></div>`;
+    h += `<section class="b-lane" data-lane="${lane}" data-who="${LANE_WHO[lane]}" data-lane-drop="${lane}" aria-label="${esc(LANE_LABEL[lane])}">
+      <div class="b-lane-head"><span class="b-lane-dot"></span>${esc(LANE_LABEL[lane])} <span class="n">${list.length}</span><span class="why">${LANE_WHY[lane]}</span></div>`;
     if (!list.length) h += `<div class="b-empty">${LANE_EMPTY[lane]}</div>`;
     for (const r of list) {
       const e = entryOf(r.name);
-      const label = actionLabel(lane, r.text);
+      const btns = rowButtons(lane, r.text);
       h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${openId === r.g.id}" title="Click for your note and what changed. Drag to another lane.">
         <div class="b-main">
-          <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span>${fresh.has(r.name) ? '<span class="b-new" title="Moved by the last Triage all"></span>' : ''}${e.note ? `<span class="b-noted" title="${esc(e.note)}">${ICON.pen}</span>` : ''}${r.manual ? `<span class="b-manual" title="You put it here. It stays until a tab shows something new after that.">${e.override?.kind === 'ack' ? 'acknowledged' : 'set by you'}</span>` : ''}<span class="b-age" title="In ${LANE_LABEL[lane]} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
+          <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span>${fresh.has(r.name) ? '<span class="b-new" title="Moved by the last Triage all"></span>' : ''}${e.note ? `<span class="b-noted" title="${esc(e.note)}">${ICON.pen}</span>` : ''}${r.manual ? `<span class="b-manual" title="You put it here. It stays until a tab shows something new after that.">${e.override?.kind === 'ack' ? 'acknowledged' : 'set by you'}</span>` : ''}<span class="b-age" title="In ${esc(LANE_LABEL[lane])} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
           <div class="b-desc">${r.busy ? '<span class="ai-spin" aria-hidden="true"></span>' : ''}${esc(r.text)}</div>
         </div>
-        <span class="b-btns">${YOU_LANES.includes(lane) ? `<button class="b-ack" data-act="b-ack" type="button" title="Acknowledge: nothing for you to do. It moves to ${LANE_LABEL[ackLane(r.g.tabs, statusOf)]} until something new happens (A)" aria-label="Acknowledge ${esc(r.name)}">${ICON.check}</button>` : ''}<button class="b-act" data-act="b-go" type="button" title="Switch to ${esc(r.lead ? ctx.titleOf(r.lead) : r.name)}">${label}</button></span>
+        <span class="b-btns">${isYouLane(lane) ? `<button class="b-ack" data-act="b-ack" type="button" title="Acknowledge: nothing for you to do. It moves to ${esc(LANE_LABEL[ackLane(r.g.tabs, statusOf)])} until something new happens (A)" aria-label="Acknowledge ${esc(r.name)}">${ICON.check}</button>` : ''}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${esc(btns[i].label)}</button>`).join('')}</span>
       </div>`;
       if (openId === r.g.id) h += detail(r);
     }
@@ -165,14 +187,14 @@ function detail(r) {
   const e = entryOf(r.name);
   const trail = (e.trail || []).slice(-4);
   const moves = [...(MOVES[r.lane] || [])];
-  if (YOU_LANES.includes(r.lane)) moves.unshift(['Acknowledge', 'ack']);
+  if (isYouLane(r.lane)) moves.unshift(['Acknowledge', 'ack']);
   if (r.manual) moves.push(['Let the AI decide', 'auto']);
   return `<div class="b-detail" data-bgid="${r.g.id}" data-lane="${r.lane}">
     <div><label class="b-label" for="bnote-${r.g.id}">Your note</label>
       <textarea id="bnote-${r.g.id}" data-bnote="${r.g.id}" rows="2" placeholder="Where to pick up, what’s left, what to check">${esc(e.note || '')}</textarea>
       <div class="b-saved" id="bsaved-${r.g.id}">${e.noteAt ? `Saved ${esc(hhmm(e.noteAt))}` : ''}</div></div>
-    ${trail.length ? `<div><div class="b-label">Since you last looked</div><ol class="b-trail">${trail.map(x => `<li${x.by === 'you' ? ' class="by-you"' : ''}><time>${esc(hhmm(x.at))}</time><span><b>${LANE_LABEL[x.lane] || ''}</b>${x.text ? ` · ${x.by === 'you' ? 'You: ' : ''}${esc(x.text)}` : ''}</span></li>`).join('')}</ol></div>` : ''}
-    <div class="b-moves">${moves.map(([label, to]) => `<button class="btn sm" data-act="b-move" data-to="${to}" type="button">${label}</button>`).join('')}
+    ${trail.length ? `<div><div class="b-label">Since you last looked</div><ol class="b-trail">${trail.map(x => `<li${x.by === 'you' ? ' class="by-you"' : ''}><time>${esc(hhmm(x.at))}</time><span><b>${esc(LANE_LABEL[x.lane] || '')}</b>${x.text ? ` · ${x.by === 'you' ? 'You: ' : ''}${esc(x.text)}` : ''}</span></li>`).join('')}</ol></div>` : ''}
+    <div class="b-moves">${moves.map(([label, to]) => `<button class="btn sm" data-act="b-move" data-to="${esc(to)}" type="button">${esc(label)}</button>`).join('')}
       <span class="grow"></span>
       ${ctx.AIUI.aiEnabled() ? `<button class="btn sm ghost" data-act="b-sum" type="button" title="Read this group’s tabs again now">${ctx.AIUI.sparkIcon()}Summarize</button>` : ''}
       <button class="btn sm ghost" data-act="b-tabs" type="button" title="Every tab in this group">${ctx.ICON.go}${ctx.PANEL ? 'Tabs' : `${r.g.tabs.length} tabs`}</button></div>
@@ -225,7 +247,7 @@ export function triageAll() {
       const head = stopped
         ? `Stopped after ${done} of ${total} tabs.`
         : `Read ${total - skipped} tabs in ${ids.length} groups${skipped ? `, skipped ${skipped} Tab Desk can’t read` : ''}.`;
-      const list = moved.length ? `<ul>${moved.map(r => `<li><b>${esc(r.name)}</b> → ${LANE_LABEL[r.lane]}</li>`).join('')}</ul>` : '';
+      const list = moved.length ? `<ul>${moved.map(r => `<li><b>${esc(r.name)}</b> → ${esc(LANE_LABEL[r.lane])}</li>`).join('')}</ul>` : '';
       triage = { result: `<div class="b-triage-line"><span>${head} <b>${moved.length ? `${moved.length} moved` : 'Nothing moved'}</b></span><button class="link" data-act="b-triage-x" type="button">Dismiss</button></div>${list}` };
       ctx.renderMain();
     },
@@ -240,7 +262,7 @@ const rowOf = id => rows.find(r => r.g.id === id);
 /** Put a group in a lane by hand ('auto' gives it back to its tabs; 'snooze' hides it for an hour). */
 export function setLane(id, to, label = '') {
   const r = rowOf(id);
-  if (!r) return;
+  if (!r || !(to in LANE_LABEL || ['snooze', 'auto', 'ack'].includes(to))) return;
   const prev = entryOf(r.name);
   let e = { ...prev };
   let msg;
@@ -250,11 +272,11 @@ export function setLane(id, to, label = '') {
     const lane = ackLane(r.g.tabs, statusOf);
     e = recordMove(e, lane, 'Acknowledged: nothing to do', Date.now(), { kind: 'ack' });
     delete e.snoozeUntil;
-    msg = `Acknowledged ${ctx.esc(r.name)}. It's in ${LANE_LABEL[lane]} until something new happens`;
+    msg = `Acknowledged ${ctx.esc(r.name)}. It's in ${ctx.esc(LANE_LABEL[lane])} until something new happens`;
   } else {
     e = recordMove(e, to, label || `Moved it to ${LANE_LABEL[to]}`);
     delete e.snoozeUntil;
-    msg = `Moved ${ctx.esc(r.name)} to ${LANE_LABEL[to]}. It stays there until something new happens`;
+    msg = `Moved ${ctx.esc(r.name)} to ${ctx.esc(LANE_LABEL[to])}. It stays there until something new happens`;
   }
   setEntry(r.name, e);
   openId = null;
@@ -273,6 +295,42 @@ function go(r) {
 function doGo(r) {
   saveMeta({ current: r.name, enteredAt: Date.now() });
   ctx.perform(() => ctx.A.activateTab(r.lead));
+}
+
+/** Values a button's link or text can use. */
+const buttonVars = r => ({ url: r.lead ? (r.lead.url || r.lead.pendingUrl || '') : '', title: r.lead ? ctx.titleOf(r.lead) : '', group: r.name, summary: r.lead ? ctx.AIUI.tabSummary(r.lead) : '' });
+function buttonTip(b, r) {
+  const to = b.to ? LANE_LABEL[b.to] : '';
+  if (b.action === 'open') return `Switch to ${r.lead ? ctx.titleOf(r.lead) : r.name}`;
+  if (b.action === 'openMove') return `Switch to the tab and move it to ${to}`;
+  if (b.action === 'move') return `Move it to ${to}`;
+  if (b.action === 'link') return `Open ${fillTemplate(b.arg, buttonVars(r), { link: true })}`;
+  if (b.action === 'copy') return 'Copy to the clipboard';
+  if (b.action === 'summarize') return 'Read this group’s tabs again now';
+  return b.label;
+}
+
+/** Run one of a row's buttons (0 is the main one). */
+function runButton(r, i = 0) {
+  const b = r && rowButtons(r.lane, r.text)[i];
+  if (!b) return;
+  selId = r.g.id;
+  switch (b.action) {
+    case 'open': return go(r);
+    case 'openMove': go(r); return setLane(r.g.id, b.to, b.label);
+    case 'move': return setLane(r.g.id, b.to, b.label);
+    case 'summarize': return ctx.AIUI.summarizeGroup(r.g);
+    case 'saveClose': return ctx.doSaveClose(r.g);
+    case 'link': {
+      const url = safeLink(fillTemplate(b.arg, buttonVars(r), { link: true }));
+      if (!url) return ctx.toast('This button’s link isn’t a web address. Change it in Settings › Board.');
+      return chrome.tabs.create({ url, active: true }).catch(() => ctx.toast('Couldn’t open the link.'));
+    }
+    case 'copy': {
+      const text = fillTemplate(b.arg, buttonVars(r));
+      return navigator.clipboard.writeText(text).then(() => ctx.toast('Copied'), () => ctx.toast('Couldn’t copy to the clipboard.'));
+    }
+  }
 }
 
 function askNote(cur, then) {
@@ -314,6 +372,7 @@ export function handleBoardAction(a, el, e) {
   const r = rowOf(id);
   switch (a) {
     case 'b-go': e.stopPropagation(); selId = id; return go(r), true;
+    case 'b-btn': e.stopPropagation(); return runButton(r, +el.dataset.bi || 0), true;
     case 'b-move': return setLane(id, el.dataset.to, el.textContent.trim()), true;
     case 'b-ack': e.stopPropagation(); selId = id; return setLane(id, 'ack'), true;
     case 'b-sum': return r && ctx.AIUI.summarizeGroup(r.g), true;
@@ -359,9 +418,9 @@ export function boardKey(e) {
   const k = e.key;
   if (k === 'j' || k === 'ArrowDown') i = Math.min(list.length - 1, i + 1);
   else if (k === 'k' || k === 'ArrowUp') i = Math.max(0, i < 0 ? 0 : i - 1);
-  else if (k === 'Enter' && selId != null) { go(rowOf(selId)); return true; }
+  else if (k === 'Enter' && selId != null) { runButton(rowOf(selId)); return true; }
   else if (k === ' ' && selId != null) { toggleRow(selId); return true; }
-  else if (k === 'a' && selId != null) { const r = rowOf(selId); if (r && YOU_LANES.includes(r.lane)) setLane(selId, 'ack'); return true; }
+  else if (k === 'a' && selId != null) { const r = rowOf(selId); if (r && isYouLane(r.lane)) setLane(selId, 'ack'); return true; }
   else if (k === 'n' && selId != null) { openId = null; toggleRow(selId, true); return true; }
   else if (k === 'Escape' && openId != null) { openId = null; ctx.renderMain(); return true; }
   else return false;

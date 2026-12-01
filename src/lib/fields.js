@@ -68,16 +68,21 @@ function isSelector(sel) {
 
 /* ---------- status rules ---------- */
 
-const STATUS_WORDS = (() => {
+// The words a status rule can name: your lanes' ids and names, plus the default lanes' names. A default
+// name whose lane you removed (Settings › Board) lets the AI decide, so built-in rules still work.
+const DEFAULT_WORDS = {
+  'need action': 'action', 'need review': 'review', 'need test': 'test', working: 'working', 'agent working': 'working', idle: 'idle',
+  'need-action': 'action', 'need-review': 'review', 'need-test': 'test',
+  // Names from older versions, so rules written before still work.
+  ...LEGACY_STATUS, 'needs you': 'action', 'needs-you': 'action', 'in progress': 'working', 'in-progress': 'working',
+};
+function statusWords() {
   const m = {};
+  for (const [w, k] of Object.entries(DEFAULT_WORDS)) m[w] = STATUS_ORDER.includes(k) ? k : 'unknown';
   for (const k of STATUS_ORDER) { m[k] = k; m[STATUSES[k].label.toLowerCase()] = k; }
-  Object.assign(m, {
-    'need-action': 'action', 'need-review': 'review', 'need-test': 'test', reference: 'info', unknown: 'unknown', ai: 'unknown',
-    // Names from older versions, so rules written before still work.
-    ...LEGACY_STATUS, 'needs you': 'action', 'needs-you': 'action', 'in progress': 'working', 'in-progress': 'working',
-  });
+  Object.assign(m, { reference: 'info', unknown: 'unknown', ai: 'unknown' });
   return m;
-})();
+}
 
 // Longest first, so "is not empty" wins over "is not" and "is".
 const OPS = [
@@ -105,7 +110,7 @@ export function parseStatusRules(text) {
     const other = /^(.+?)\s+otherwise$/i.exec(line);
     const when = /^(.+?)\s+when\s+(.+)$/i.exec(line);
     const head = (other || when)?.[1];
-    const status = head ? STATUS_WORDS[head.trim().toLowerCase()] : null;
+    const status = head ? statusWords()[head.trim().toLowerCase()] : null;
     if (!head) { errors.push({ line: i + 1, message: 'Write it as “<status> when <field> is <value>” or “<status> otherwise”' }); return; }
     if (!status) { errors.push({ line: i + 1, message: `“${head.trim()}” isn’t a status. Use ${STATUS_ORDER.map(k => STATUSES[k].label).join(', ')} or AI` }); return; }
     if (other) { rules.push({ status, conds: [] }); return; }
