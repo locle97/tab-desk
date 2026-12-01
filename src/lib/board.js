@@ -112,16 +112,19 @@ export function autoLabel(text = '') {
 }
 
 /**
- * A row's buttons, main one first: [{ label, action, to?, arg?, ready? }]. The main button moves the
- * task to its next stage, or opens the tab that needs you; the stage's own buttons follow.
+ * A row's buttons, main one first: [{ label, action, arg?, to?, on? }]. The main button sets up a watcher
+ * (or shows the one running); without AI it switches to the tab. A task that needs you also gets a
+ * button to its tab (Answer, Fix or Open). The stage's own buttons follow. Moving a task is a drag.
  */
-export function rowButtons(stage, verdict = null, text = '') {
+export function rowButtons(stage, verdict = null, text = '', { watching = false, canWatch = true } = {}) {
   if (stage === 'done') return [{ label: 'Save & close', action: 'saveClose' }];
   const next = nextOf(stage);
-  const main = verdict?.verdict === 'needs_you' && !verdict.ack
-    ? { label: autoLabel(verdict.reason || text), action: 'open' }
-    : { label: `Move to ${LANE_LABEL[next]}`, action: 'next', to: next, ready: verdict?.verdict === 'ready' };
-  return [main, ...(STAGE[stage]?.buttons || []).map(b => (b.action === 'openNext' ? { ...b, to: next } : { ...b }))];
+  const out = [canWatch ? { label: 'Watch', action: 'watch', on: watching } : { label: 'Open', action: 'open' }];
+  if (verdict?.verdict === 'needs_you' && !verdict.ack) {
+    const label = autoLabel(verdict.reason || text);
+    if (canWatch || label !== 'Open') out.push({ label, action: 'open' });
+  }
+  return [...out, ...(STAGE[stage]?.buttons || []).map(b => (b.action === 'openNext' ? { ...b, to: next } : { ...b }))];
 }
 
 /** Oldest waiting first. */

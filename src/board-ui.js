@@ -1,7 +1,8 @@
 // The board (dashboard and side panel): every tab group is a task on your production line of stages.
-// A row is the task name, the AI's answer to "ready for the next stage?" and one button: *Move to
-// <next stage>* (green when ready), or *Answer* when it needs you. Clicking a row opens its resume card:
-// your note, what changed since you last looked, moves (next stage, send back), Watch… and Check now.
+// A row is the task name, the AI's answer to "ready for the next stage?", its running watchers and one
+// main button: *Watch* (add a watcher). A task moves by dragging its row, one stage forward or back.
+// Clicking a row opens its card: what's going on, its tabs (click one to switch to it), its watchers and
+// your note.
 // Stages and their rules: lib/lanes.js and lib/board.js. Watchers: lib/watch.js.
 //
 // Stored in chrome.storage.local (this device only), so every Tab Desk page shares it:
@@ -15,7 +16,7 @@ import {
   LANES, LANE_LABEL, LANE_WHO, LANE_COLOR, STAGE, setLanes, stageOf, nextOf, isPlaced, canMove, moveKind, recordMove, verdictFor,
   trackVerdict, historyContext, leadTab, rowButtons, sortRows, changesSince, changesLine, needsNote, awayFor, forgetOld, ageLabel, awayLabel,
 } from './lib/board.js';
-import { LANES_KEY, fillTemplate, safeLink } from './lib/lanes.js';
+import { LANES_KEY, DEFAULT_LANES, fillTemplate, safeLink } from './lib/lanes.js';
 import * as W from './lib/watch.js';
 import * as AI from './lib/ai.js';
 
@@ -28,7 +29,7 @@ let meta = {};
 let verdicts = {};
 let watchers = [];
 let access = false;
-let rows = [];               // last drawn rows: { g, name, stage, v, lead, text, since, busy, watcher, placed }
+let rows = [];               // last drawn rows: { g, name, stage, v, lead, text, since, busy, watchers, placed }
 let openId = null;           // group id whose resume card is open
 let selId = null;            // keyboard selection
 let back = null;             // { away, since, current } while the welcome-back strip shows
@@ -128,7 +129,7 @@ const statusOf = t => ctx.AIUI.tabStatusOf(t);
 /** Your note and recent moves on a task, for the AI. */
 export const contextFor = name => historyContext(entries[name]);
 const hhmm = at => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-const watcherOf = name => watchers.find(w => w.group === name && w.state === 'on') || null;
+const watchersOf = name => watchers.filter(w => w.group === name && w.state === 'on');
 const urlOf = t => t.url || t.pendingUrl || '';
 
 /** Work out every task's stage and row. Applies automatic moves and starts stage watchers. */
@@ -156,7 +157,7 @@ function buildRows() {
     const lead = leadTab(g.tabs, statusOf);
     const summary = lead ? ctx.AIUI.tabSummary(lead) : '';
     const text = (v && !(v.verdict === 'needs_you' && v.ack) ? v.reason : '') || summary || (lead ? ctx.titleOf(lead) : 'No tabs');
-    out.push({ g, name: g.name, stage, v, lead, text, since: e.since || now, placed: isPlaced(e), watcher: watcherOf(g.name),
+    out.push({ g, name: g.name, stage, v, lead, text, since: e.since || now, placed: isPlaced(e), watchers: watchersOf(g.name),
       busy: checking.has(g.name) || g.tabs.some(ctx.AIUI.tabBusy) });
   }
   return out;
@@ -167,8 +168,8 @@ function maybeStageWatch(g, e, stage) {
   const s = STAGE[stage];
   if (!s?.watch || !access || !ctx.AIUI.aiEnabled() || e.autoWatch === `${stage}:${e.since}` || !g.tabs.length) return;
   setEntry(g.name, { ...e, autoWatch: `${stage}:${e.since}` });
-  if (watcherOf(g.name)) return;
   const ready = s.watch === 'ready';
+  if (watchersOf(g.name).some(w => (ready ? w.kind === 'stage' : w.guide === s.watch))) return;
   W.startWatcher({
     group: g.name, groupId: g.id, tabIds: g.tabs.map(t => t.id), urls: g.tabs.map(urlOf),
     guide: ready ? s.exit : s.watch, kind: ready ? 'stage' : 'custom', stage, every: 60, giveUp: 12 * 3600, notify: true, askStage: true,
@@ -181,7 +182,7 @@ export function boardCounts() {
   return {
     you: live.filter(r => r.v?.verdict === 'needs_you' && !r.v.ack).length,
     ready: live.filter(r => r.v?.verdict === 'ready').length,
-    watched: watchers.filter(w => w.state === 'on').length,
+    watched: new Set(watchers.filter(w => w.state === 'on').map(w => w.group)).size,
   };
 }
 export function countsHtml() {
@@ -209,11 +210,23 @@ function verdictHtml(r) {
   return `<div class="b-desc">${r.busy ? '<span class="ai-spin" aria-hidden="true"></span>' : ''}${v ? 'Not yet. ' : ''}${esc(r.text)}</div>`;
 }
 
-function watchChip(r) {
-  const w = r.watcher;
-  if (!w) return '';
-  const what = w.kind === 'stage' ? `until ready for ${LANE_LABEL[nextOf(w.stage)] || 'the next stage'}` : (Object.values(W.PRESETS).find(p => p.guide === w.guide)?.label || 'your words');
-  return `<button class="b-watch" data-act="b-watch" type="button" title="${ctx.esc(`Watching: ${w.guide}`)}${w.error ? ctx.esc(`\nLast check: ${w.error}`) : ''}"><span class="pulse" aria-hidden="true"></span>Watching · ${ctx.esc(what)}${w.lastCheck ? ` · ${agoText(w.lastCheck)}` : ''}</button>`;
+/** What a watcher looks for, in a few words: its preset's name, the stage, or your words. */
+function watchWhat(w) {
+  if (w.kind === 'stage') return `Ready for ${LANE_LABEL[nextOf(w.stage)] || 'the next stage'}`;
+  const p = Object.values(W.PRESETS).find(x => x.guide === w.guide);
+  return p ? p.label : (w.guide.length > 36 ? `${w.guide.slice(0, 34).trim()}…` : w.guide);
+}
+function watchTip(w) {
+  return `Watching for: ${w.guide}${w.lastCheck ? `\nLast check ${agoText(w.lastCheck)}${w.reason ? `: ${w.reason}` : ''}` : ''}${w.error ? `\nLast check failed: ${w.error}` : ''}\nClick to change or stop.`;
+}
+/** The running watchers on a row, as chips (two at most, then "+N"). */
+function watchChips(r) {
+  const list = r.watchers;
+  if (!list.length) return '';
+  const esc = ctx.esc;
+  const chip = w => `<button class="b-watch" data-act="b-watch" data-wid="${esc(w.id)}" type="button" title="${esc(watchTip(w))}"><span class="pulse" aria-hidden="true"></span>${esc(watchWhat(w))}${w.lastCheck ? `<span class="ago"> · ${agoText(w.lastCheck)}</span>` : ''}</button>`;
+  const more = list.length > 2 ? `<button class="b-watch more" data-act="b-open" type="button" title="See every watcher on this task">+${list.length - 2}</button>` : '';
+  return `<div class="b-watches">${list.slice(0, 2).map(chip).join('')}${more}</div>`;
 }
 
 export function renderBoard({ columns = false } = {}) {
@@ -228,20 +241,20 @@ export function renderBoard({ columns = false } = {}) {
     const list = sortRows(rows.filter(r => r.stage === lane));
     const s = STAGE[lane];
     h += `<section class="b-lane" data-lane="${lane}" data-who="${s.who}" data-lane-drop="${lane}" aria-label="${esc(s.label)}">
-      <div class="b-lane-head"><span class="b-lane-dot"></span>${li + 1} · ${esc(s.label)} <span class="n">${list.length}</span><span class="why">${s.who === 'agent' ? 'agent works' : 'you work'}</span></div>
+      <div class="b-lane-head"><span class="b-lane-num" aria-hidden="true">${li + 1}</span><span class="b-lane-name">${esc(s.label)}</span><span class="n" title="${list.length} ${list.length === 1 ? 'task' : 'tasks'}">${list.length}</span><span class="why">${s.who === 'agent' ? 'agent works' : 'you work'}</span></div>
       <div class="b-exit" title="Ready for ${esc(LANE_LABEL[nextOf(lane)])} when: ${esc(s.exit)}">Next when: ${esc(s.exit)}</div>`;
     if (!list.length) h += `<div class="b-empty">Nothing in ${esc(s.label)}.</div>`;
     for (const r of list) {
       const e = entryOf(r.name);
-      const btns = rowButtons(r.stage, r.v, r.text);
+      const btns = rowButtons(r.stage, r.v, r.text, { watching: r.watchers.length > 0, canWatch: ctx.AIUI.aiEnabled() });
       const needs = r.v?.verdict === 'needs_you' && !r.v.ack;
-      h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}${needs ? ' needs' : ''}${r.v?.verdict === 'ready' ? ' ready' : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${openId === r.g.id}" title="Click for your note, moves and Watch. Drag to the next stage, or back.">
+      h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}${needs ? ' needs' : ''}${r.v?.verdict === 'ready' ? ' ready' : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${openId === r.g.id}" title="Click to see what’s going on and its tabs. Drag to the next stage, or back.">
         <div class="b-main">
           <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span>${e.note ? `<span class="b-noted" title="${esc(e.note)}">${ICON.pen}</span>` : ''}${r.placed ? '' : '<span class="b-manual" title="Tab Desk put it in the first stage. Open it to place it in the right stage.">new</span>'}<span class="b-age" title="In ${esc(s.label)} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
           ${verdictHtml(r)}
-          ${watchChip(r)}
+          ${watchChips(r)}
         </div>
-        <span class="b-btns">${needs ? `<button class="b-ack" data-act="b-ack" type="button" title="Acknowledge: nothing for you to do here. The flag goes until the AI finds something new (A)" aria-label="Acknowledge ${esc(r.name)}">${ICON.check}</button>` : ''}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].ready ? ' go' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${esc(btns[i].label)}${btns[i].ready ? ' →' : ''}</button>`).join('')}</span>
+        <span class="b-btns">${needs ? `<button class="b-ack" data-act="b-ack" type="button" title="Acknowledge: nothing for you to do here. The flag goes until the AI finds something new (A)" aria-label="Acknowledge ${esc(r.name)}">${ICON.check}</button>` : ''}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${r.watchers.length}</span>` : ''}</button>`).join('')}</span>
       </div>`;
       if (openId === r.g.id) h += detail(r);
     }
@@ -254,34 +267,53 @@ export function renderBoard({ columns = false } = {}) {
   return h + '</div>';
 }
 
+const STATUS_LABEL = Object.fromEntries(DEFAULT_LANES.map(l => [l.id, l.label]));
+const STATUS_RANK = Object.fromEntries(DEFAULT_LANES.map((l, i) => [l.id, i]));
+
+/** The task's card: what's going on, its tabs to jump to, its watchers, your note. */
 function detail(r) {
   const esc = ctx.esc;
   const e = entryOf(r.name);
-  const trail = (e.trail || []).slice(-4);
+  const s = STAGE[r.stage];
   const next = nextOf(r.stage);
-  const earlier = LANES.slice(0, Math.max(0, LANES.indexOf(r.stage)));
-  const moves = [];
-  if (r.v?.verdict === 'needs_you' && !r.v.ack) moves.push(['Acknowledge', 'ack']);
-  if (next) moves.push([`Move to ${LANE_LABEL[next]}`, next]);
-  for (const l of earlier.reverse()) moves.push([`Send back to ${LANE_LABEL[l]}`, l]);
-  const trailText = x => {
-    if (x.v === 'ready') return `<b>Ready</b> · ${esc(x.text)}`;
-    if (x.v === 'needs_you') return `<b>Needs you</b> · ${esc(x.text)}`;
-    return `<b>${esc(LANE_LABEL[x.lane] || '')}</b>${x.text ? ` · ${x.by === 'you' ? 'You: ' : x.by === 'auto' ? 'Auto: ' : ''}${esc(x.text)}` : ''}`;
+  const ai = ctx.AIUI.aiEnabled();
+  const v = r.v;
+  const now = Date.now();
+  // What's going on: the AI's answer for this stage, else the lead tab's summary.
+  const head = v?.verdict === 'ready' ? `<b class="ok">Ready for ${esc(LANE_LABEL[next])}.</b> `
+    : v?.verdict === 'needs_you' && !v.ack ? '<b class="bad">Needs you.</b> '
+    : v ? '<b>Not ready yet.</b> ' : '';
+  const said = v && !(v.verdict === 'needs_you' && v.ack) ? v.reason : r.text;
+  const when = v?.at ? ` <span class="b-dim">Checked ${agoText(v.at)}.</span>` : '';
+  const stageLine = r.stage === 'done' ? 'Done.' : `In <b>${esc(s.label)}</b> for ${ageLabel(now - r.since)}. Next when: ${esc(s.exit)}`;
+  // Tabs, most urgent first; click one to switch to it.
+  const tabs = [...r.g.tabs].sort((a, b) => (STATUS_RANK[statusOf(a)] ?? 9) - (STATUS_RANK[statusOf(b)] ?? 9));
+  const tabLi = t => {
+    const st = statusOf(t);
+    const sum = ai ? ctx.AIUI.tabSummary(t) : '';
+    const url = urlOf(t);
+    let host = ''; try { host = new URL(url).hostname.replace(/^www\./, ''); } catch {}
+    return `<li><button class="b-tab" data-act="b-tab" data-tid="${t.id}" type="button" title="Switch to this tab\n${esc(url)}">
+      ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span>${sum ? `<span class="b-tab-sum">${esc(sum)}</span>` : ''}</span>
+      ${st ? `<span class="b-tab-st st-${esc(st)}"><i></i>${esc(STATUS_LABEL[st] || st)}</span>` : ''}${t.active ? '<span class="live" title="The visible tab in its window"></span>' : ''}</button></li>`;
   };
+  const wl = r.watchers.map(w => `<li data-wid="${esc(w.id)}"><span class="pulse" aria-hidden="true"></span><span class="b-w-text"><b>${esc(watchWhat(w))}</b><span class="b-dim">${w.checks} ${w.checks === 1 ? 'check' : 'checks'}${w.lastCheck ? `, last ${agoText(w.lastCheck)}` : ''}${w.reason ? `: ${esc(w.reason)}` : ''}${w.error ? ` · ${esc(w.error)}` : ''}</span></span>
+    <button class="link" data-act="b-watch" data-wid="${esc(w.id)}" type="button">Change</button><button class="link" data-act="b-wstop" type="button">Stop</button></li>`).join('');
   return `<div class="b-detail" data-bgid="${r.g.id}" data-lane="${r.stage}">
+    <div class="b-now"><p class="b-now-say">${head}${esc(said)}${when}</p><p class="b-now-stage">${stageLine}</p></div>
+    ${r.placed ? '' : `<div class="b-place"><label class="b-label" for="bplace-${r.g.id}">Which stage is it in?</label>
+      <select id="bplace-${r.g.id}" data-bplace="${r.g.id}">${LANES.map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
+      <span class="b-saved">New tasks start in ${esc(LANE_LABEL[LANES[0]])}. Place it once; after that, drag it one stage at a time.</span></div>`}
+    <div><div class="b-label">${r.g.tabs.length} ${r.g.tabs.length === 1 ? 'tab' : 'tabs'}</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}</div>
+    ${ai ? `<div><div class="b-label">Watching</div>${wl ? `<ul class="b-wlist">${wl}</ul>` : '<p class="b-dim">Nothing yet. Add a watcher to get a notification when something happens.</p>'}</div>` : ''}
     <div><label class="b-label" for="bnote-${r.g.id}">Your note</label>
       <textarea id="bnote-${r.g.id}" data-bnote="${r.g.id}" rows="2" placeholder="Where to pick up, what’s left, what to check">${esc(e.note || '')}</textarea>
       <div class="b-saved" id="bsaved-${r.g.id}">${e.noteAt ? `Saved ${esc(hhmm(e.noteAt))}` : ''}</div></div>
-    ${r.placed ? '' : `<div class="b-place"><label class="b-label" for="bplace-${r.g.id}">Which stage is it in?</label>
-      <select id="bplace-${r.g.id}" data-bplace="${r.g.id}">${LANES.map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
-      <span class="b-saved">New tasks start in ${esc(LANE_LABEL[LANES[0]])}. Place it once; after that it moves one stage at a time.</span></div>`}
-    ${trail.length ? `<div><div class="b-label">Since you last looked</div><ol class="b-trail">${trail.map(x => `<li${x.by === 'you' ? ' class="by-you"' : ''}><time>${esc(hhmm(x.at))}</time><span>${trailText(x)}</span></li>`).join('')}</ol></div>` : ''}
-    <div class="b-moves">${moves.map(([label, to]) => `<button class="btn sm" data-act="b-move" data-to="${esc(to)}" type="button">${esc(label)}</button>`).join('')}
+    <div class="b-moves">
+      ${ai ? `<button class="btn sm" data-act="b-watch" type="button" title="Add a watcher (W)">Add a watcher</button>` : ''}
+      ${ai && next ? `<button class="btn sm ghost" data-act="b-check" type="button" title="Ask now whether it’s ready for ${esc(LANE_LABEL[next])}">${ctx.AIUI.sparkIcon()}Check now</button>` : ''}
       <span class="grow"></span>
-      ${ctx.AIUI.aiEnabled() ? `<button class="btn sm ghost" data-act="b-check" type="button" title="Ask now whether it’s ready for ${esc(LANE_LABEL[next] || 'the next stage')}">${ctx.AIUI.sparkIcon()}Check now</button>` : ''}
-      ${ctx.AIUI.aiEnabled() ? `<button class="btn sm ghost" data-act="b-watch" type="button" title="Keep checking and notify me (W)">${r.watcher ? 'Watching…' : 'Watch…'}</button>` : ''}
-      <button class="btn sm ghost" data-act="b-tabs" type="button" title="Every tab in this group">${ctx.ICON.go}${ctx.PANEL ? 'Tabs' : `${r.g.tabs.length} tabs`}</button></div>
+      <button class="btn sm ghost" data-act="b-tabs" type="button" title="Open the group page">${ctx.ICON.go}Group page</button></div>
   </div>`;
 }
 
@@ -414,21 +446,21 @@ export function setLane(id, to, label = '') {
 }
 
 /** Switch to the tab a row is about. Leaving the group you were in asks where you stopped. */
-function go(r) {
-  if (!r?.lead) return;
+function go(r, t = r?.lead) {
+  if (!r || !t) return;
   const cur = meta.current && meta.current !== r.name && rows.find(x => x.name === meta.current);
-  if (cur && needsNote(entryOf(cur.name), meta.enteredAt)) return askNote(cur, () => doGo(r));
-  doGo(r);
+  if (cur && needsNote(entryOf(cur.name), meta.enteredAt)) return askNote(cur, () => doGo(r, t));
+  doGo(r, t);
 }
-function doGo(r) {
+function doGo(r, t) {
   saveMeta({ current: r.name, enteredAt: Date.now() });
-  ctx.perform(() => ctx.A.activateTab(r.lead));
+  ctx.perform(() => ctx.A.activateTab(t));
 }
 
 /** Values a button's link or text can use. */
 const buttonVars = r => ({ url: r.lead ? urlOf(r.lead) : '', title: r.lead ? ctx.titleOf(r.lead) : '', group: r.name, summary: r.lead ? ctx.AIUI.tabSummary(r.lead) : '' });
 function buttonTip(b, r) {
-  if (b.action === 'next') return b.ready ? `Ready: move it to ${LANE_LABEL[b.to]}` : `Move it to ${LANE_LABEL[b.to]}`;
+  if (b.action === 'watch') return r.watchers.length ? `Add another watcher (${r.watchers.length} running)` : 'Keep checking this task and notify me when something happens';
   if (b.action === 'open') return `Switch to ${r.lead ? ctx.titleOf(r.lead) : r.name}`;
   if (b.action === 'openNext') return `Switch to the tab and move it to ${LANE_LABEL[b.to]}`;
   if (b.action === 'link') return `Open ${fillTemplate(b.arg, buttonVars(r), { link: true })}`;
@@ -444,7 +476,7 @@ function runButton(r, i = 0) {
   if (!b) return;
   selId = r.g.id;
   switch (b.action) {
-    case 'next': return setLane(r.g.id, b.to, r.v?.verdict === 'ready' ? `Ready: ${r.v.reason || ''}`.trim() : '');
+    case 'watch': return openWatch(r);
     case 'open': return go(r);
     case 'openNext': go(r); return setLane(r.g.id, b.to, b.label);
     case 'summarize': return ctx.AIUI.summarizeGroup(r.g);
@@ -497,19 +529,22 @@ function saveNote(name, text) {
 /* ---------- watch a task ---------- */
 
 /** The Watch sheet: your words, which tabs, how often, when to give up, what to do when it happens. */
-function openWatch(r) {
+function openWatch(r, w = null) {
   const esc = ctx.esc;
-  const w = r.watcher;
   const s = STAGE[r.stage];
   const next = LANE_LABEL[nextOf(r.stage)];
   const presets = { ...W.PRESETS, ready: { label: `Ready for ${next}`, guide: s?.exit || '' } };
-  const curKey = w ? (w.kind === 'stage' ? 'ready' : Object.keys(W.PRESETS).find(k => W.PRESETS[k].guide === w.guide) || 'custom') : (r.stage === 'done' ? 'agent' : (s?.who === 'agent' ? 'agent' : 'ready'));
+  // A new watcher starts from the first preset this task isn't watched for yet.
+  const taken = new Set(r.watchers.map(x => (x.kind === 'stage' ? 'ready' : Object.keys(W.PRESETS).find(k => W.PRESETS[k].guide === x.guide))));
+  const order = r.stage === 'done' ? ['agent', 'ci', 'deploy', 'change'] : s?.who === 'agent' ? ['agent', 'ready', 'ci', 'deploy', 'change'] : ['ready', 'ci', 'deploy', 'change', 'agent'];
+  const curKey = w ? (w.kind === 'stage' ? 'ready' : Object.keys(W.PRESETS).find(k => W.PRESETS[k].guide === w.guide) || 'custom') : (order.find(k => !taken.has(k)) || 'custom');
   const guide = w ? w.guide : presets[curKey]?.guide || '';
   const every = w?.every || 60;
   const giveUp = w ? (w.until ? Math.round((w.until - w.created) / 1000) : 0) : 4 * 3600;
   const tabSel = new Set(w ? w.tabIds : r.g.tabs.filter(t => t === r.lead || r.g.tabs.length <= 3).map(t => t.id));
   const fmt = sec => (sec >= 3600 ? `${sec / 3600} hour${sec === 3600 ? '' : 's'}` : sec >= 60 ? `${sec / 60} min` : `${sec} s`);
-  ctx.openModal(`<div class="dialog-head"><h2>Watch “${esc(r.name)}”</h2><p>Tab Desk keeps checking these tabs and notifies you when it happens. The AI is only asked when a page changed.</p></div>
+  const others = r.watchers.filter(x => x !== w);
+  ctx.openModal(`<div class="dialog-head"><h2>${w ? 'Change a watcher on' : 'Watch'} “${esc(r.name)}”</h2><p>Tab Desk keeps checking these tabs and notifies you when it happens. The AI is only asked when a page changed.${others.length ? ` ${others.length} other ${others.length === 1 ? 'watcher keeps' : 'watchers keep'} running.` : ''}</p></div>
     <div class="dialog-body w-sheet">
       ${access ? '' : '<p class="w-warn">Watching reads the pages of these tabs. Allow page access in Settings › General › Privacy first.</p>'}
       <div class="w-field"><span class="w-label">Start from</span><div class="w-chips" id="wPresets">${Object.entries(presets).map(([k, p]) => `<button class="w-chip" type="button" data-p="${k}" aria-pressed="${k === curKey}">${esc(p.label)}</button>`).join('')}<button class="w-chip" type="button" data-p="custom" aria-pressed="${curKey === 'custom'}">My own words</button></div></div>
@@ -560,7 +595,7 @@ function openWatch(r) {
         notify: $b('#wNotify').checked, askStage: !!$b('#wAsk')?.checked, move: !!$b('#wMove')?.checked,
       });
       ctx.closeModal();
-      ctx.toast(`Watching ${esc(r.name)}. You’ll get a notification when it happens.`);
+      ctx.toast(w ? 'Watcher updated.' : `Watching ${esc(r.name)}. You’ll get a notification when it happens.`);
     };
   });
 }
@@ -574,7 +609,10 @@ export function handleBoardAction(a, el, e) {
     case 'b-move': return setLane(id, el.dataset.to, el.textContent.trim()), true;
     case 'b-ack': e.stopPropagation(); selId = id; return setLane(id, 'ack'), true;
     case 'b-check': return r && checkOne(r.g).catch(err => ctx.toast(ctx.esc(err?.message || String(err)))), true;
-    case 'b-watch': e.stopPropagation(); return r && openWatch(r), true;
+    case 'b-watch': { e.stopPropagation(); const w = el.dataset.wid ? watchers.find(x => x.id === el.dataset.wid) : null; return r && openWatch(r, w), true; }
+    case 'b-wstop': { const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.stopWatcher(wid).then(() => ctx.toast('Stopped watching.')); return true; }
+    case 'b-open': e.stopPropagation(); if (openId !== id) toggleRow(id); return true;
+    case 'b-tab': { const t = r?.g.tabs.find(x => x.id === +el.dataset.tid); if (t) { selId = id; go(r, t); } return true; }
     case 'b-wseen': { const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.updateWatcher(wid, { seen: true }); return true; }
     case 'b-tabs': return r && ctx.setView({ kind: 'group', id }), true;
     case 'b-save-close': return r && ctx.doSaveClose(r.g), true;
@@ -616,7 +654,7 @@ export function onNoteInput(el) {
   }, 400);
 }
 
-/** J/K move, Enter does the main button, Space opens, A acknowledges, N writes a note, W watches. */
+/** J/K move, Enter does the main button (Watch), Space opens, A acknowledges, N writes a note, W watches. */
 export function boardKey(e) {
   const list = [...document.querySelectorAll('.b-row')].map(n => +n.dataset.bgid);
   if (!list.length) return false;
