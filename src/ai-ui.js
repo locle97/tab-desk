@@ -1086,8 +1086,10 @@ export async function openAiSettings(opts = {}) {
 
       <h3>Watch checks</h3>
       ${radio('aiJudge', 'ai', s.watchJudge, 'Your AI engine decides', 'Every check where the page changed asks your engine whether it happened, and why.')}
-      ${radio('aiJudge', 'jev', s.watchJudge, 'Jev classifies, your AI engine explains', `TypeSafe’s Jev decides first, fast and cheap: done, failed, needs you or not yet. “Not yet” costs no AI call. Only when it’s decided does your engine write the one-sentence reason. When Jev is less than ${Math.round(JEV_MIN_CONFIDENCE * 100)}% sure, or fails, your engine decides as before.`)}
+      ${radio('aiJudge', 'jev', s.watchJudge, 'Jev classifies, your AI engine explains', `TypeSafe’s Jev decides first, fast and cheap: done, failed, needs you or not yet. “Not yet” costs no AI call. Only when it’s decided does your engine write the one-sentence reason. When Jev is less sure than the threshold below, or fails, your engine decides as before.`)}
       <div class="ai-jev" ${s.watchJudge === 'jev' ? '' : 'hidden'}>
+      <label class="ai-field ai-every"><span>Trust Jev from (% sure)</span><input id="aiJevConf" type="number" min="0" max="100" step="5" value="${s.jevConfidence}" inputmode="numeric"></label>
+      <div class="ai-muted ai-small">Higher sends more checks to your AI engine (more accurate, costs more). Lower trusts Jev more often (cheaper). Default ${Math.round(JEV_MIN_CONFIDENCE * 100)}%.</div>
       <div class="ai-key-row">
         <input id="aiKey-jev" class="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a key from the TypeSafe console" value="${esc(jevKey)}" aria-label="Jev API key">
         <button class="btn sm" id="jevShow" type="button">Show</button>
@@ -1398,6 +1400,7 @@ export async function openAiSettings(opts = {}) {
         presets: $b('#aiPresets').checked,
         ghCli: $b('#aiGhCli').checked,
         watchJudge: judge,
+        jevConfidence: $b('#aiJevConf').value === '' ? state.settings.jevConfidence : +$b('#aiJevConf').value,
         ...Object.fromEntries(KEY_CLOUDS.filter(changed).map(c => [consentKey(c), 0])),
       });
       await refreshState();

@@ -13,8 +13,10 @@ export const JEV_MODEL = 'jev-latest';
 export const JEV_KEY_PAGE = 'https://console.typesafe.ai/keys';
 /** Input price in US dollars per token (output tokens are free): $0.042 per million. */
 export const JEV_USD_PER_TOKEN = 0.042 / 1e6;
-/** Below this confidence, the full AI check decides instead. */
+/** Below this confidence, the full AI check decides instead (the default; Settings › Watch checks changes it). */
 export const JEV_MIN_CONFIDENCE = 0.6;
+/** The threshold from settings (a percent, 0-100) as a 0-1 confidence. */
+export const jevThreshold = s => { const n = Number(s?.jevConfidence); return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) / 100 : JEV_MIN_CONFIDENCE; };
 /** Jev's per-request context is 64k tokens; keep the page text well under it. */
 export const JEV_BUDGET = 60000;
 

@@ -801,6 +801,8 @@ try {
   await page.fill('#aiKey-jev', 'bad');
   await page.click('#jevTest');
   await page.waitForFunction(() => /didn’t accept the Jev API key/.test(document.querySelector('#jevMsg')?.textContent || ''));
+  assert.equal(await page.inputValue('#aiJevConf'), '60');
+  await page.fill('#aiJevConf', '50');
   await page.fill('#aiKey-jev', 'jev-test-key');
   await page.click('#jevTest');
   await page.waitForFunction(() => /The key works\. jev-1\.14\.0 answered/.test(document.querySelector('#jevMsg')?.textContent || ''));
@@ -809,6 +811,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Settings saved'));
   const sj = (await page.evaluate(() => chrome.storage.local.get(['aiSettings', 'aiJevKey'])));
   assert.equal(sj.aiSettings.watchJudge, 'jev');
+  assert.equal(sj.aiSettings.jevConfidence, 50);
   assert.equal(sj.aiJevKey, 'jev-test-key');
   const jevPages = [];
   for (const p of ['/jev/waiting', '/jev/JEV-DONE', '/jev/JEV-UNSURE']) { const pg = await ctx.newPage(); await pg.goto(U(p)); jevPages.push(pg); }

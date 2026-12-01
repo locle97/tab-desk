@@ -17,7 +17,7 @@ import {
 } from './ai-core.js';
 import { fieldPlanFor, foundAny, factsLine, fieldsBlock } from './fields.js';
 import { ghTarget, ghRequest, ghBlock } from './gh.js';
-import { JEV_URL, JEV_ORIGINS, JEV_MIN_CONFIDENCE, JEV_BUDGET, JEV_USD_PER_TOKEN, jevRequest, parseJev, jevError, reasonPrompt, reasonOf, notYetLine } from './jev.js';
+import { JEV_URL, JEV_ORIGINS, jevThreshold, JEV_BUDGET, JEV_USD_PER_TOKEN, jevRequest, parseJev, jevError, reasonPrompt, reasonOf, notYetLine } from './jev.js';
 import { pageBlocks, stagePrompt, watchPrompt, parseVerdict, STAGE_SCHEMA, WATCH_SCHEMA, VERDICTS, WATCH_STATES } from './stage-ai.js';
 
 const SETTINGS_KEY = 'aiSettings';
@@ -1029,7 +1029,7 @@ export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '
         if (e?.name === 'AbortError') throw e;
         console.warn('Jev failed; the AI decides this check', e);
       }
-      if (j && j.confidence >= JEV_MIN_CONFIDENCE) {
+      if (j && j.confidence >= jevThreshold(st.settings)) {
         if (j.state === 'not_yet') return { state: 'not_yet', reason: notYetLine(j.confidence), sig, engine: 'jev', confidence: j.confidence };
         const rp = reasonPrompt({ name, guide, state: j.state, pageText: pageBlocks(pages, engine === 'local' ? 6000 : 60000), lang: uiLang() });
         let reason = '';

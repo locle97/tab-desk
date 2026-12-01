@@ -59,3 +59,15 @@ test('settings and usage: Jev is off by default and counted as its own provider'
   const s = usageSummary(store, 1, now);
   assert.deepEqual([s.providers.jev.calls, s.providers.jev.input, s.providers.jev.costUsd], [1, 1000, 0.000042]);
 });
+
+test('the Jev confidence threshold is a setting (percent, 0-100, default 60)', async () => {
+  const { normalizeSettings } = await import('../src/lib/ai-core.js');
+  const { jevThreshold } = await import('../src/lib/jev.js');
+  assert.equal(normalizeSettings({}).jevConfidence, 60);
+  assert.equal(normalizeSettings({ jevConfidence: 85 }).jevConfidence, 85);
+  assert.equal(normalizeSettings({ jevConfidence: 150 }).jevConfidence, 100);
+  assert.equal(normalizeSettings({ jevConfidence: -3 }).jevConfidence, 0);
+  assert.equal(normalizeSettings({ jevConfidence: 'x' }).jevConfidence, 60);
+  assert.equal(jevThreshold({ jevConfidence: 85 }), 0.85);
+  assert.equal(jevThreshold({}), 0.6);
+});
