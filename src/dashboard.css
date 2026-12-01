@@ -954,5 +954,19 @@ p.b-dim { margin: 0; }
 .b-w-text .b-dim { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .b-wlist .link { font-size: 12px; flex: none; }
 @media (prefers-reduced-motion: reduce) { .b-wlist .pulse { animation: none; } }
+/* A tab row in the card holds its own watchers: a watcher watches one tab. The tab you're on is lightly highlighted. */
+.b-tabrow { border-radius: 8px; }
+.b-tabrow.active { background: color-mix(in srgb, var(--focus) 9%, transparent); }
+.b-tabrow.active .b-tab:hover, .b-tabrow.active .b-tab:focus-visible { background: color-mix(in srgb, var(--focus) 6%, transparent); }
+.b-tabrow.watched { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--focus) 22%, transparent); padding-bottom: 6px; }
+.b-tabhead { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.b-tabhead .b-tab { flex: 1; min-width: 0; }
+.b-tabwatch { flex: none; display: inline-flex; align-items: center; gap: 4px; margin-right: 4px; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; opacity: 0; }
+.b-tabwatch svg { width: 14px; height: 14px; }
+.b-tabrow:hover .b-tabwatch, .b-tabrow:focus-within .b-tabwatch, .b-tabwatch.on, .b-tabrow.active .b-tabwatch { opacity: 1; }
+.b-tabwatch:hover, .b-tabwatch:focus-visible { color: var(--focus); background: color-mix(in srgb, var(--focus) 11%, transparent); }
+.b-tabwatch.on { color: var(--focus); }
+.b-tabrow > .b-wlist { margin: 2px 8px 0 35px; }
+@media (hover: none) { .b-tabwatch { opacity: 1; } }
 .board.cols .b-tab-line .dom, body.panel .b-tab-line .dom { display: none; }
 .board.cols .b-tab-sum { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
