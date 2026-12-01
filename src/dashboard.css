@@ -925,6 +925,8 @@ body.panel .b-row[aria-expanded="true"] { margin-bottom: 0; }
 .w-result .mark { width: 16px; height: 16px; font-size: 10px; margin-top: 1px; }
 
 /* The opened card: what's going on, tabs, watchers, note. */
+/* The card says what's going on in full, so the row doesn't repeat it while the card is open. */
+.b-row[aria-expanded="true"] .b-desc { display: none; }
 .b-detail, .board.cols .b-detail { margin: 0 8px 8px; padding: 12px 14px; gap: 14px; background: var(--surface); border: 1px solid var(--faint); border-top: 0; border-radius: 0 0 10px 10px; }
 body.panel .b-detail { margin: 0 6px 6px; }
 .b-now { display: grid; gap: 4px; }

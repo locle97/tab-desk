@@ -151,6 +151,17 @@ export async function removeWatcher(id) {
   await chrome.alarms.clear(alarmName(id)).catch(() => {});
   await edit(list => list.filter(w => w.id !== id));
 }
+export const TAB_CLOSED = 'Its tab was closed.';
+/**
+ * Stop every running watcher on tab `tabId` (it was closed). Not when its window closes: Chrome may
+ * reopen that window's tabs on the next start, and a watcher finds its tab again by address.
+ */
+export async function stopWatchersForTab(tabId, { isWindowClosing = false } = {}) {
+  if (isWindowClosing) return [];
+  const ids = (await listWatchers()).filter(w => w.state === 'on' && w.tabId === tabId).map(w => w.id);
+  for (const id of ids) await stopWatcher(id, TAB_CLOSED);
+  return ids;
+}
 /** Start a settled watcher again with the same words and tabs: it is blue and checking until it settles. */
 export async function resumeWatcher(id) {
   const now = Date.now();
@@ -209,7 +220,12 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
     return updateWatcher(id, { state: 'stopped', reason });
   }
   const tab = await watchedTab(w);
-  const tabs = tab ? [tab] : [];
+  // Its tab is gone: stop quietly (you closed it), with no AI call.
+  if (!tab) {
+    await chrome.alarms.clear(alarmName(id)).catch(() => {});
+    return updateWatcher(id, { state: 'stopped', reason: TAB_CLOSED, lastCheck: now, seen: false });
+  }
+  const tabs = [tab];
   const guide = w.kind === 'stage' ? `It is ready to move on to the next stage. The rule: ${w.guide}` : w.guide;
   let r;
   try {

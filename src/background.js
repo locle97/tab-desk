@@ -3,7 +3,7 @@
 // tab when there is one.
 
 import { getTabStrip, groupsToCollapse } from './lib/tab-strip.js';
-import { runCheck, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher, loadPresets, startWatcher, PRESETS_KEY } from './lib/watch.js';
+import { runCheck, stopWatchersForTab, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher, loadPresets, startWatcher, PRESETS_KEY } from './lib/watch.js';
 import { getSettings, PAGE_ORIGINS } from './lib/ai.js';
 import { UNTITLED } from './lib/model.js';
 
@@ -127,6 +127,8 @@ chrome.alarms.onAlarm.addListener(async alarm => {
     chrome.runtime.sendMessage({ type: 'watch-run', id }).catch(() => {});
   }
 });
+// A watcher watches one tab: closing that tab stops it.
+chrome.tabs.onRemoved.addListener((tabId, info) => { stopWatchersForTab(tabId, info).catch(e => console.error(e)); });
 chrome.runtime.onStartup.addListener(() => { ensureAlarms().catch(e => console.error(e)); });
 chrome.runtime.onInstalled.addListener(() => { ensureAlarms().catch(e => console.error(e)); });
 chrome.notifications.onClicked.addListener(id => { if (id.startsWith('watch:')) openWatched(id).catch(() => {}); chrome.notifications.clear(id); });

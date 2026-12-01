@@ -129,7 +129,7 @@ test('a check claimed by one page is not run by another for a while', async () =
   assert.equal(await W.claim('x'), false);
 });
 
-test('a watcher follows its one tab: a new id after a restart, a new address when it navigates; a closed tab fails it', async () => {
+test('a watcher follows its one tab: a new id after a restart, a new address when it navigates; a closed tab stops it', async () => {
   const w = await start();
   tabs = [{ id: 9, url: 'https://claude.ai/code/1' }]; // after a restart: same page, new id
   let seen = null;
@@ -141,10 +141,9 @@ test('a watcher follows its one tab: a new id after a restart, a new address whe
   await W.runCheck(w.id, { notifyFn: async () => {}, check: async ({ tabs: t }) => { seen = t; return { state: 'not_yet', reason: 'Still', sig: 's2' }; } });
   cur = (await W.listWatchers())[0];
   assert.equal(cur.url, 'https://claude.ai/code/1/done', 'its address follows the tab');
-  tabs = [{ id: 5, url: 'https://claude.ai/code/1' }];
-  await W.runCheck(w.id, { notifyFn: async () => {}, check: async ({ tabs: t }) => { seen = t; return { state: 'failed', reason: 'The tab you were watching was closed.', sig: '' }; } });
-  assert.deepEqual(seen, [], 'only its own tab is read, never another tab');
-  assert.equal((await W.listWatchers())[0].state, 'failed');
+  tabs = [{ id: 5, url: 'https://other.example/' }];
+  await W.runCheck(w.id, { notifyFn: async () => {}, check: async () => assert.fail('never another tab, and no AI call once its tab is gone') });
+  assert.deepEqual([(await W.listWatchers())[0].state, (await W.listWatchers())[0].reason], ['stopped', W.TAB_CLOSED]);
 });
 
 test('older watchers on several tabs become one watcher per tab, with the same words', async () => {
@@ -179,4 +178,20 @@ test('watchesTab: by id, or by address', () => {
   assert.equal(W.watchesTab(w, { id: 2, url: 'https://b/' }), false);
   assert.equal(W.watchesTab({ tabId: null, url: '' }, { id: 2, url: '' }), false);
   assert.equal(W.watchesTab(w, null), false);
+});
+
+test('closing a watcher’s tab stops it at once; a closing window doesn’t; a check that finds no tab stops without an AI call', async () => {
+  const a = await start();
+  const b = await start({ tabId: 2, url: 'https://github.com/a/b/pull/1', guide: 'CI passed' });
+  assert.deepEqual(await W.stopWatchersForTab(1, { isWindowClosing: true }), [], 'the window may come back on the next start');
+  assert.deepEqual(await W.stopWatchersForTab(1, { isWindowClosing: false }), [a.id]);
+  const list = await W.listWatchers();
+  assert.deepEqual(list.map(w => [w.id, w.state]), [[a.id, 'stopped'], [b.id, 'on']]);
+  assert.equal(list[0].reason, W.TAB_CLOSED);
+  assert.ok(!alarms.has(`watch:${a.id}`) && alarms.has(`watch:${b.id}`));
+  tabs = [];
+  await W.runCheck(b.id, { notifyFn: async () => assert.fail('no notification: you closed it'), check: async () => assert.fail('no AI call for a closed tab') });
+  const cur = (await W.listWatchers()).find(w => w.id === b.id);
+  assert.deepEqual([cur.state, cur.reason], ['stopped', W.TAB_CLOSED]);
+  assert.ok(!alarms.has(`watch:${b.id}`));
 });
