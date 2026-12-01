@@ -83,9 +83,16 @@ if [ -z "$CLAUDE" ]; then
   echo "Warning: Claude Code (\`claude\`) wasn’t found. Install it and sign in, then run this again so the helper knows where it is." >&2
 fi
 
+# Optional: the GitHub CLI, so watchers can read pull requests and Actions runs exactly.
+GH=$(command -v gh || true)
+for p in /opt/homebrew/bin/gh /usr/local/bin/gh /usr/bin/gh "$HOME/.local/bin/gh"; do
+  [ -n "$GH" ] && break
+  [ -x "$p" ] && GH="$p"
+done
+
 mkdir -p "$DEST"
 cp "$HERE/tab-desk-claude-host.mjs" "$DEST/tab-desk-claude-host.mjs"
-"$NODE" -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ claude: process.argv[2] || null }, null, 2) + "\n")' "$DEST/config.json" "$CLAUDE"
+"$NODE" -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ claude: process.argv[2] || null, gh: process.argv[3] || null }, null, 2) + "\n")' "$DEST/config.json" "$CLAUDE" "$GH"
 # Chrome starts the host with a short PATH, so the wrapper names node by its full path.
 cat > "$DEST/tab-desk-claude-host" <<WRAP
 #!/bin/sh
@@ -115,5 +122,6 @@ echo "Installed Tab Desk's Claude Code helper."
 echo "  Helper:   $DEST"
 echo "  Node:     $NODE"
 echo "  Claude:   ${CLAUDE:-not found}"
+echo "  gh:       ${GH:-not found (optional: watching GitHub pull requests and runs reads the page instead)}"
 printf "  Manifest:%b\n" "$INSTALLED"
 echo "Now press “Test connection” in Tab Desk’s Settings."

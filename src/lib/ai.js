@@ -16,6 +16,7 @@ import {
   cloudReady, CLAUDE_CODE_HOST, claudeCodeRequest, claudeCodeError, addUsage,
 } from './ai-core.js';
 import { fieldPlanFor, foundAny, factsLine, fieldsBlock } from './fields.js';
+import { ghTarget, ghRequest, ghBlock } from './gh.js';
 import { stagePrompt, watchPrompt, parseVerdict, STAGE_SCHEMA, WATCH_SCHEMA, VERDICTS, WATCH_STATES } from './stage-ai.js';
 
 const SETTINGS_KEY = 'aiSettings';
@@ -867,6 +868,39 @@ async function askJson({ kind, system, user, schema, group, signal, engine, st }
  * fresh, and a rule set to read the fields only leaves the page
  * text out. Then the signature is the fields alone, so a watcher wakes the AI only when they change.
  */
+/* ---------- GitHub through gh ---------- */
+// A pull request or Actions run tab is read with the GitHub CLI on this computer (through the Claude Code
+// helper) instead of from the page: every check, review and merge state, even ones the page folds away.
+// Quietly falls back to the page when the helper or gh isn't there, or gh fails.
+
+const GH_RETRY_MS = 10 * 60 * 1000;
+let ghDownUntil = 0;     // the helper is missing, too old or gh isn't set up: don't ask again until then
+
+/** The gh block for this address, or null (not a GitHub PR/run, gh off or not available). */
+async function ghRead(url, settings) {
+  const target = settings?.ghCli ? ghTarget(url) : null;
+  if (!target || Date.now() < ghDownUntil) return null;
+  if (!(await hasNativeAccess())) return null;
+  try {
+    const r = await askHelper(ghRequest(target), { timeout: 90000 });
+    if (r?.ok && r.data) return ghBlock(target, r.data);
+    // An old helper answers "unknown request"; no gh or no sign-in won't fix itself in a minute.
+    if (['bad-request', 'no-gh', 'gh-auth'].includes(r?.code)) ghDownUntil = Date.now() + GH_RETRY_MS;
+  } catch {
+    ghDownUntil = Date.now() + GH_RETRY_MS;
+  }
+  return null;
+}
+
+/** Check that the helper can run gh: { gh: version } or throws AiError. Clears the back-off. */
+export async function testGh() {
+  ghDownUntil = 0;
+  const ping = await askHelper({ type: 'ping' }, { timeout: 40000 });
+  if (!ping || !('gh' in ping)) throw new AiError('The Claude Code helper is too old for gh. Run its install script again (Install the helper, under Claude Code).', 'host');
+  if (!ping.gh) throw new AiError('The helper can’t find the GitHub CLI (`gh`). Install it from cli.github.com, run `gh auth login`, then run the helper’s install script again.', 'no-gh');
+  return { gh: ping.gh.version };
+}
+
 async function promptPages(tabs, { withText, access, settings = null }) {
   await loadInsights();
   const out = [];
@@ -876,7 +910,11 @@ async function promptPages(tabs, { withText, access, settings = null }) {
     const p = { title: t.title || '', url, summary: ins?.summary || '' };
     const rule = settings ? watchRuleFor(settings, url) : null;
     if (rule && (rule.instructions || rule.watch)) p.rule = { pattern: rule.pattern, instructions: rule.instructions, watch: rule.watch };
-    if (withText && access) {
+    const gh = withText ? await ghRead(url, settings) : null;
+    if (gh) {
+      p.gh = gh;
+      p.sig = `gh${fnv(gh)}`;
+    } else if (withText && access) {
       const plan = settings ? fieldPlanFor(settings, url) : null;
       const page = await extractTab(t, { access, fields: plan?.fields });
       const found = !!(plan && page.fields && foundAny(plan.fields, page.fields));

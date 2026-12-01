@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   claudeCodeConsentAt: 0,   // agreed to send page content to Anthropic through Claude Code
   pageAccessDeclined: false,
   presets: true,           // use the built-in page fields (GitHub) where no rule of yours has fields
+  ghCli: true,             // watchers and stage checks read GitHub pull requests and Actions runs with gh, through the helper, when it's installed
 });
 
 export function normalizeSettings(s) {
@@ -45,6 +46,7 @@ export function normalizeSettings(s) {
   delete out.length;
   out.keepLoaded = out.keepLoaded === true;
   out.presets = out.presets !== false;
+  out.ghCli = out.ghCli !== false;
   if (typeof out.model !== 'string' || !out.model.trim()) out.model = DEFAULT_MODEL;
   out.model = out.model.trim();
   out.general = clip(String(out.general || ''), MAX_INSTRUCTIONS);
