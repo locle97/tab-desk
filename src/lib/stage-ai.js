@@ -52,7 +52,10 @@ export function stagePrompt({ name, stage, next, pages, history = '', lang = 'en
     `It may move on to "${next}" when: ${stage.exit}\n` +
     `Decide from the pages below. Reply with JSON only: {"verdict": "...", "reason": "..."}.\n` +
     `"verdict": "ready" when everything that rule asks for is on the pages now; "not_yet" when the work is still going; ` +
-    `"needs_you" when it is blocked on the person (a question, a permission, a failure they must fix, a decision).\n` +
+    `"needs_you" when it is blocked on the person (a question, a permission, a failure they must fix, a decision). ` +
+    `A question or request to them on the page counts as "needs_you" even when something else still runs (a spinner, a check it is waiting on), ` +
+    `and an agent that wrote its last message and stopped is not running, whatever icons the page chrome shows. ` +
+    `Say "ready" only when the rule is met in full; something still missing or still running is "not_yet".\n` +
     `"reason": ONE short sentence (at most 18 words) with the concrete fact behind the verdict: what is done, what is left, or exactly what the person must do. ` +
     `No Markdown. Write it in the language with code "${lang}". ` +
     `If the person's own decisions are given, treat what was already on the pages then as dealt with. ${GUARD}`;

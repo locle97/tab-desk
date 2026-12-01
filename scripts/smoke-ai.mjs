@@ -95,8 +95,10 @@ function fakes() {
       ai.fetches.push({ url: String(url), headers: init.headers, body });
       if (init.headers?.authorization === 'Bearer bad') return new Response('{"detail":"Invalid API key"}', { status: 401 });
       const st = String(body?.state || '');
-      const [choice, confidence] = /JEV-DONE/.test(st) ? ['met', 0.95] : /JEV-UNSURE/.test(st) ? ['met', 0.4] : ['not_yet', 0.9];
-      return new Response(JSON.stringify({ model: 'jev-1.14.0', answers: { state: { type: 'choice', choice, confidence, probabilities: { [choice]: confidence } } }, usage: { input_tokens: 1000, output_tokens: 5 } }), { status: 200 });
+      const q = Object.keys(body?.questions || { state: 1 })[0];
+      const done = q === 'verdict' ? 'ready' : 'met';
+      const [choice, confidence] = /JEV-DONE/.test(st) ? [done, 0.95] : /JEV-UNSURE/.test(st) ? [done, 0.4] : ['not_yet', 0.9];
+      return new Response(JSON.stringify({ model: 'jev-1.14.0', answers: { [q]: { type: 'choice', choice, confidence, probabilities: { [choice]: confidence } } }, usage: { input_tokens: 1000, output_tokens: 5 } }), { status: 200 });
     }
     return realFetch(url, init);
   };
@@ -842,6 +844,27 @@ try {
   assert.match(rf.body.systemInstruction.parts[0].text, /It has been decided that what they asked for has happened/);
   jr = await jevWatch(U('/jev/JEV-UNSURE'));
   assert.deepEqual(jr.kinds, ['watch-jev', 'watch'], 'when Jev isn’t sure, the AI engine decides as before');
+  // The "Ready for …" stage check uses Jev the same way, and an unchanged task makes no call at all.
+  const jevStage = (u, last = null) => page.evaluate(async ({ url, last }) => {
+    const AI = await import('./lib/ai.js');
+    const tabs = await chrome.tabs.query({ url });
+    await window.tabDeskAiLog.clear();
+    const r = await AI.stageCheck({ name: 'Ship', tabs }, { stage: { label: 'Build', who: 'agent', exit: 'The deploy is live.' }, next: 'Review', lastSig: last?.sig || '', previous: last }).catch(e => ({ error: e.message }));
+    return { r, kinds: (await window.tabDeskAiLog()).map(e => e.kind) };
+  }, { url: u, last });
+  let js = await jevStage(U('/jev/waiting'));
+  assert.deepEqual([js.r.verdict, js.r.engine, js.r.reason], ['not_yet', 'jev', 'Not yet (Jev, 90% sure).']);
+  assert.deepEqual(js.kinds, ['stage-jev'], 'a stage check Jev calls “not yet” costs no AI call');
+  jf = await page.evaluate(() => window.__ai.fetches.findLast(f => f.url.startsWith('https://api.typesafe.ai/')));
+  assert.deepEqual(Object.keys(jf.body.questions.verdict.criteria), ['ready', 'not_yet', 'needs_you']);
+  assert.match(jf.body.questions.verdict.instructions, /stage "Build".*"Review" when: The deploy is live\./);
+  const again = await jevStage(U('/jev/waiting'), js.r);
+  assert.deepEqual([again.r.verdict, again.r.unchanged, again.kinds], ['not_yet', true, []], 'an unchanged task keeps its answer with no call');
+  js = await jevStage(U('/jev/JEV-DONE'));
+  assert.deepEqual([js.r.verdict, js.r.engine], ['ready', 'jev']);
+  assert.deepEqual(js.kinds, ['stage-jev', 'stage-reason']);
+  js = await jevStage(U('/jev/JEV-UNSURE'));
+  assert.deepEqual(js.kinds, ['stage-jev', 'stage']);
   for (const pg of jevPages) await pg.close();
   await page.click('#settingsBtn');
   await page.click('[role=tab][data-tab=usage]');
@@ -850,7 +873,7 @@ try {
   await page.click('[role=tab][data-tab=general]');
   await page.check('input[name=aiJudge][value=ai]');
   await page.click('[data-m=ok]');
-  step('Jev classifies watch checks: “not yet” costs no AI call, a decided state gets its reason from the AI, an unsure one goes to the AI; Test and Usage');
+  step('Jev classifies watch and stage checks (an unchanged task makes no call): “not yet” costs no AI call, a decided state gets its reason from the AI, an unsure one goes to the AI; Test and Usage');
 
   // Turning AI off hides lines and buttons.
   await page.click('#settingsBtn');

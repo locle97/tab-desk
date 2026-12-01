@@ -71,3 +71,21 @@ test('the Jev confidence threshold is a setting (percent, 0-100, default 60)', a
   assert.equal(jevThreshold({ jevConfidence: 85 }), 0.85);
   assert.equal(jevThreshold({}), 0.6);
 });
+
+test('the stage check as a Jev request, its answer and its reason prompt', async () => {
+  const { jevStageRequest, JEV_STAGE_VERDICTS, stageReasonPrompt } = await import('../src/lib/jev.js');
+  const stage = { label: 'Build', who: 'agent', exit: 'The agent opened a pull request.' };
+  const b = jevStageRequest({ name: 'Task A', stage, next: 'Review', history: 'Their note: skip lint', state: '<page>PR #3 opened</page>' });
+  assert.equal(b.model, JEV_MODEL);
+  assert.equal(b.questions.verdict.type, 'choice');
+  assert.deepEqual(Object.keys(b.questions.verdict.criteria), ['ready', 'not_yet', 'needs_you']);
+  assert.match(b.questions.verdict.instructions, /stage "Build".*move on to "Review" when: The agent opened a pull request\./);
+  assert.match(b.state, /Task A[\s\S]*skip lint[\s\S]*PR #3 opened/);
+  const r = parseJev({ model: 'jev-1', answers: { verdict: { choice: 'ready', confidence: 0.8 } }, usage: { input_tokens: 10 } }, { question: 'verdict', allowed: JEV_STAGE_VERDICTS });
+  assert.equal(r.state, 'ready');
+  assert.throws(() => parseJev({ answers: { verdict: { choice: 'met', confidence: 1 } } }, { question: 'verdict', allowed: JEV_STAGE_VERDICTS }), /ready, not yet, needs you/);
+  const p = stageReasonPrompt({ name: 'Task A', stage, next: 'Review', verdict: 'ready', pageText: 'x', lang: 'vi' });
+  assert.match(p.system, /ready to move on/);
+  assert.match(p.system, /"vi"/);
+  assert.equal(reasonOf('', 'ready'), 'It’s ready to move on.');
+});

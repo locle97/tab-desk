@@ -416,10 +416,11 @@ async function checkOne(g) {
   checking.add(g.name);
   ctx.renderBoardIfShown();
   try {
-    const r = await AI.stageCheck(g, { stage: STAGE[stage], next: LANE_LABEL[nextOf(stage)], history: historyContext(e) });
-    const v = { stage, verdict: r.verdict, reason: r.reason, at: r.at, by: 'ai' };
-    // Acknowledged stays acknowledged while the AI says the same thing.
     const old = verdictFor(e, verdicts[g.name]);
+    const prev = old?.by === 'ai' ? old : null;
+    const r = await AI.stageCheck(g, { stage: STAGE[stage], next: LANE_LABEL[nextOf(stage)], history: historyContext(e), lastSig: prev?.sig || '', previous: prev });
+    const v = { stage, verdict: r.verdict, reason: r.reason, at: r.at, by: 'ai', engine: r.engine, ...(r.sig ? { sig: r.sig } : {}) };
+    // Acknowledged stays acknowledged while the AI says the same thing.
     if (old?.ack && old.verdict === v.verdict && old.reason === v.reason) v.ack = true;
     verdicts = { ...verdicts, [g.name]: v };
     await W.writeVerdict(g.name, v);
