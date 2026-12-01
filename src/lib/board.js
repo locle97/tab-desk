@@ -3,40 +3,65 @@
 // agents (Agent working), then finished groups (Idle). A group you mark Done sits on one line below.
 // Pure functions only, so they can be tested without Chrome; board-ui.js draws and stores.
 
-import { rollupStatus } from './ai-core.js';
+import { rollupStatus, setStatuses } from './ai-core.js';
+import { DEFAULT_LANES, cleanLanes, lanesSig, parkedLane } from './lanes.js';
 
-export const LANES = ['action', 'review', 'test', 'working', 'idle'];
-export const LANE_LABEL = {
-  action: 'Need action', review: 'Need review', test: 'Need test', working: 'Agent working', idle: 'Idle', done: 'Done',
-};
-export const LANE_WHY = {
-  action: 'blocked on you', review: 'ready for you to check', test: 'try it yourself', working: 'no need to look', idle: 'ready for a next task',
-};
-export const LANE_EMPTY = {
-  action: 'Nothing is blocked on you.', review: 'Nothing to review.', test: 'Nothing to test.', working: 'No agent is running.', idle: 'Drag a group here to park it.',
-};
+// The current lanes (Settings › Board). setLanes() refills these in place, so importers see the current ones.
+export const LANES = [];
+export const LANE_LABEL = { done: 'Done' };
+export const LANE_WHO = {};
+export const LANE_COLOR = {};
+export const LANE_WHY = {};
+export const LANE_EMPTY = {};
+export const LANE_BUTTONS = {};
 /** What you can do from a group's resume card, per lane: [label, lane it moves to (or a command)]. */
-export const MOVES = {
-  action: [['Handed back to agent', 'working'], ['Snooze 1 h', 'snooze']],
-  review: [['Approved, needs test', 'test'], ['Asked for changes', 'working'], ['Done', 'done']],
-  test: [['Works, mark done', 'done'], ['Found a bug', 'action']],
-  working: [['Needs me now', 'action'], ['Park in Idle', 'idle']],
-  idle: [['Mark done', 'done']],
-  done: [['Not done yet', 'auto']],
-};
+export const MOVES = {};
+/** Lanes from most to least urgent. Done is the least. */
+const URGENCY = [];
+let PARKED = 'idle';
+let current = DEFAULT_LANES;
+
+const WHY = { you: 'waiting on you', agent: 'no need to look', nobody: 'ready for a next task' };
+const EMPTY = { you: 'Nothing here needs you.', agent: 'Nothing is running.', nobody: 'Drag a group here to park it.' };
+const DEFAULT_WHY = { action: 'blocked on you', review: 'ready for you to check', test: 'try it yourself' };
+const DEFAULT_EMPTY = { action: 'Nothing is blocked on you.', review: 'Nothing to review.', test: 'Nothing to test.', working: 'No agent is running.' };
+
+/** Use a lane setup (checked with cleanLanes) for the board and for the statuses the AI picks from. */
+export function setLanes(raw) {
+  const lanes = cleanLanes(raw);
+  current = lanes;
+  LANES.length = 0; URGENCY.length = 0;
+  for (const o of [LANE_LABEL, LANE_WHO, LANE_COLOR, LANE_WHY, LANE_EMPTY, LANE_BUTTONS, MOVES]) for (const k of Object.keys(o)) delete o[k];
+  for (const l of lanes) {
+    LANES.push(l.id); URGENCY.push(l.id);
+    LANE_LABEL[l.id] = l.label; LANE_WHO[l.id] = l.who; LANE_COLOR[l.id] = l.color;
+    LANE_WHY[l.id] = DEFAULT_WHY[l.id] && l.label === DEFAULT_LANES.find(d => d.id === l.id)?.label ? DEFAULT_WHY[l.id] : WHY[l.who];
+    LANE_EMPTY[l.id] = DEFAULT_EMPTY[l.id] && l.label === DEFAULT_LANES.find(d => d.id === l.id)?.label ? DEFAULT_EMPTY[l.id] : EMPTY[l.who];
+    LANE_BUTTONS[l.id] = l.buttons;
+    MOVES[l.id] = l.moves.map(m => [m.label, m.to]);
+  }
+  LANE_LABEL.done = 'Done';
+  MOVES.done = [['Not done yet', 'auto']];
+  URGENCY.push('done');
+  PARKED = parkedLane(lanes);
+  setStatuses(lanes, lanesSig(lanes));
+  return lanes;
+}
+export const currentLanes = () => current;
+/** Lanes whose rows wait on you: loud, counted in "need you", with Acknowledge. */
+export const isYouLane = lane => LANE_WHO[lane] === 'you';
+
 export const SNOOZE_MS = 60 * 60 * 1000;
 export const AWAY_MS = 30 * 60 * 1000;      // away this long → the board says what changed
 export const NOTE_ASK_MS = 60 * 1000;       // in a group this long → leaving it asks for a note
 export const TRAIL_MAX = 8;
 export const FORGET_MS = 30 * 24 * 60 * 60 * 1000; // entries of groups not seen for 30 days are dropped
 
-/** A tab status → the lane it puts its group in. Reference, unknown and no status count as Idle. */
+/** A tab status → the lane it puts its group in. Reference, unknown and no status go to the parked lane. */
 export function laneOfStatus(s) {
-  return s === 'action' || s === 'review' || s === 'test' || s === 'working' ? s : 'idle';
+  return LANES.includes(s) ? s : PARKED;
 }
 
-/** Lanes from most to least urgent. Done is the least. */
-const URGENCY = ['action', 'review', 'test', 'working', 'idle', 'done'];
 export const moreUrgent = (a, b) => URGENCY.indexOf(a) < URGENCY.indexOf(b);
 
 /**
@@ -51,7 +76,8 @@ export const moreUrgent = (a, b) => URGENCY.indexOf(a) < URGENCY.indexOf(b);
  */
 export function groupLane(tabs, statusOf, entry = {}, now = Date.now(), writtenAt = () => 0) {
   const auto = laneOfStatus(rollupStatus(tabs.map(statusOf)));
-  const o = entry.override;
+  // A lane you set that no longer exists (you deleted it) is forgotten.
+  const o = entry.override && (LANES.includes(entry.override.lane) || entry.override.lane === 'done') ? entry.override : null;
   let manual = !!o, reason = null;
   if (o) {
     // Only statuses written after your move count, and only when they ask more of you than your lane.
@@ -62,12 +88,13 @@ export function groupLane(tabs, statusOf, entry = {}, now = Date.now(), writtenA
   }
   const lane = manual ? o.lane : auto;
   const snoozed = !!entry.snoozeUntil && entry.snoozeUntil > now && lane !== 'done';
-  return { lane: snoozed ? 'idle' : lane, auto, manual, snoozed, expired: !!o && !manual, reason };
+  return { lane: snoozed ? 'idle' : lane, auto, manual, snoozed, expired: !!entry.override && !manual, reason };
 }
 
-/** Where Acknowledge puts a group: Agent working if one of its tabs still runs, else Idle. */
+/** Where Acknowledge puts a group: the lane of a tab an agent is still working on, else the parked lane. */
 export function ackLane(tabs, statusOf) {
-  return tabs.some(t => statusOf(t) === 'working') ? 'working' : 'idle';
+  const running = LANES.find(l => LANE_WHO[l] === 'agent' && tabs.some(t => statusOf(t) === l));
+  return running || PARKED;
 }
 
 /**
@@ -108,15 +135,21 @@ export function leadTab(tabs, statusOf, lane) {
   return recent(tabs.filter(t => laneOfStatus(statusOf(t)) === lane && statusOf(t))) || recent(tabs);
 }
 
-/** The row's one button. Need action reads the summary to pick Answer, Fix or Open. */
-export function actionLabel(lane, text = '') {
-  if (lane === 'action') {
-    if (/\?|\bask|permission|approv|confirm|decid|answer|reply|choose|pick/i.test(text)) return 'Answer';
-    if (/fail|error|conflict|broken|crash|red\b/i.test(text)) return 'Fix';
-    return 'Open';
-  }
-  return { review: 'Review', test: 'Test', working: 'Peek', idle: 'Next task', done: 'Save & close' }[lane] || 'Open';
+/** A label read from the summary, for a "switch to the tab" button with no label: Answer, Fix or Open. */
+export function autoLabel(text = '') {
+  if (/\?|\bask|permission|approv|confirm|decid|answer|reply|choose|pick/i.test(text)) return 'Answer';
+  if (/fail|error|conflict|broken|crash|red\b/i.test(text)) return 'Fix';
+  return 'Open';
 }
+
+/** A row's buttons, from its lane's setup, with labels filled in: [{ label, action, to?, arg? }]. Main button first. */
+export function rowButtons(lane, text = '') {
+  if (lane === 'done') return [{ label: 'Save & close', action: 'saveClose' }];
+  return (LANE_BUTTONS[lane] || [{ label: '', action: 'open' }]).map(b => ({ ...b, label: b.label || autoLabel(text) }));
+}
+
+/** The row's main button label. */
+export const actionLabel = (lane, text = '') => rowButtons(lane, text)[0].label;
 
 /**
  * Note a group's lane. When it changed, adds a line to the group's trail ("since you last looked")
@@ -183,3 +216,4 @@ export function awayLabel(ms) {
   if (h >= 48) return `${Math.round(h / 24)} days`;
   return h ? `${h} h${m % 60 ? ` ${m % 60} m` : ''}` : `${m} m`;
 }
+setLanes(DEFAULT_LANES);

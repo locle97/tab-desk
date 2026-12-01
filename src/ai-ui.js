@@ -3,6 +3,9 @@
 // summary per group, AI settings, and custom instructions (general, per group, per URL pattern).
 // The engines live in lib/ai.js.
 
+import { lanesPanelHtml, wireLanes } from './lanes-ui.js';
+import { currentLanes } from './lib/board.js';
+import { LANES_KEY } from './lib/lanes.js';
 import * as AI from './lib/ai.js';
 import {
   groupKey, chooseEngine, DEFAULT_MODEL, DEFAULT_CLAUDE_MODEL, DEFAULT_CLAUDE_CODE_MODEL, CLAUDE_CODE_MODEL_RE, claudeCodeInstallCommand, CLOUDS, cloudOf, cloudConsent, usageSummary, USAGE_PROVIDERS, consentKey, MAX_INSTRUCTIONS, MAX_RULES, STATUSES, STATUS_ORDER,
@@ -19,6 +22,7 @@ const KEY_CLOUDS = ['gemini', 'claude']; // the clouds that use an API key (Clau
 const engineLabel = ins => (ins.engine === 'cloud' ? CLOUDS[cloudOf(ins)].badge : ins.engine === 'none' ? 'No AI' : 'On-device');
 
 const IC = {
+  lanes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>',
   spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3Z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>',
   note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="M13.5 6.5l4 4"/></svg>',
@@ -1066,7 +1070,7 @@ function ruleCount(pattern) {
 }
 
 const TAB_KEY = 'tabdesk.settingsTab';
-const lastTab = () => { try { const t = localStorage.getItem(TAB_KEY); return ['instructions', 'performance', 'usage'].includes(t) ? t : 'general'; } catch { return 'general'; } };
+const lastTab = () => { try { const t = localStorage.getItem(TAB_KEY); return ['board', 'instructions', 'performance', 'usage'].includes(t) ? t : 'general'; } catch { return 'general'; } };
 
 export async function openAiSettings(opts = {}) {
   const { focus, newRule, rulesFor: forUrl } = opts;
@@ -1086,6 +1090,7 @@ export async function openAiSettings(opts = {}) {
     <div class="settings-layout">
       <nav class="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
         <button class="settings-tab" role="tab" id="setTab-general" data-tab="general" aria-controls="setPanel-general" aria-selected="${tab === 'general'}" tabindex="${tab === 'general' ? 0 : -1}" type="button">${IC.gear}<span>General</span></button>
+        <button class="settings-tab" role="tab" id="setTab-board" data-tab="board" aria-controls="setPanel-board" aria-selected="${tab === 'board'}" tabindex="${tab === 'board' ? 0 : -1}" type="button">${IC.lanes}<span>Board</span></button>
         <button class="settings-tab" role="tab" id="setTab-instructions" data-tab="instructions" aria-controls="setPanel-instructions" aria-selected="${tab === 'instructions'}" tabindex="${tab === 'instructions' ? 0 : -1}" type="button">${IC.note}<span>Summary instructions</span></button>
         <button class="settings-tab" role="tab" id="setTab-performance" data-tab="performance" aria-controls="setPanel-performance" aria-selected="${tab === 'performance'}" tabindex="${tab === 'performance' ? 0 : -1}" type="button">${IC.gauge}<span>Performance</span></button>
         <button class="settings-tab" role="tab" id="setTab-usage" data-tab="usage" aria-controls="setPanel-usage" aria-selected="${tab === 'usage'}" tabindex="${tab === 'usage' ? 0 : -1}" type="button">${IC.chart}<span>Usage</span></button>
@@ -1149,6 +1154,10 @@ export async function openAiSettings(opts = {}) {
         <button class="btn sm" id="aiAccess" type="button">${state.access ? 'Revoke' : 'Allow'}</button></div>
       <div class="ai-status-line"><span id="aiSavedText">${saved} saved tab ${saved === 1 ? 'summary' : 'summaries'} on this device.</span><button class="btn sm" id="aiClear" type="button" ${saved ? '' : 'disabled'}>Clear</button></div>
       ${Object.keys(CLOUDS).filter(c => s[consentKey(c)]).map(c => `<div class="ai-muted ai-small">You agreed to send page content to ${CLOUDS[c].name}. ${CLOUDS[c].keyless ? '' : `Removing your ${CLOUDS[c].name} key resets this.`}</div>`).join('')}
+      </section>
+
+      <section class="settings-panel" role="tabpanel" id="setPanel-board" aria-labelledby="setTab-board" ${tab === 'board' ? '' : 'hidden'}>
+      ${lanesPanelHtml(esc)}
       </section>
 
       <section class="settings-panel" role="tabpanel" id="setPanel-instructions" aria-labelledby="setTab-instructions" ${tab === 'instructions' ? '' : 'hidden'}>
@@ -1233,6 +1242,7 @@ export async function openAiSettings(opts = {}) {
         show(tabs[(j + tabs.length) % tabs.length].dataset.tab, true);
       };
     });
+    const lanesEd = wireLanes(box, currentLanes(), { esc, toast: ctx.toast });
     const removedGroups = new Set();
     const wireRule = el => {
       const pat = el.querySelector('.ai-rule-pat');
@@ -1339,6 +1349,8 @@ export async function openAiSettings(opts = {}) {
     $b('#aiClear').onclick = async e => { await AI.clearInsights(); e.target.disabled = true; $b('#aiSavedText').textContent = 'No saved summaries on this device.'; };
     box.querySelectorAll('[data-m=gdel]').forEach(b => b.onclick = () => { const li = b.closest('li'); removedGroups.add(li.dataset.gk); li.remove(); });
     $b('[data-m=ok]').onclick = async () => {
+      const lanesOut = lanesEd.collect();
+      if (lanesOut.error) { ctx.toast(esc(lanesOut.error)); return; }
       const cloud = box.querySelector('input[name=aiCloud]:checked')?.value || 'gemini';
       const ccModel = $b('#aiModel-claudecode').value.trim() || DEFAULT_CLAUDE_CODE_MODEL;
       if (!CLAUDE_CODE_MODEL_RE.test(ccModel)) { ctx.toast('The Claude Code model name can only have letters, numbers, dots, dashes and colons.'); return; }
@@ -1384,6 +1396,8 @@ export async function openAiSettings(opts = {}) {
         if (!newKeys[c] && keys[c]) chrome.permissions.remove({ origins: ORIGINS[c] }).catch(() => {});
       }
       await saveTabStrip({ collapseOthers: $b('#stripCollapseOthers').checked });
+      // Every Tab Desk page applies the new lanes when this is stored (board-ui.js loadLanes).
+      if (lanesEd.changed()) await chrome.storage.local.set({ [LANES_KEY]: lanesOut.lanes });
       await AI.saveSettings({
         enabled: $b('#aiEnabled').checked,
         tabLines: $b('#aiTabLines').checked,
@@ -1404,7 +1418,7 @@ export async function openAiSettings(opts = {}) {
       await refreshState();
       ctx.closeModal();
       ctx.render();
-      ctx.toast('Settings saved');
+      ctx.toast(lanesEd.changed() ? 'Settings saved. Press Triage all to sort your tabs into the new lanes.' : 'Settings saved');
     };
   });
 }

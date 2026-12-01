@@ -101,6 +101,40 @@ try {
   await page.keyboard.press('Escape');
   step('columns layout and keyboard (J, Space, Esc)');
 
+  // Settings › Board: your own lanes. Load a preset, add a lane with a second button, save.
+  await page.click('[data-act=view][data-v=board]');
+  await page.click('#settingsBtn');
+  await page.click('#setTab-board');
+  await page.selectOption('#lnPreset', 'simple');
+  await page.waitForFunction(() => document.querySelectorAll('.ln-item[data-i]').length === 3);
+  await page.click('#lnAdd');
+  await page.fill('#lnName', 'Waiting on design');
+  await page.click('.ln-seg [data-who=agent]');
+  await page.fill('#lnHint', 'Blocked until the designer replies.');
+  await page.click('.ln-box [data-add=buttons]');
+  await page.selectOption('.ln-act[data-kind=buttons][data-i="1"] [data-f=action]', 'link');
+  await page.fill('.ln-act[data-kind=buttons][data-i="1"] [data-f=label]', 'Figma');
+  await page.fill('.ln-act[data-kind=buttons][data-i="1"] [data-f=arg]', 'https://example.com/search?q={group}');
+  assert.equal(await page.$$eval('.ln-pv-lane', n => n.length), 4);
+  await page.evaluate(() => { document.querySelector('.settings-panels').scrollTop = 0; });
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-board.png') });
+  await page.click('[data-m=ok]');
+  await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('new lanes'));
+  await page.waitForFunction(() => document.querySelectorAll('.b-lane').length === 4);
+  assert.deepEqual(await page.$$eval('.b-lane', ns => ns.map(n => n.dataset.lane)), ['needs-me', 'running', 'waiting-on-design', 'finished']);
+  // Idle is gone, so groups whose tabs were Idle park in Finished until they are read again.
+  assert.deepEqual((await page.$$eval('.b-lane[data-lane=finished] .b-row .nm', ns => ns.map(n => n.textContent))).sort(), ['Checkout redesign', 'Incident 4821']);
+  await page.dragAndDrop('.b-row:has-text("Incident 4821")', '.b-lane[data-lane=waiting-on-design]');
+  await page.waitForSelector('.b-lane[data-lane=waiting-on-design] .b-row:has-text("Incident 4821") .b-act2');
+  assert.deepEqual(await page.$$eval('.b-row:has-text("Incident 4821") .b-act', ns => ns.map(n => n.textContent)), ['Figma', 'Open']);
+  const prompt = await page.evaluate(async () => (await import('./lib/ai-core.js')).baseTabPrompt('en'));
+  assert.match(prompt, /"waiting-on-design" \(Waiting on design\): Blocked until the designer replies\./);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-custom.png') });
+  await page.evaluate(() => chrome.storage.local.remove(['boardLanes', 'boardGroups']));
+  await page.waitForSelector('.b-lane[data-lane=idle]');
+  await page.click('.toast button').catch(() => {});
+  step('Settings › Board: a preset plus your own lane, with a second button, drives the board and the prompt');
+
   // Cards: the previous dashboard, one card per open group plus the Inbox.
   await page.click('[data-act=view][data-v=grid]');
   await page.waitForFunction(() => document.querySelectorAll('.card[data-card]:not(.inbox)').length === 2);

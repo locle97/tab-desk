@@ -10,7 +10,7 @@ import {
   baseTabPrompt, tabInstructionBlock, draftPrompt, cleanDraft, pickInstructions, INSTRUCTION_TEMPLATE, DEFAULT_TAB_INSTRUCTIONS,
   cacheKey, fnv, pruneCache, mergeRemote, ON_DEVICE_LANGS, MAX_GROUP_TABS, INSIGHT_SCHEMA, parseInsight, oneSentence,
   insightKey, groupKey, normalizeStatus, migrateInsightStatuses, INSIGHT_TTL, INSIGHT_MAX, headTail, PROMPT_VERSION, contentSig,
-  sentencePrompt, SENTENCE_SCHEMA, templateSentence, STATUSES, previousBlock, tabUserText,
+  sentencePrompt, SENTENCE_SCHEMA, templateSentence, STATUSES, previousBlock, tabUserText, STATUS_SIG,
   CLOUDS, cloudModel, cloudConsent, consentKey, claudeRequest, claudeHeaders, parseClaudeSse, claudeError,
   cloudReady, CLAUDE_CODE_HOST, claudeCodeRequest, claudeCodeError, addUsage,
 } from './ai-core.js';
@@ -742,7 +742,8 @@ async function prepareTab(tab, opts) {
   const model = engine === 'cloud' ? `${st.settings.cloud}:${cloudModel(st.settings)}` : st.localApi;
   // cfg: everything about how the summary is made. csig: what the page says, without numbers, times and
   // unread counts. fsig: its page fields, which decide the status.
-  const cfg = cacheKey([PROMPT_VERSION, engine, model, instructions, fieldInfo ? [fieldInfo.pattern, plan.rules] : null]);
+  // Your lane setup is part of the prompt (left out for the default lanes, so their summaries stay valid).
+  const cfg = cacheKey([PROMPT_VERSION, engine, model, instructions, fieldInfo ? [fieldInfo.pattern, plan.rules] : null, ...(STATUS_SIG ? [STATUS_SIG] : [])]);
   const csig = contentSig(page);
   const fsig = fnv(JSON.stringify(fieldInfo?.values ?? null));
   const prev = tabInsight(page.url);
