@@ -56,11 +56,13 @@ test('moves go on the trail as yours; verdicts only count for the stage they wer
 });
 
 test('the row button moves to the next stage, or opens the tab when it needs you', () => {
-  assert.deepEqual(rowButtons('build'), [{ label: 'Move to Review', action: 'next', to: 'review', ready: false }]);
-  assert.equal(rowButtons('build', { verdict: 'ready' })[0].ready, true);
-  assert.deepEqual(rowButtons('build', { verdict: 'needs_you', reason: 'Claude asks: keep the old email?' })[0], { label: 'Answer', action: 'open' });
-  assert.equal(rowButtons('build', { verdict: 'needs_you', reason: 'x', ack: true })[0].action, 'next', 'acknowledged: back to the move');
-  assert.deepEqual(rowButtons('ship').map(b => [b.label, b.action, b.to]), [['Move to Done', 'next', 'done'], ['Merge', 'openNext', 'done']]);
+  assert.deepEqual(rowButtons('build'), [{ label: 'Watch', action: 'watch', on: false }]);
+  assert.deepEqual(rowButtons('build', null, '', { watching: true })[0], { label: 'Watch', action: 'watch', on: true });
+  assert.deepEqual(rowButtons('build', null, '', { canWatch: false }), [{ label: 'Open', action: 'open' }], 'without AI: switch to the tab');
+  assert.deepEqual(rowButtons('build', { verdict: 'needs_you', reason: 'Claude asks: keep the old email?' })[1], { label: 'Answer', action: 'open' });
+  assert.equal(rowButtons('build', { verdict: 'needs_you', reason: 'x', ack: true }).length, 1, 'acknowledged: only Watch');
+  assert.ok(!rowButtons('build', { verdict: 'ready' }).some(b => b.action === 'next'), 'no move button: drag to move');
+  assert.deepEqual(rowButtons('ship').map(b => [b.label, b.action, b.to]), [['Watch', 'watch', undefined], ['Merge', 'openNext', 'done']]);
   assert.deepEqual(rowButtons('done'), [{ label: 'Save & close', action: 'saveClose' }]);
   assert.equal(autoLabel('CI failed on 2 tests'), 'Fix');
 });
@@ -69,7 +71,7 @@ test('custom stages drive the board', () => {
   setLanes(PRESETS.pr.lanes);
   assert.deepEqual(LANES, ['draft', 'checks', 'review', 'merge']);
   assert.equal(canMove('draft', 'review'), false);
-  assert.equal(rowButtons('checks')[0].label, 'Move to Review');
+  assert.equal(nextOf('checks'), 'review');
   assert.equal(stageOf({ stage: 'build' }), 'draft', 'a stage from the old setup falls back to the first');
 });
 

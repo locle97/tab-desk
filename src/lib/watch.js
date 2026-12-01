@@ -18,6 +18,7 @@ export const LOCK_KEY = 'watchLocks';
 export const EVERY = [30, 60, 300, 900];           // seconds
 export const GIVE_UP = [3600, 4 * 3600, 12 * 3600, 0]; // seconds, 0 = never
 export const MAX_ERRORS = 5;
+export const MAX_PER_TASK = 6;
 export const PRESETS = {
   agent: { label: 'Agent finishes', guide: 'The agent (Claude Code or another assistant) has finished its task and is no longer running. Also tell me if it stops to ask me something.' },
   ci: { label: 'CI passes or fails', guide: 'Every check or pipeline run has finished. Tell me whether they passed, or which one failed.' },
@@ -67,8 +68,20 @@ export async function startWatcher(w) {
     until: w.giveUp ? now + w.giveUp * 1000 : 0, notify: w.notify !== false, askStage: !!w.askStage, move: !!w.move,
     state: 'on', reason: '', lastCheck: 0, lastSig: '', checks: 0, errors: 0, notified: '', created: now,
   };
-  // One watcher per task and kind: a new one replaces the old.
-  await edit(list => [...list.filter(x => !(x.group === rec.group && x.kind === rec.kind && x.state === 'on')), rec].slice(-50));
+  // A task can have several watchers. A new one replaces only a running one that asks the same thing
+  // (the same words, or a second "ready for the next stage" watcher), and a task keeps at most MAX_PER_TASK.
+  const same = x => x.group === rec.group && x.state === 'on' && (rec.kind === 'stage' ? x.kind === 'stage' : x.kind === 'custom' && x.guide === rec.guide);
+  const dropped = [];
+  await edit(list => {
+    let out = list.filter(x => (same(x) ? (dropped.push(x.id), false) : true));
+    const mine = out.filter(x => x.group === rec.group && x.state === 'on');
+    for (const x of mine.slice(0, Math.max(0, mine.length - (MAX_PER_TASK - 1)))) { dropped.push(x.id); out = out.filter(y => y !== x); }
+    // Keep the newest 50, never dropping a running watcher for a finished one.
+    out = [...out, rec];
+    while (out.length > 50) { const i = out.findIndex(x => x.state !== 'on'); out.splice(i < 0 ? 0 : i, 1); }
+    return out;
+  });
+  for (const d of dropped) await chrome.alarms.clear(alarmName(d)).catch(() => {});
   await schedule(rec);
   return rec;
 }

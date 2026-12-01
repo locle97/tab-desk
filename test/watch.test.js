@@ -22,13 +22,23 @@ beforeEach(() => { for (const k of Object.keys(store)) delete store[k]; alarms.c
 
 const start = extra => W.startWatcher({ group: 'Pay', tabIds: [1], urls: ['https://claude.ai/code/1'], guide: 'Claude finished', every: 60, giveUp: 3600, ...extra });
 
-test('starting a watcher schedules an alarm and replaces an older one for the same task', async () => {
+test('a task can have several watchers; the same question replaces the older one', async () => {
   const a = await start();
   const b = await start({ guide: 'CI passed' });
-  const list = await W.listWatchers();
-  assert.deepEqual(list.map(w => w.id), [b.id]);
+  assert.deepEqual((await W.listWatchers()).map(w => w.id), [a.id, b.id], 'different words: both run');
   assert.equal(alarms.get(`watch:${b.id}`).periodInMinutes, 1);
-  assert.ok(a.id !== b.id);
+  const c = await start({ guide: 'CI passed', every: 300 });
+  assert.deepEqual((await W.listWatchers()).map(w => w.id), [a.id, c.id], 'same words: the new one replaces it');
+  assert.ok(!alarms.has(`watch:${b.id}`));
+  const s1 = await start({ kind: 'stage', guide: 'PR opened' });
+  const s2 = await start({ kind: 'stage', guide: 'PR opened and green' });
+  assert.deepEqual((await W.listWatchers()).map(w => w.id), [a.id, c.id, s2.id], 'one "ready for the next stage" watcher per task');
+  assert.ok(!alarms.has(`watch:${s1.id}`));
+  const other = await start({ group: 'Docs', guide: 'CI passed' });
+  assert.equal((await W.listWatchers()).length, 4, 'other tasks are separate');
+  for (let i = 0; i < 8; i++) await start({ guide: `thing ${i}` });
+  assert.equal((await W.listWatchers()).filter(w => w.group === 'Pay').length, W.MAX_PER_TASK, 'at most MAX_PER_TASK per task, oldest dropped');
+  assert.ok((await W.listWatchers()).some(w => w.id === other.id));
 });
 
 test('an unchanged page costs no AI call; met notifies, stops the alarm and marks the stage ready', async () => {

@@ -213,6 +213,7 @@ document.addEventListener('error', e => { if (e.target.tagName === 'IMG' && e.ta
 
 /* ---------- icons ---------- */
 const ICON = {
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   move: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>',
@@ -581,7 +582,7 @@ function renderDashboard() {
       else b += B.renderBoard({ columns: boardColumns() });
       if (model.inbox.length) b += inboxRow();
     }
-    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> move on</span><span><kbd>Space</kbd> open</span><span><kbd>A</kbd> acknowledge</span><span><kbd>N</kbd> note</span><span><kbd>W</kbd> watch</span><span>Drag a row to the next stage, or back</span></div>`;
+    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> or <kbd>W</kbd> watch</span><span><kbd>Space</kbd> open</span><span><kbd>A</kbd> acknowledge</span><span><kbd>N</kbd> note</span><span>Drag a row to the next stage, or back</span></div>`;
     return b + '</div>';
   }
   const sorted = sortGroups(model.groups, sortMode(), g => statusRank(groupSt(g)));
@@ -1199,7 +1200,7 @@ async function start() {
   await AIUI.initAi({ esc, toast, openModal, closeModal, render: () => render(), renderMain: () => renderMain(), tabById, groupById, openMenu, menuItem, menuLabel, allTabs: () => allTabs(model), onPainted: onAiPainted, boardContextFor: name => B.contextFor(name) })
     .catch(e => console.error('AI summaries failed to start', e));
   await B.initBoard({
-    model: () => model, AIUI, A, ICON, PANEL, esc, toast, perform, titleOf, setView, doSaveClose, openModal, closeModal,
+    model: () => model, AIUI, A, ICON, PANEL, esc, toast, perform, titleOf, setView, doSaveClose, openModal, closeModal, fav,
     renderMain: () => renderMain(), renderBoardIfShown,
   }).catch(e => console.error('Board failed to start', e));
   await refresh();
