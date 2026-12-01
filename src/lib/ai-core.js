@@ -1,6 +1,5 @@
 // Pure helpers for AI summaries: no chrome.* or network here, so they can be unit tested in Node.
 
-import { DEFAULT_LANES } from './lanes.js';
 
 export const ON_DEVICE_LANGS = ['en', 'es', 'ja', 'de', 'fr'];
 export const DEFAULT_MODEL = 'gemini-flash-latest';
@@ -17,7 +16,6 @@ export const DEFAULT_SETTINGS = Object.freeze({
   cloud: 'gemini',         // which cloud the 'cloud' engine uses: 'gemini' | 'claude' | 'claudecode' (Claude Code on this computer)
   auto: 'local',           // interval refresh: 'off' | 'local' (on-device only) | 'all'
   every: EVERY_DEFAULT,    // interval refresh, minutes
-  tabLines: false,         // show each tab's summary as a line under its title (otherwise only in the status tooltip)
   keepLoaded: false,       // a tab Summarize had to load stays loaded afterwards (otherwise it is put back to sleep)
   model: DEFAULT_MODEL,      // Gemini model
   claudeModel: DEFAULT_CLAUDE_MODEL,
@@ -29,7 +27,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   claudeConsentAt: 0,       // agreed to send page content to Anthropic
   claudeCodeConsentAt: 0,   // agreed to send page content to Anthropic through Claude Code
   pageAccessDeclined: false,
-  presets: true,           // use the built-in page fields and status rules (GitHub) where no rule of yours has fields
+  presets: true,           // use the built-in page fields (GitHub) where no rule of yours has fields
 });
 
 export function normalizeSettings(s) {
@@ -45,7 +43,6 @@ export function normalizeSettings(s) {
   out.claudeCodeModel = String(out.claudeCodeModel ?? '').trim();
   if (!CLAUDE_CODE_MODEL_RE.test(out.claudeCodeModel)) out.claudeCodeModel = DEFAULT_CLAUDE_CODE_MODEL;
   delete out.length;
-  out.tabLines = out.tabLines === true;
   out.keepLoaded = out.keepLoaded === true;
   out.presets = out.presets !== false;
   if (typeof out.model !== 'string' || !out.model.trim()) out.model = DEFAULT_MODEL;
@@ -63,11 +60,9 @@ export function normalizeSettings(s) {
   out.rules = (Array.isArray(out.rules) ? out.rules : [])
     .map(r => {
       const o = { pattern: String(r?.pattern || '').trim(), instructions: clip(String(r?.instructions || '').trim(), MAX_INSTRUCTIONS) };
-      // Page fields and status rules (see fields.js). Kept as the text the user wrote.
+      // Page fields (see fields.js). Kept as the text the user wrote.
       const fields = clip(String(r?.fields || '').trim(), MAX_INSTRUCTIONS);
-      const statusRules = clip(String(r?.statusRules || '').trim(), MAX_INSTRUCTIONS);
       if (fields) o.fields = fields;
-      if (fields && statusRules) o.statusRules = statusRules;
       // How watchers and stage checks read these pages: extra words for them, and whether they read the
       // page fields only (not the page text) when the fields were found.
       const watch = clip(String(r?.watch || '').trim(), MAX_INSTRUCTIONS);
@@ -114,7 +109,7 @@ export function groupKey(name) {
  * The detailed instructions for one summary. Only one set is used, the most specific one:
  * the most specific matching page rule, else the group's, else the general ones, else the built-in default
  * (source 'default', text ''). They replace each other; they are never stacked.
- * The base prompt (JSON reply in the order facts, status, summary) is always used on top.
+ * The base prompt (JSON reply in the order facts, summary) is always used on top.
  */
 export function pickInstructions(settings, groupName, url) {
   if (url) {
@@ -214,82 +209,6 @@ export function suggestPattern(url) {
   return u ? trimSlash(u.host + u.path) : '';
 }
 
-/* ---------- status ---------- */
-
-// Tabs are treated as agents or work streams. The statuses are your lanes (Settings › Board, see
-// lanes.js), most urgent first, plus Reference for something to read. setStatuses() swaps them in place,
-// so every module that imported STATUSES or STATUS_ORDER sees the current ones.
-export const STATUSES = {};
-export const STATUS_ORDER = [];
-const REFERENCE = { label: 'Reference', hint: 'Something to read or look up. No task.', who: 'nobody' };
-/** Statuses saved by older versions, and what they mean now (when that lane still exists). */
-export const LEGACY_STATUS = { done: 'idle', waiting: 'working' };
-export const normalizeStatus = s => {
-  if (STATUS_ORDER.includes(s)) return s;
-  const k = LEGACY_STATUS[s];
-  return k && STATUS_ORDER.includes(k) ? k : null;
-};
-/** What the AI prompt depends on beyond PROMPT_VERSION: empty for the default lanes. */
-export let STATUS_SIG = '';
-
-/**
- * Use these lanes as the statuses: [{id, label, hint, who}], most urgent first. Reference is always added
- * last. Rebuilds the default instructions and the template from them unless they are the defaults.
- */
-export function setStatuses(lanes, sig = '') {
-  for (const k of Object.keys(STATUSES)) delete STATUSES[k];
-  STATUS_ORDER.length = 0;
-  for (const l of lanes) { STATUSES[l.id] = { label: l.label, hint: l.hint || l.label, who: l.who }; STATUS_ORDER.push(l.id); }
-  STATUSES.info = REFERENCE;
-  STATUS_ORDER.push('info');
-  STATUS_SIG = sig;
-  if (sig) {
-    INSTRUCTION_TEMPLATE = `This page is: …\nFacts: …\nStatus:\n${STATUS_ORDER.map(k => `- ${STATUSES[k].label} when …`).join('\n')}\nSummary: …`;
-    DEFAULT_TAB_INSTRUCTIONS = `This page is: any web page.\n${DEFAULT_FACTS}\nStatus:\n` +
-      STATUS_ORDER.map(k => `- ${STATUSES[k].label}: ${STATUSES[k].hint}`).join('\n') +
-      `\nSummary: the concrete fact that explains the status, in a few words: the exact thing you must do, what is still running, what finished, or for Reference what it is useful for.`;
-  } else {
-    INSTRUCTION_TEMPLATE = BUILTIN_TEMPLATE;
-    DEFAULT_TAB_INSTRUCTIONS = BUILTIN_TAB_INSTRUCTIONS;
-  }
-}
-
-/**
- * Rewrite statuses saved by older versions (Done, Waiting) to the current ones, in place.
- * Returns true when anything changed, so the caller can save the result.
- */
-export function migrateInsightStatuses(map) {
-  let changed = false;
-  for (const ins of Object.values(map || {})) {
-    if (!ins || typeof ins !== 'object') continue;
-    for (const f of ['status', 'manual']) {
-      if (ins[f] in LEGACY_STATUS) { ins[f] = LEGACY_STATUS[ins[f]]; changed = true; }
-    }
-  }
-  return changed;
-}
-
-/** The most urgent status of a list (null when none is known). */
-export function rollupStatus(list) {
-  let best = null;
-  for (const raw of list) {
-    const s = normalizeStatus(raw);
-    if (s && (best == null || STATUS_ORDER.indexOf(s) < STATUS_ORDER.indexOf(best))) best = s;
-  }
-  return best;
-}
-
-/** Sort rank for "most urgent first": unknown sorts just before the first lane nobody acts on. */
-export function statusRank(s) {
-  const i = STATUS_ORDER.indexOf(normalizeStatus(s));
-  if (i >= 0) return i;
-  const parked = STATUS_ORDER.findIndex(k => STATUSES[k].who === 'nobody');
-  return (parked < 0 ? STATUS_ORDER.length : parked) - 0.5;
-}
-
-/** The status to show: a status the person set by hand wins over the AI's. */
-export const effectiveStatus = ins => (ins ? normalizeStatus(ins.manual) || normalizeStatus(ins.status) : null);
-
 /* ---------- one sentence ---------- */
 
 /** Reduce model output to one plain sentence. */
@@ -306,7 +225,7 @@ export function oneSentence(text, max = 240) {
   return s;
 }
 
-/** Parse {summary, status} from a model reply that should be JSON, tolerating code fences and stray text. */
+/** Parse {facts, summary} from a model reply that should be JSON, tolerating code fences and stray text. */
 export function parseInsight(text) {
   const raw = String(text ?? '').trim();
   const m = /\{[\s\S]*\}/.exec(raw);
@@ -315,10 +234,10 @@ export function parseInsight(text) {
       const j = JSON.parse(m[0]);
       const summary = oneSentence(j.summary || j.sentence || '');
       const facts = String(j.facts || '').replace(/\s+/g, ' ').trim().slice(0, 160);
-      if (summary) return { summary, status: normalizeStatus(String(j.status || '').toLowerCase()), ...(facts ? { facts } : {}) };
+      if (summary) return { summary, ...(facts ? { facts } : {}) };
     } catch {}
   }
-  return { summary: oneSentence(raw.replace(/^```\w*|```$/g, '')), status: null };
+  return { summary: oneSentence(raw.replace(/^```\w*|```$/g, '')) };
 }
 
 /** Saved tab insights are keyed by URL without its #hash. */
@@ -336,7 +255,7 @@ export const INSIGHT_MAX = 1000;
 
 export const REFRESH = {
   settle: 5000,        // quiet time after the last signal before the tab is read
-  left: 5 * 1000,      // active at least this long, then left: summarize it so its status is current
+  left: 5 * 1000,      // active at least this long, then left: summarize it so its summary is current
 };
 /** Signals that count even while you are on the tab. A title change waits until you leave it. */
 const URGENT = new Set(['nav', 'reload']);
@@ -454,62 +373,35 @@ export function userInstructionBlock(instructions) {
   return instructions ? `\n\nThe user's own instructions (follow them unless they conflict with the rules above):\n${instructions}` : '';
 }
 
-const statusGuide = () => STATUS_ORDER.map(k => `"${k}" (${STATUSES[k].label}): ${STATUSES[k].hint}`).join('\n');
-
 /** Bump when the tab prompt or schema changes, so saved summaries are redone with the new one. */
-export const PROMPT_VERSION = 8;
+export const PROMPT_VERSION = 9;
 
-// The order is on purpose: the model writes down the page's own state, picks the status from it, then
-// writes the summary as the reason for that status, so the line under a tab says why it has its status.
+// The order is on purpose: the model writes down the page's own state, then the summary from it.
 export const INSIGHT_SCHEMA = {
   type: 'object',
-  properties: {
-    facts: { type: 'string' },
-    get status() { return { type: 'string', enum: [...STATUS_ORDER, 'unknown'] }; },
-    summary: { type: 'string' },
-  },
-  required: ['facts', 'status', 'summary'],
+  properties: { facts: { type: 'string' }, summary: { type: 'string' } },
+  required: ['facts', 'summary'],
 };
 export const INSIGHT_ORDER = Object.keys(INSIGHT_SCHEMA.properties);
 
 /** The longest summary we ask for, in words. It is a line under a tab title, so it stays short. */
 export const SUMMARY_WORDS = 15;
 
-/** What the summary is, for every prompt: the concrete fact behind the status, not a page description. */
-const WHY_RULE = `It states the concrete fact that explains the status, not what the page is: ` +
+/** What the summary is, for every prompt: the concrete fact about where it stands, not a page description. */
+const WHY_RULE = `It states the concrete fact about where the page stands, not what the page is: ` +
   `what you must do ("Needs you to create the D1 database"), what is running ("CI running on 3 of 5 checks"), ` +
   `what finished ("PR 26 merged, nothing left to do") or what it is for ("API pricing table for Claude models"). ` +
   `Name specifics from the page (numbers, names, the exact ask). Don't start with the page type or site name.`;
 
 /** The shape of a detailed instruction. Rules, groups and general instructions are written in it. */
-const BUILTIN_TEMPLATE = `This page is: …
+export const INSTRUCTION_TEMPLATE = `This page is: …
 Facts: …
-Status:
-- Need action when …
-- Need review when …
-- Need test when …
-- Working when …
-- Idle when …
-- Reference when …
 Summary: …`;
 
 /** Used when no page rule, group or general instructions apply. Same shape as the template. */
-const BUILTIN_TAB_INSTRUCTIONS = `This page is: any web page.
+export const DEFAULT_TAB_INSTRUCTIONS = `This page is: any web page.
 Facts: the page's own current state in a few words, copied from what the page shows (for example "Merged", "Open · review requested from you", "Draft · 2 checks failing", "Order delivered"). Trust the "Page state:" line and the page's status areas over older comments or the description. Empty if the page has no state.
-Status:
-- Need action when something is blocked on you: answer a question, approve, reply, fix a failure, resolve a conflict or decide.
-- Need review when finished work waits for you to check it: a pull request or diff with your review requested, an agent that finished a change, a draft to read.
-- Need test when something is built or deployed and waits for you to try it: a preview link, a staging deploy, a change to verify by hand.
-- Working when a task is running or in progress: a build, an agent working, a draft, or something waiting on others.
-- Idle when nothing is running: the task is finished (merged, closed, resolved, sent, completed) or it waits for you to give it a next task.
-- Reference when it is something to read or look up, with no task.
-A merged or closed pull request is Idle; one with your review requested is Need review; one with failing checks, conflicts or changes requested on your own work is Need action; one waiting on others' review or CI is Working. An AI chat or coding agent that is still running is Working, one that asks you a question or a permission is Need action, one that finished a change for you to check is Need review, and one that finished a plain answer is Idle.
-Summary: the concrete fact that explains the status, in a few words: the exact thing you must do, what is still running, what finished, or for Reference what it is useful for.`;
-
-const DEFAULT_FACTS = BUILTIN_TAB_INSTRUCTIONS.split('\n')[1];
-/** The template and default instructions for the current lanes (the built-in ones for the default lanes). */
-export let INSTRUCTION_TEMPLATE = BUILTIN_TEMPLATE;
-export let DEFAULT_TAB_INSTRUCTIONS = BUILTIN_TAB_INSTRUCTIONS;
+Summary: the concrete fact about where it stands, in a few words: the exact thing you must do, what is still running, what finished, or what the page is useful for.`;
 
 /** "5 min", "3 h", "2 days": how long ago a previous analysis was written. */
 function ageText(ms) {
@@ -520,39 +412,27 @@ function ageText(ms) {
 }
 
 /**
- * The tab's previous status and summary, given to the model as context so statuses stay consistent
- * from one run to the next. The page still decides: the model keeps the status or changes it.
- * prev: a saved insight ({summary, status, manual, at}). Empty when there is nothing useful.
+ * The tab's previous summary, given to the model as context so summaries stay consistent from one run
+ * to the next. The page still decides. prev: a saved insight ({summary, at}). Empty when there is none.
  */
 export function previousBlock(prev, now = Date.now()) {
-  const status = normalizeStatus(prev?.status);
-  const manual = normalizeStatus(prev?.manual);
   const summary = String(prev?.summary || '').replace(/\s+/g, ' ').trim();
-  if (!status && !manual && !summary) return '';
+  if (!summary) return '';
   const age = prev?.at ? ` ${ageText(now - prev.at)} ago` : '';
-  const lines = [`Previous analysis of this tab (written${age}; the page may have changed since):`];
-  if (status) lines.push(`Status: ${STATUSES[status].label}`);
-  if (summary) lines.push(`Summary: ${summary}`);
-  if (manual && manual !== status) lines.push(`The person then set the status to ${STATUSES[manual].label} by hand.`);
-  return lines.join('\n');
+  return `Previous summary of this tab (written${age}; the page may have changed since):\n${summary}`;
 }
 
-const youLabels = () => {
-  const l = STATUS_ORDER.filter(k => STATUSES[k].who === 'you').map(k => STATUSES[k].label);
-  return l.length > 1 ? `${l.slice(0, -1).join(', ')} or ${l.at(-1)}` : l[0] || 'a status that needs them';
-};
-const previousRule = () => `If a previous analysis is given, use it as context: keep its status while the page still supports it, ` +
-  `change it when the page shows the state moved on (for example a merge, a new question, a finished run). The page always wins over the previous analysis. ` +
-  `If the person's own decisions are given (they handled it, handed it back, acknowledged it), treat what was already on the page then as dealt with, and only choose ${youLabels()} for something new since.`;
+const previousRule = () => `If a previous summary is given, use it as context: keep its point while the page still supports it, ` +
+  `change it when the page shows the state moved on (for example a merge, a new question, a finished run). The page always wins over the previous summary. ` +
+  `If the person's own decisions are given (they handled it, handed it back, acknowledged it), treat what was already on the page then as dealt with, and only raise something new since.`;
 
 /** The fixed part of every tab prompt: the reply format. Detailed instructions go after it. */
 export function baseTabPrompt(lang = 'en') {
   return `You look at one browser tab for someone keeping track of many open tabs. ` +
-    `Reply with JSON only, in this order: {"facts": "...", "status": "...", "summary": "..."}.\n` +
+    `Reply with JSON only, in this order: {"facts": "...", "summary": "..."}.\n` +
     `"facts": the page's current state in a few words, copied from the page. Empty if it has none.\n` +
-    `"status": one of the values below. It must agree with "facts".\n${statusGuide()}\n"unknown": none of these is clear.\n` +
-    `"summary": why the tab has that status, in ONE short sentence (at most ${SUMMARY_WORDS} words). ${WHY_RULE} ` +
-    `No preamble, no Markdown. It must agree with "facts" and "status".\n` +
+    `"summary": ONE short sentence (at most ${SUMMARY_WORDS} words). ${WHY_RULE} ` +
+    `No preamble, no Markdown. It must agree with "facts".\n` +
     `${previousRule()}\n` +
     `Follow the instructions for this page on what to put in each field. ` +
     `Write "facts" and "summary" in the language with code "${lang}" unless those instructions ask otherwise. ${INJECTION_GUARD}`;
@@ -563,7 +443,7 @@ export function tabInstructionBlock(instructions) {
   return `Instructions for this page:\n${String(instructions || '').trim() || DEFAULT_TAB_INSTRUCTIONS}`;
 }
 
-/** The user turn of a tab prompt: the previous analysis (if any), then the page. Shared by every engine. */
+/** The user turn of a tab prompt: the previous summary (if any), then the page. Shared by every engine. */
 export function tabUserText({ title, url, text, previous = '' }) {
   return `${previous ? `${previous}\n\n` : ''}Title: ${title}\nURL: ${url}\n<page>\n${text || '(The page text could not be read. Work from the title and URL only.)'}\n</page>`;
 }
@@ -574,41 +454,14 @@ export function tabPrompt({ title, url, text, instructions, previous = '', lang 
   return { system, user };
 }
 
-/* ---------- sentence only (status decided by page fields) ---------- */
-
-export const SENTENCE_SCHEMA = { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] };
-
-/**
- * When status rules already decided the status from the page's fields, the AI only writes the sentence.
- * It gets the facts, the status and a short excerpt, not the whole page, and is told not to judge the status.
- */
-export function sentencePrompt({ title, url, facts, status, excerpt = '', instructions = '', previous = '', lang = 'en', max = 1500 }) {
-  const label = STATUSES[status]?.label || status;
-  const system = `You write ONE short sentence (at most ${SUMMARY_WORDS} words) about one browser tab for someone keeping track of many open tabs. ` +
-    `The page's state and status were read from the page by code and are correct: use them, never contradict them, and don't judge the status yourself. ` +
-    `The sentence says why the tab is "${label}". ${WHY_RULE} No preamble, no Markdown. Reply with JSON only: {"summary": "..."}. ` +
-    `Write in the language with code "${lang}" unless the user's instructions ask otherwise. ${INJECTION_GUARD}` +
-    (instructions ? `\n\nThe user's instructions for this page (use what they say about the summary; the status is already decided):\n${instructions}` : '');
-  const body = excerpt ? headTail(excerpt, max) : '';
-  const user = `${previous ? `${previous}\n(Context only: the status above is the one decided now.)\n\n` : ''}Title: ${title}\nURL: ${url}\nState: ${facts || '(none)'}\nStatus: ${label}\n<page>\n${body || '(no excerpt)'}\n</page>`;
-  return { system, user };
-}
-
-/** A sentence without any AI, from the facts and the title: used when no model is available. The facts lead, as they explain the status. */
-export function templateSentence({ title, facts }) {
-  const t = String(title || '').replace(/\s+/g, ' ').trim();
-  const f = String(facts || '').replace(/\s+/g, ' ').trim();
-  return oneSentence(f ? `${f} · ${t}` : t, 240);
-}
-
 /** Asks the AI to fill in INSTRUCTION_TEMPLATE for pages matching a rule pattern, from one example page. */
 export function draftPrompt({ pattern, title = '', url = '', text = '', lang = 'en', max = 20000 }) {
   const system = `You help someone write instructions for an AI that summarizes their open browser tabs. ` +
-    `For every tab, that AI replies with "facts" (the page's current state, copied from the page), "status" ` +
-    `(${STATUS_ORDER.map(k => STATUSES[k].label).join(', ')}) and "summary" (one short sentence with the concrete fact that explains the status). ` +
+    `For every tab, that AI replies with "facts" (the page's current state, copied from the page) and "summary" ` +
+    `(one short sentence with the concrete fact about where the page stands). ` +
     `Write instructions for pages whose address matches the pattern, using the example page to see what such pages contain. ` +
-    `Fill in this template, keep its labels and lines, and be specific to this kind of page: which state to copy into Facts, ` +
-    `when each status applies, and which concrete fact the summary should name to explain the status. Keep each line short. ` +
+    `Fill in this template, keep its labels and lines, and be specific to this kind of page: which state to copy into Facts ` +
+    `and which concrete fact the summary should name. Keep each line short. ` +
     `Reply with the filled-in template only: plain text, no Markdown, no preamble. Write it in the language with code "${lang}". ${INJECTION_GUARD}\n\n` +
     `Template:\n${INSTRUCTION_TEMPLATE}\n\nThe default instructions, for reference:\n${DEFAULT_TAB_INSTRUCTIONS}`;
   const body = text ? headTail(text, max) : '(No page text. Work from the pattern, title and address.)';
@@ -662,16 +515,12 @@ export function localContext(kind, { groupName, instructions } = {}) {
 
 export function geminiRequest({ model, system, user, json = false }) {
   const generationConfig = { temperature: 0.3 };
-  if (json === 'sentence') {
-    generationConfig.responseMimeType = 'application/json';
-    generationConfig.responseSchema = { type: 'OBJECT', properties: { summary: { type: 'STRING' } }, required: ['summary'] };
-  } else if (json) {
+  if (json) {
     generationConfig.responseMimeType = 'application/json';
     generationConfig.responseSchema = {
       type: 'OBJECT',
-      properties: { facts: { type: 'STRING' }, status: { type: 'STRING', enum: [...STATUS_ORDER, 'unknown'] }, summary: { type: 'STRING' } },
-      // Gemini orders properties alphabetically unless told otherwise. Facts, then status, then the
-      // summary that explains the status, as in INSIGHT_SCHEMA.
+      properties: { facts: { type: 'STRING' }, summary: { type: 'STRING' } },
+      // Gemini orders properties alphabetically unless told otherwise. Facts, then the summary, as in INSIGHT_SCHEMA.
       propertyOrdering: INSIGHT_ORDER,
       required: INSIGHT_ORDER,
     };
@@ -749,13 +598,12 @@ export function claudeHeaders(key) {
 const closed = schema => ({ ...schema, additionalProperties: false });
 
 /**
- * A streaming Messages API request. json: true asks for {facts, status, summary}, 'sentence' for {summary}.
+ * A streaming Messages API request. json: true asks for {facts, summary}.
  * Short, simple answers: thinking off and low effort keep them fast and cheap.
  */
 export function claudeRequest({ model, system, user, json = false }) {
   const output = { effort: 'low' };
-  if (json === 'sentence') output.format = { type: 'json_schema', schema: closed(SENTENCE_SCHEMA) };
-  else if (json) output.format = { type: 'json_schema', schema: closed(INSIGHT_SCHEMA) };
+  if (json) output.format = { type: 'json_schema', schema: closed(INSIGHT_SCHEMA) };
   return {
     url: CLAUDE_URL,
     body: {
@@ -979,4 +827,4 @@ export function renderSummary(md) {
   return out.join('');
 }
 
-setStatuses(DEFAULT_LANES);
+

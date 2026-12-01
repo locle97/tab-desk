@@ -563,9 +563,9 @@ h1 { margin: 0; font-size: 26px; font-weight: 650; letter-spacing: -.02em; line-
 .ai-prompt-peek pre { white-space: pre-wrap; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.45; background: var(--surface-2, var(--surface)); border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 4px 0 10px; max-height: 220px; overflow: auto; }
 
 /* Page fields and status rules on a page rule */
-.ai-fields { border-top: 1px dashed var(--line); margin-top: 4px; padding-top: 4px; display: grid; gap: 4px; }
-.ai-fields[open] { gap: 6px; }
-.ai-fields > summary { cursor: pointer; padding: 2px; color: var(--ink); }
+.ai-fields, .ai-watch { border-top: 1px dashed var(--line); margin-top: 4px; padding-top: 4px; display: grid; gap: 4px; }
+.ai-fields[open], .ai-watch[open] { gap: 6px; }
+.ai-fields > summary, .ai-watch > summary { cursor: pointer; padding: 2px; color: var(--ink); }
 .ai-fields > p { margin: 0; }
 .ai-rule textarea.mono { font-family: var(--font-mono); font-size: 12px; }
 .ai-preset { font: inherit; font-size: 12px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); }

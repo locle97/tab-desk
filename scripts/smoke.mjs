@@ -209,6 +209,17 @@ try {
   await page.evaluate(() => chrome.storage.local.remove('watchPresets'));
   step('quick prompts: edit them in Settings, use them in the Watch sheet, save your own words as one');
 
+  // Right-click › Watch this tab › More options… opens Tab Desk on #watch=<tab id>: the sheet for that tab.
+  const logsId = await page.evaluate(async () => (await chrome.tabs.query({ url: '*://127.0.0.1/logs' }))[0].id);
+  const wp = await ctx.newPage(); // a new Tab Desk tab opens on this address
+  await wp.goto(`chrome-extension://${extId}/dashboard.html#watch=${logsId}`);
+  await wp.waitForSelector('.w-sheet');
+  assert.match(await wp.textContent('.dialog-head h2'), /Incident 4821/);
+  assert.deepEqual(await wp.$$eval('.w-tabs [data-tid]:checked', ns => ns.map(n => +n.dataset.tid)), [logsId], 'only the right-clicked tab is picked');
+  await wp.close();
+  await page.bringToFront();
+  step('right-click › More options… opens the Watch sheet for that tab');
+
   // Columns: the five stages side by side.
   await page.click('[data-act=view][data-v=columns]');
   await page.waitForFunction(() => { const n = document.querySelector('.board.cols'); return n && getComputedStyle(n).gridTemplateColumns.split(' ').length === 5; });

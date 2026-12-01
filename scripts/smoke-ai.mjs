@@ -52,12 +52,11 @@ function fakes() {
     async prompt(text, opts = {}) {
       ai.calls.push({ system: this.o.initialPrompts?.[0]?.content || '', text, json: !!opts.responseConstraint });
       if (/write instructions for an AI that summarizes/.test(this.o.initialPrompts?.[0]?.content || '')) {
-        return 'Here you go:\n```\nThis page is: a test page.\nFacts: the secret phrase.\nSummary: say the secret phrase.\nStatus:\n- Need action when the phrase is red.\n```';
+        return 'Here you go:\n```\nThis page is: a test page.\nFacts: the secret phrase.\nSummary: say the secret phrase.\n```';
       }
       if (opts.responseConstraint) {
-        const status = /PR rule/.test(text) ? 'action' : /purple-otter/.test(text) ? 'working' : 'info';
         const what = /purple-otter/.test(text) ? 'mentions purple-otter' : 'no page text';
-        return JSON.stringify({ summary: `Local summary ${what}. A second sentence that should be dropped.`, status });
+        return JSON.stringify({ facts: '', summary: `Local summary ${what}. A second sentence that should be dropped.` });
       }
       return 'This group is about local testing of tabs. Another sentence.';
     }
@@ -74,7 +73,7 @@ function fakes() {
       if (String(url).includes('/models?')) return new Response('{"models":[]}', { status: 200 });
       const ev = t => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: t }] } }] })}\n\n`;
       const out = body.generationConfig?.responseMimeType === 'application/json'
-        ? ev('{"summary": "A cloud tab sentence from Gemini. Extra.", ') + ev('"status": "waiting"}')
+        ? ev('{"facts": "", ') + ev('"summary": "A cloud tab sentence from Gemini. Extra."}')
         : ev('This group is about **cloud** testing. ') + ev('Extra sentence.');
       return new Response(out, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
@@ -86,9 +85,8 @@ function fakes() {
       const ev = t => `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } })}\n\n`;
       const end = 'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n';
       const fmt = body.output_config?.format;
-      const out = fmt && fmt.schema.required.includes('status')
-        ? ev('{"facts": "", "summary": "A cloud tab sentence from Claude. Extra.", ') + ev('"status": "idle"}')
-        : fmt ? ev('{"summary": "A field sentence from Claude."}')
+      const out = fmt
+        ? ev('{"facts": "", ') + ev('"summary": "A cloud tab sentence from Claude. Extra."}')
         : ev('This group is about **Claude** testing. ') + ev('Extra sentence.');
       return new Response(out + end, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
@@ -183,9 +181,9 @@ const errors = [];
     await page.waitForSelector('#modal:not([hidden]) :text("read the pages you summarize")');
     step('first Summarize explains page access before Chrome asks');
     await page.click('[data-m=titles]');
-    await page.waitForFunction(() => /Local summary no page text\.\n/.test([...document.querySelectorAll('.tab')].find(r => r.textContent.includes('/alpha'))?.querySelector('.ai-st')?.title || ''));
-    assert.equal(await page.locator('.ai-line').count(), 0, 'no summary line under tabs by default');
-    step('“Use titles only” still gives a one-sentence summary; by default it shows on hover over the status, not under the tab');
+    await page.waitForFunction(() => /^Local summary no page text\.$/.test([...document.querySelectorAll('.tab')].find(r => r.textContent.includes('/alpha'))?.querySelector('.ai-line')?.textContent || ''));
+    assert.equal(await page.locator('.ai-st, .ai-edge').count(), 0, 'no tab statuses');
+    step('“Use titles only” still gives a one-sentence summary, under the tab');
   } finally { await ctx.close(); }
 }
 
@@ -206,8 +204,7 @@ try {
   // Settings: general instructions and a URL rule.
   await page.click('#settingsBtn');
   await page.waitForSelector('.settings-dialog [role=tab][data-tab=general][aria-selected=true]');
-  assert.equal(await page.isChecked('#aiTabLines'), false);
-  await page.check('#aiTabLines');
+  assert.equal(await page.locator('#aiTabLines').count(), 0, 'the summary always shows under each tab');
   assert.equal(await page.textContent('#settingsBtn'), 'Settings');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-general.png') });
   assert.equal(await page.isVisible('#aiGeneral'), false);
@@ -229,9 +226,8 @@ try {
   await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Settings saved'));
   let saved = (await page.evaluate(() => chrome.storage.local.get('aiSettings'))).aiSettings;
   assert.equal(saved.general, 'Write in Vietnamese.');
-  assert.equal(saved.tabLines, true);
   assert.deepEqual(saved.rules, [{ pattern: `localhost:${port}/pr/*`, instructions: 'PR rule: say if my review is needed.' }]);
-  step('turn on the summary under each tab; save general instructions and a URL rule (live match count, invalid pattern flagged)');
+  step('save general instructions and a URL rule (live match count, invalid pattern flagged)');
 
   await page.click('[data-act=group-more]');
   await page.click('.menu button:has-text("AI instructions")');
@@ -245,9 +241,8 @@ try {
   await page.waitForFunction(() => /local testing of tabs\.$/.test(document.querySelector('[data-sum^="group:"] .ai-gtext')?.textContent || ''));
   await waitLine(page, '/alpha', /^Local summary mentions purple-otter\.$/);
   await waitLine(page, '/pr/5', /mentions purple-otter/);
-  assert.match(await page.textContent('.tab:has-text("/pr/5") .ai-st'), /Need action/);
-  assert.match(await page.textContent('.tab:has-text("/alpha") .ai-st'), /Working/);
-  assert.match(await page.textContent('.pane-meta'), /Need action/);
+  assert.equal(await page.locator('.ai-st, .ai-edge').count(), 0, 'no tab statuses');
+  assert.doesNotMatch(await page.textContent('.pane-meta'), /Need action|Working|Idle/);
   const calls = await page.evaluate(() => window.__ai.calls);
   const prCall = calls.find(c => c.json && c.text.includes('/pr/5'));
   const alphaCall = calls.find(c => c.json && c.text.includes('/alpha'));
@@ -269,21 +264,16 @@ try {
   assert.doesNotMatch(longCall.text, /\[icon: passed\/approved, green\] *\[Copy code\]|closed pull request/, 'icons on labelled buttons are left out');
   assert.equal((longCall.text.match(/passed\/approved/g) || []).length, 1);
   assert.match(calls.find(c => !c.json).system, /ONE short sentence/);
-  step('Summarize group: one sentence per tab and for the group, statuses from the AI, URL rule only on matching pages');
+  assert.doesNotMatch(prCall.system || calls.find(c => c.json).system, /"status"|Need action/, 'the prompt asks for no status');
+  step('Summarize group: one sentence per tab and for the group, URL rule only on matching pages');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'ai-group-page.png') });
 
-  // Set a status by hand.
-  await page.click('.tab:has-text("/alpha") .ai-st');
-  await page.click('.menu button:has-text("Idle")');
-  await page.waitForFunction(() => /Idle/.test(document.querySelector('.tab .ai-st.manual')?.textContent || ''));
   const ins = await page.evaluate(async u => (await new Promise(r => setTimeout(r, 400)), (await chrome.storage.local.get('aiTabInsights')).aiTabInsights[u]), U('/alpha'));
-  assert.equal(ins.manual, 'idle');
-  assert.equal(ins.status, 'working');
-  step('set a tab’s status by hand; the AI’s status is kept underneath');
+  assert.equal(ins.status, undefined, 'no status is saved');
 
-  // "AI instructions for pages like this" from the status menu suggests a rule for the URL.
-  await page.click('.tab:has-text("/long") .ai-st');
-  await page.click('.menu button:has-text("pages like this")');
+  // The tab's "AI instructions for pages like this" button suggests a rule for the URL.
+  await page.hover('.tab:has-text("/long")');
+  await page.click('.tab:has-text("/long") [data-act=ai-rule]');
   await page.waitForFunction(p => [...document.querySelectorAll('.ai-rule-pat')].some(i => i.value === p), `localhost:${port}/long`);
   // Draft with AI fills the template from the matching tab; Undo is not offered for an empty box.
   const rule = page.locator('.ai-rule:last-child');
@@ -301,7 +291,7 @@ try {
   assert.equal(await rule.locator('.ai-rule-ins').inputValue(), 'My own words');
   if (SHOTS) { await rule.scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'ai-rule-draft.png') }); }
   await page.click('[data-m=cancel]');
-  step('status menu offers instructions for pages like this one; Draft with AI fills the template from that page; Insert template and Undo');
+  step('a tab offers instructions for pages like this one; Draft with AI fills the template from that page; Insert template and Undo');
 
   // A new tab isn't summarized on its own; the interval refresh picks it up when it is due.
   const p2 = await ctx.newPage();
@@ -323,7 +313,7 @@ try {
   await page.waitForTimeout(500);
   const after = await page.evaluate(() => window.__ai.calls.filter(c => c.json).length);
   assert.equal(after, 0, 'unchanged pages are not sent to the model again after a reload');
-  step('summaries and statuses are saved and shown again after a reload without re-running the model');
+  step('summaries are saved and shown again after a reload without re-running the model');
 
   // A page that changes after its summary: marked outdated, not summarized again.
   const pLive = await ctx.newPage();
@@ -350,12 +340,12 @@ try {
     return row?.querySelector('.ai-sum') && !row.querySelector('.ai-sum.is-stale');
   });
   const redo = await page.evaluate(() => window.__ai.calls.filter(c => c.json).at(-1));
-  assert.match(redo.text, /Previous analysis of this tab[\s\S]*Summary: [\s\S]*Title: /, 'the redo gets the previous status and summary before the page');
+  assert.match(redo.text, /Previous summary of this tab[\s\S]*Title: /, 'the redo gets the previous summary before the page');
   assert.match(redo.text, /\nTitle: [\s\S]*second version/);
   step('a page that changed after its summary is marked Outdated without a model call; Summarize clears it');
-  step('summarizing again sends the previous status and summary as context');
+  step('summarizing again sends the previous summary as context');
 
-  // Leaving a tab you were on summarizes it, so its status is current.
+  // Leaving a tab you were on summarizes it, so its summary is current.
   liveText = 'A third version: the build is running now.';
   await pLive.reload();
   await page.waitForSelector('.tab:has-text("/live") .ai-sum.is-stale', { timeout: 15000 });
@@ -368,35 +358,32 @@ try {
     return row?.querySelector('.ai-sum') && !row.querySelector('.ai-sum.is-stale');
   }, null, { timeout: 20000 });
   assert.ok(await page.evaluate(() => window.__ai.calls.length) > callsBeforeLeave, 'leaving the tab ran the model');
-  step('leaving a tab after a few seconds summarizes it again, so its status is up to date');
+  step('leaving a tab after a few seconds summarizes it again, so its summary is up to date');
 
-  // Dashboard: tab lines, status dots, group sentence and "most urgent first".
+  // Dashboard: tab lines, group sentence and the sort menu.
   await page.click('[data-nav=dashboard]');
+  await page.click('[data-act=view][data-v=grid]'); // the cards, not the board
   await page.waitForSelector('.card:has-text("Research") .ai-gtext');
   assert.match(await page.textContent('.card-tab:has-text("/pr/5") .ai-line'), /mentions purple-otter/);
-  assert.equal(await page.locator('.card-tab:has-text("/pr/5") .ai-edge.st-action').count(), 1);
-  assert.match(await page.textContent('.card:has-text("Research") .card-head'), /Need action/);
+  assert.equal(await page.locator('.ai-edge, .ai-st').count(), 0, 'no status edges or pills');
+  assert.doesNotMatch(await page.textContent('.card:has-text("Research") .card-head'), /Need action|Working|Idle/);
   assert.ok(await page.isVisible('.card:has-text("Research") .card-head [data-act=ai-group]'), 'Summarize sits in the card header');
   assert.match(await page.textContent('.dash-bar .ai-next'), /^Next refresh in \d+ min$/, 'countdown to the next refresh in the header');
   assert.equal(await page.locator('text=Tabs changed').count(), 0, 'groups show no "Tabs changed"; only tabs show Outdated');
   assert.equal(await page.locator('.st-bar, .card.needs-you').count(), 0, 'no status bar or red border: the header color carries the group');
   assert.equal(await page.getAttribute('.card:has-text("Research")', 'data-color'), 'purple');
-  // Most urgent is the default sort: Research (needs you) comes before Other, and /pr/5 is its first tab.
-  const order = () => page.$$eval('.card .card-name', ns => ns.map(n => n.textContent.trim()));
-  assert.deepEqual((await order()).slice(0, 2), ['Research', 'Other']);
-  assert.match(await page.textContent('.card:has-text("Research") .card-tab >> nth=0'), /\/pr\/5/);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'ai-dashboard.png') });
   await page.click('[data-act=sort]');
+  assert.equal(await page.locator('.menu button:has-text("Most urgent")').count(), 0, 'no "Most urgent" sort without statuses');
   await page.click('.menu button:has-text("Tab strip order")');
   await page.waitForFunction(() => document.querySelector('.card .card-name')?.textContent.trim() === 'Other');
   await page.click('[data-act=sort]');
-  await page.click('.menu button:has-text("Most urgent")');
-  await page.waitForFunction(() => document.querySelector('.card .card-name')?.textContent.trim() === 'Research');
+  await page.click('.menu button:has-text("Recently used")');
   assert.equal(await page.locator('.chip, .done-row').count(), 0, 'no status filter or Done row: groups never grey out or fold away');
   assert.doesNotMatch(await page.textContent('.card:has-text("Research") .card-meta'), /done/, 'no "X of Y done" footer');
   assert.equal(await page.locator('.card.is-done').count(), 0);
-  assert.match(await page.textContent('.card:has-text("Other") .card-meta'), /1 of 1 working/, 'the footer counts tabs running a task');
-  step('dashboard cards show tab summaries, status edges, the group sentence; and the sort menu works');
+  assert.doesNotMatch(await page.textContent('.card:has-text("Other") .card-meta'), /working/, 'no "N of M working" footer');
+  step('dashboard cards show tab summaries and the group sentence, no statuses; and the sort menu works');
 
   // The same page open in two groups (Research has its own instructions, Other doesn't): summarizing
   // one group must not rewrite the shared tab each time, back and forth.
@@ -463,24 +450,16 @@ try {
   await page.evaluate(async () => { const k = 'aiSettings'; const r = await chrome.storage.local.get(k); if (r[k]) await chrome.storage.local.set({ [k]: { ...r[k], keepLoaded: false } }); });
   step('Settings › Performance can keep tabs loaded after Summarize loads them');
 
-  // The side panel shows the same statuses, read from storage, and picks up changes made in the page.
+  // The side panel shows the same summaries, read from storage, and picks up changes made in the page.
   const panel = await ctx.newPage();
   await panel.setViewportSize({ width: 380, height: 700 });
   panel.on('pageerror', e => errors.push(`panel: ${e.message}`));
   await panel.goto(`chrome-extension://${extId}/panel.html`);
   await panel.waitForSelector('.card:has-text("Research") .ai-gtext');
-  assert.match(await panel.textContent('.card:has-text("Research") .card-head'), /Need action/);
-  assert.equal(await panel.locator('.card-tab:has-text("/pr/5") .ai-edge.st-action').count(), 1);
-  assert.deepEqual((await panel.$$eval('.card .card-name', ns => ns.map(n => n.textContent.trim()))).slice(0, 2), ['Research', 'Other']);
+  assert.match(await panel.textContent('.card-tab:has-text("/pr/5") .ai-line'), /mentions purple-otter/);
+  assert.equal(await panel.locator('.ai-edge, .ai-st').count(), 0);
   if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'ai-side-panel.png') });
-  await page.bringToFront();
-  await page.click('.card-tab:has-text("/pr/5") .ai-edge');
-  await page.click('.menu button:has-text("Idle")');
-  await panel.waitForSelector('.card-tab:has-text("/pr/5") .ai-edge.st-idle');
-  await page.click('.card-tab:has-text("/pr/5") .ai-edge');
-  await page.click('.menu button:has-text("Let the AI decide")');
-  await panel.waitForSelector('.card-tab:has-text("/pr/5") .ai-edge.st-action');
-  step('side panel shows the same statuses and updates when they change in the page');
+  step('side panel shows the same summaries, without statuses');
 
   // A long group name truncates; Summarize and More stay visible and on top, without hovering the card.
   const longName = 'Research with a very long group name that cannot fit in the card header';
@@ -517,7 +496,8 @@ try {
   // Remembers the last tab (Summary instructions); arrow keys move between tabs.
   await page.waitForSelector('[role=tab][data-tab=instructions][aria-selected=true]');
   await page.focus('[role=tab][data-tab=instructions]');
-  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp'); // Stages
+  await page.keyboard.press('ArrowUp'); // General
   await page.waitForSelector('#aiKey-gemini', { state: 'visible' });
   assert.equal(await page.isVisible('#aiKey-claude'), false, 'only the chosen cloud’s key is shown');
   await page.fill('#aiKey-gemini', 'bad');
@@ -530,7 +510,7 @@ try {
   await page.click('.menu button:has-text("Summarize group and tabs")');
   await page.waitForSelector('#modal:not([hidden]) :text("Send page content to Google Gemini?")');
   await page.click('[data-m=ok]');
-  await page.waitForFunction(() => /^This group is about cloud testing\.$/.test(document.querySelector('.card [data-sum^="group:"] .ai-gtext')?.textContent || ''));
+  await page.waitForFunction(() => /^This group is about cloud testing\.$/.test([...document.querySelectorAll('.card')].find(c => c.querySelector('.card-name')?.textContent.trim() === 'Research')?.querySelector('[data-sum^="group:"] .ai-gtext')?.textContent || ''));
   let f = await page.evaluate(() => window.__ai.fetches.at(-1));
   assert.equal(f.headers['x-goog-api-key'], 'good-key');
   assert.doesNotMatch(f.url, /good-key/);
@@ -547,13 +527,13 @@ try {
   await page.hover('.tab:has-text("/pr/5")');
   await page.click('.tab:has-text("/pr/5") [data-act=ai-tab]');
   await waitLine(page, '/pr/5', /^A cloud tab sentence from Gemini\.$/);
-  assert.match(await page.textContent('.tab:has-text("/pr/5") .ai-st'), /Working/, 'an old "waiting" reply counts as Working');
   f = await page.evaluate(() => window.__ai.fetches.at(-1));
   assert.equal(f.body.generationConfig.responseMimeType, 'application/json');
   assert.match(f.body.systemInstruction.parts[0].text, /^You look at one browser tab[\s\S]*in this order: \{"facts"[\s\S]*Instructions for this page:\nPR rule/);
-  step('Gemini for tabs returns one sentence and a status as JSON, with the URL rule');
+  assert.deepEqual(Object.keys(f.body.generationConfig.responseSchema.properties), ['facts', 'summary']);
+  step('Gemini for tabs returns one sentence as JSON, with the URL rule');
 
-  // Claude Haiku as the cloud: its own key, its own consent, same summaries and statuses.
+  // Claude Haiku as the cloud: its own key, its own consent, same summaries.
   await page.click('#settingsBtn');
   await page.check('input[name=aiCloud][value=claude]');
   await page.waitForSelector('#aiKey-claude', { state: 'visible' });
@@ -573,7 +553,6 @@ try {
   await page.waitForSelector('#modal:not([hidden]) :text("Send page content to Anthropic Claude?")');
   await page.click('[data-m=ok]');
   await waitLine(page, '/alpha', /^A cloud tab sentence from Claude\.$/);
-  assert.match(await page.textContent('.tab:has-text("/alpha") .ai-st'), /Idle/);
   assert.match(await page.getAttribute('.tab:has-text("/alpha") .ai-sum', 'title'), /Claude · cloud/);
   f = await page.evaluate(() => window.__ai.fetches.at(-1));
   assert.equal(f.url, 'https://api.anthropic.com/v1/messages');
@@ -582,7 +561,7 @@ try {
   assert.ok(f.headers['anthropic-version']);
   assert.equal(f.body.model, 'claude-haiku-5-5');
   assert.equal(f.body.stream, true);
-  assert.deepEqual(f.body.output_config.format.schema.required, ['facts', 'status', 'summary']);
+  assert.deepEqual(f.body.output_config.format.schema.required, ['facts', 'summary']);
   assert.match(f.body.messages[0].content, /purple-otter/);
   // Group sentence from Claude too, labeled as Claude.
   await page.click('[data-act=ai-group]');
@@ -591,7 +570,7 @@ try {
   saved = (await page.evaluate(() => chrome.storage.local.get('aiSettings'))).aiSettings;
   assert.ok(saved.claudeConsentAt > 0 && saved.cloudConsentAt > 0);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'ai-claude.png') });
-  step('Claude Haiku as the cloud: own key and consent, tab summary + status and group sentence from the Claude API');
+  step('Claude Haiku as the cloud: own key and consent, tab summary and group sentence from the Claude API');
   // Claude Code (local): no key, a native messaging helper runs `claude -p`. The real helper, a fake claude.
   await page.click('#settingsBtn');
   await page.check('input[name=aiCloud][value=claudecode]');
@@ -620,7 +599,6 @@ try {
   assert.match(await page.textContent('#modal'), /passed to Claude Code on this computer/);
   await page.click('[data-m=ok]');
   await waitLine(page, '/alpha', /^A tab sentence from Claude Code\.$/);
-  assert.match(await page.textContent('.tab:has-text("/alpha") .ai-st'), /Idle/);
   assert.match(await page.getAttribute('.tab:has-text("/alpha") .ai-sum', 'title'), /Claude Code/);
   let ccCall = cc.calls().at(-1);
   assert.equal(ccCall.args[ccCall.args.indexOf('--model') + 1], 'haiku');
@@ -633,7 +611,7 @@ try {
   saved = (await page.evaluate(() => chrome.storage.local.get('aiSettings'))).aiSettings;
   assert.ok(saved.claudeCodeConsentAt > 0);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'ai-claude-code.png') });
-  step('Claude Code (local): Test connection, own consent, tab summary + status and group sentence through the real helper');
+  step('Claude Code (local): Test connection, own consent, tab summary and group sentence through the real helper');
 
   // Settings › Usage: calls, tokens and Claude Code's cost estimate, per provider.
   await page.click('#settingsBtn');
@@ -696,7 +674,7 @@ try {
   assert.equal((await page.evaluate(() => window.tabDeskAiLog())).length, 0);
   step('every prompt and answer is logged in the extension (tabDeskAiLog() in the console), never the API key');
 
-  // Page fields and status rules: read specific values from any site, decide the status in code.
+  // Page fields: read specific values from any site by code, and give them to the AI first.
   const p3 = await ctx.newPage();
   await p3.goto(U('/issue/7'));
   await page.bringToFront();
@@ -709,50 +687,67 @@ try {
   await fr.locator('.ai-fields > summary').click();
   assert.equal(await fr.locator('.ai-fields .ai-hint').isVisible(), false, 'help text is hidden until (i) is pressed');
   await fr.locator('.ai-fields .ai-info').click();
-  assert.match(await fr.locator('.ai-fields .ai-hint').textContent(), /decide the status from them without the AI/);
+  assert.match(await fr.locator('.ai-fields .ai-hint').textContent(), /as facts to trust/);
+  assert.equal(await fr.locator('.ai-rule-status').count(), 0, 'no status rules');
   await fr.locator('.ai-rule-fields').fill('viewer: meta[name="user-login"] @content\nstate: .State\nassignee: label: Assignee\nmissing: .nope');
-  await fr.locator('.ai-rule-status').fill('idle when state matches /closed|merged/\nneed action when assignee has {viewer}\nai otherwise');
   await fr.locator('[data-m=ftest]').click();
-  await page.waitForFunction(() => /Need action/.test(document.querySelector('.ai-rule:last-child .ai-fields-out')?.textContent || ''));
+  await page.waitForFunction(() => /assignee/.test(document.querySelector('.ai-rule:last-child .ai-fields-out')?.textContent || ''));
   const out = await fr.locator('.ai-fields-out').textContent();
   assert.match(out, /viewerme-user/);
   assert.match(out, /stateOpen/);
   assert.match(out, /assigneeme-user/, 'label: reads the value next to a label');
   assert.match(out, /missingnot found/);
-  assert.match(out, /rule 2/);
   if (SHOTS) { await fr.scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'ai-page-fields.png') }); }
   // A bad line is flagged and blocks saving.
-  await fr.locator('.ai-rule-status').fill('soon when state is open');
+  await fr.locator('.ai-rule-fields').fill('viewer meta');
   await page.waitForSelector('.ai-rule:last-child .ai-fields-out .ai-bad');
   await page.click('[data-m=ok]');
-  await page.waitForFunction(() => /Status rules, line 1/.test(document.querySelector('.toast')?.textContent || ''));
-  await fr.locator('.ai-rule-status').fill('idle when state matches /closed|merged/\nneed action when assignee has {viewer}\nai otherwise');
+  await page.waitForFunction(() => /Page fields, line 1/.test(document.querySelector('.toast')?.textContent || ''));
+  await fr.locator('.ai-rule-fields').fill('viewer: meta[name="user-login"] @content\nstate: .State\nassignee: label: Assignee\nmissing: .nope');
+  // Words for watchers and stage checks, and reading only the fields.
+  await fr.locator('.ai-watch > summary').click();
+  await fr.locator('.ai-rule-watch').fill('Ignore the codecov check.');
+  await fr.locator('.ai-rule-wread').check();
   await page.click('[data-m=ok]');
   await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Settings saved'));
   saved = (await page.evaluate(() => chrome.storage.local.get('aiSettings'))).aiSettings;
   const fRule = saved.rules.find(r => r.pattern.includes('/issue/'));
   assert.equal(fRule.instructions, '', 'a rule can have page fields and no instructions');
   assert.match(fRule.fields, /assignee: label: Assignee/);
+  assert.equal(fRule.watch, 'Ignore the codecov check.');
+  assert.equal(fRule.watchRead, 'fields');
+  assert.equal(fRule.statusRules, undefined);
   await page.click('[data-nav=inbox]');
   await page.hover('.tab:has-text("/issue/7")');
   await page.click('.tab:has-text("/issue/7") [data-act=ai-tab]');
   await waitLine(page, '/issue/7', /^A cloud tab sentence from Gemini\.$/);
-  assert.match(await page.textContent('.tab:has-text("/issue/7") .ai-st'), /Need action/, 'status from the rules, not the AI’s "waiting"');
-  assert.match(await page.getAttribute('.tab:has-text("/issue/7") .ai-st', 'title'), /from page fields[\s\S]*state: Open · assignee: me-user/);
   f = await page.evaluate(() => window.__ai.fetches.at(-1));
-  assert.deepEqual(f.body.generationConfig.responseSchema.required, ['summary'], 'the AI is asked for the sentence only');
-  assert.match(f.body.contents[0].parts[0].text, /State: state: Open · assignee: me-user\nStatus: Need action/);
-  assert.ok(f.body.contents[0].parts[0].text.length < 4000, 'only a short excerpt is sent');
-  step('page fields on any site: Test shows each value and the status; the status comes from the rules and the AI only writes the sentence');
+  assert.match(f.body.contents[0].parts[0].text, /Page fields \(read from the page by code, trust these\):\nviewer: me-user\nstate: Open\nassignee: me-user/);
+  assert.match(await page.getAttribute('.tab:has-text("/issue/7") .ai-sum', 'title'), /state: Open · assignee: me-user/, 'the fields are the facts');
+  step('page fields on any site: Test shows each value; the AI gets them first; a rule saves words for watchers and fields-only reading');
 
-  // Turning AI off hides lines, statuses and buttons.
+  // A watcher on that page follows the rule: its words, its fields, and no page text.
+  const wText = await page.evaluate(async u => {
+    const AI = await import('./lib/ai.js');
+    const [t] = await chrome.tabs.query({ url: u });
+    // The test engines don't answer the watch question; only the prompt matters here.
+    await AI.watchCheck({ name: 'Issue', guide: 'The issue is closed.', tabs: [t] }).catch(() => {});
+    return (await window.tabDeskAiLog()).findLast(e => e.kind === 'watch')?.user || '';
+  }, U('/issue/7'));
+  assert.match(wText, /When watching or checking this page: Ignore the codecov check\./);
+  assert.match(wText, /Page fields \(read from the page by code, trust these\):\nviewer: me-user\nstate: Open/);
+  assert.match(wText, /\(not read: your rule says to use only the page fields above\)/);
+  assert.doesNotMatch(wText, /Long discussion/, 'the page text is left out');
+  step('a watcher follows the page rule: its watch words, fresh page fields, and only the fields when the rule says so');
+
+  // Turning AI off hides lines and buttons.
   await page.click('#settingsBtn');
   await page.click('[role=tab][data-tab=general]');
   await page.uncheck('#aiEnabled');
   await page.click('[data-m=ok]');
-  // On the Inbox there is no group button, so wait for the tab lines and statuses themselves to go.
-  await page.waitForFunction(() => !document.querySelector('[data-act=ai-group], .ai-line, .ai-st, [data-act=ai-tab]'), null, { timeout: 5000 });
-  step('turning AI summaries off hides summaries, statuses and buttons');
+  // On the Inbox there is no group button, so wait for the tab lines themselves to go.
+  await page.waitForFunction(() => !document.querySelector('[data-act=ai-group], .ai-line, [data-act=ai-tab], [data-act=ai-rule]'), null, { timeout: 5000 });
+  step('turning AI summaries off hides summaries and buttons');
 
   assert.deepEqual(errors, []);
   step('no page errors');

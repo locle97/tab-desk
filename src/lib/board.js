@@ -97,10 +97,9 @@ export function historyContext(entry, now = Date.now(), max = 3) {
   return lines.join('\n');
 }
 
-/** The tab a row is about: the most recently used tab that needs action, else the most recently used tab. */
-export function leadTab(tabs, statusOf) {
-  const recent = list => list.reduce((a, t) => (!a || (t.lastAccessed || 0) > (a.lastAccessed || 0) ? t : a), null);
-  return recent(tabs.filter(t => statusOf(t) === 'action')) || recent(tabs);
+/** The tab a row is about: the most recently used one. */
+export function leadTab(tabs) {
+  return tabs.reduce((a, t) => (!a || (t.lastAccessed || 0) > (a.lastAccessed || 0) ? t : a), null);
 }
 
 /** A label read from the text, for the button of a task that needs you: Answer, Fix or Open. */

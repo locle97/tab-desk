@@ -1,5 +1,4 @@
-// AI summaries on the Tab Desk page: a one-sentence summary under every tab, a status for each tab
-// (Need action, Working, Idle, Reference) judged by the AI or set by hand, a one-sentence
+// AI summaries on the Tab Desk page: a one-sentence summary under every tab, a one-sentence
 // summary per group, AI settings, and custom instructions (general, per group, per URL pattern).
 // The engines live in lib/ai.js.
 
@@ -10,12 +9,12 @@ import { presetsPanelHtml, wirePresets } from './watch-presets-ui.js';
 import { loadPresets, savePresets } from './lib/watch.js';
 import * as AI from './lib/ai.js';
 import {
-  groupKey, chooseEngine, DEFAULT_MODEL, DEFAULT_CLAUDE_MODEL, DEFAULT_CLAUDE_CODE_MODEL, CLAUDE_CODE_MODEL_RE, claudeCodeInstallCommand, CLOUDS, cloudOf, cloudConsent, usageSummary, USAGE_PROVIDERS, consentKey, MAX_INSTRUCTIONS, MAX_RULES, STATUSES, STATUS_ORDER,
-  effectiveStatus, normalizeStatus, rollupStatus, staleCheck, addMark, stableTitle, nextRefreshAt, REFRESH, EVERY_MIN, EVERY_MAX, insightKey, isReadableUrl, notLoaded, compilePattern, suggestPattern, rulesFor,
+  groupKey, chooseEngine, DEFAULT_MODEL, DEFAULT_CLAUDE_MODEL, DEFAULT_CLAUDE_CODE_MODEL, CLAUDE_CODE_MODEL_RE, claudeCodeInstallCommand, CLOUDS, cloudOf, cloudConsent, usageSummary, USAGE_PROVIDERS, consentKey, MAX_INSTRUCTIONS, MAX_RULES,
+  staleCheck, addMark, stableTitle, nextRefreshAt, REFRESH, EVERY_MIN, EVERY_MAX, insightKey, isReadableUrl, notLoaded, compilePattern, suggestPattern, rulesFor,
   INSTRUCTION_TEMPLATE, DEFAULT_TAB_INSTRUCTIONS, baseTabPrompt,
 } from './lib/ai-core.js';
 import { getTabStrip, saveTabStrip } from './lib/tab-strip.js';
-import { parseFields, parseStatusRules, decideStatus, factsLine, PRESETS } from './lib/fields.js';
+import { parseFields, factsLine, PRESETS } from './lib/fields.js';
 
 const ORIGINS = { gemini: ['https://generativelanguage.googleapis.com/*'], claude: ['https://api.anthropic.com/*'] };
 const KEY_PAGE = { gemini: 'https://aistudio.google.com/apikey', claude: 'https://platform.claude.com/settings/keys' };
@@ -102,9 +101,16 @@ export function tabSumButton(t) {
 /** Kept for older call sites: tab summaries now show as a line under the title (tabLine). */
 export const tabSumRow = () => '';
 
-/** The line under a tab's title: the fact that explains the tab's status. */
+/** A button that opens Settings on a page rule for pages like this tab (its instructions, fields, watch words). */
+export function tabRuleButton(t) {
+  if (!aiEnabled() || !isReadableUrl(urlOf(t))) return '';
+  const n = rulesFor(state.settings.rules, urlOf(t)).length;
+  return `<button class="icon-btn" data-act="ai-rule" type="button" title="AI instructions for pages like this${n ? ` (${n} ${n === 1 ? 'rule' : 'rules'})` : ''}" aria-label="AI instructions for pages like this">${IC.note}</button>`;
+}
+
+/** The line under a tab's title: where the page stands, in one sentence. */
 export function tabLine(t) {
-  if (!aiEnabled() || !state.settings.tabLines) return '';
+  if (!aiEnabled()) return '';
   return `<span class="ai-line" data-ai-tab="${t.id}">${tabLineInner(t)}</span>`;
 }
 function tabLineInner(t) {
@@ -113,81 +119,13 @@ function tabLineInner(t) {
   if (tabErrors.has(t.id)) return `<span class="ai-bad">${esc(tabErrors.get(t.id))}</span>`;
   const ins = AI.tabInsight(urlOf(t));
   if (ins?.summary) {
-    const why = whyLine(ins);
-    if (ins.stale) return `<span class="ai-sum is-stale" title="${esc(why)}\n${esc(STALE)}"><span class="ai-stale-tag">Outdated</span> ${esc(ins.summary)}</span>`;
+    if (ins.stale) return `<span class="ai-sum is-stale" title="${esc(ins.summary)}\n${esc(STALE)}"><span class="ai-stale-tag">Outdated</span> ${esc(ins.summary)}</span>`;
     const meta = `${writtenLine(ins)}${ins.readable === false ? ' · from the title only' : ''}${ins.facts ? `\n${ins.facts}` : ''}`;
-    // A status set by hand that differs from the AI's: the line still explains the AI's status, so it is dimmed.
-    const other = overridden(ins) ? ' is-other' : '';
-    return `<span class="ai-sum${other}" title="${esc(why)}\n${esc(meta)}">${esc(ins.summary)}</span>`;
+    return `<span class="ai-sum" title="${esc(ins.summary)}\n${esc(meta)}">${esc(ins.summary)}</span>`;
   }
   if (queued.has(t.id)) return '<span class="ai-dim">Waiting to summarize…</span>';
   if (notLoaded(t) && isReadableUrl(urlOf(t))) return '<span class="ai-dim" title="Chrome hasn’t loaded this tab yet. Summarize loads it to read it.">Not loaded yet</span>';
   return '';
-}
-
-/** The person changed the status by hand to something other than what the AI's summary explains. */
-const overridden = ins => !!normalizeStatus(ins?.manual) && !!normalizeStatus(ins?.status) && normalizeStatus(ins.manual) !== normalizeStatus(ins.status);
-
-/** "Why Need action: <summary>", naming the status the summary explains (the AI's, or the page fields'). */
-function whyLine(ins) {
-  const s = normalizeStatus(ins?.status);
-  if (!s) return ins?.summary || '';
-  const lead = overridden(ins) ? `Why the AI said ${STATUSES[s].label}` : `Why ${STATUSES[s].label}`;
-  return `${lead}: ${ins.summary}`;
-}
-
-/** A tab's status (set by hand or by the AI), or null. How it is worked out stays in here. */
-export function tabStatusOf(t) {
-  if (!aiEnabled()) return null;
-  return effectiveStatus(AI.tabInsight(urlOf(t)));
-}
-
-/**
- * Status control for a tab. Default: a pill. `compact`: only the dot. `edge`: a thin colored bar on
- * the row's left edge (dashboard cards), which is also the button that opens the status menu.
- */
-export function tabStatus(t, { compact = false, edge = false } = {}) {
-  if (!aiEnabled()) return '';
-  const mode = edge ? 'edge' : compact ? 'dot' : 'pill';
-  return `<span class="ai-st-wrap${edge ? ' edge' : ''}" data-ai-st="${t.id}" data-mode="${mode}">${tabStatusInner(t, mode)}</span>`;
-}
-function tabStatusInner(t, mode) {
-  const compact = mode !== 'pill';
-  const ins = AI.tabInsight(urlOf(t));
-  const s = effectiveStatus(ins);
-  const label = s ? STATUSES[s].label : 'No status';
-  if (mode === 'edge') {
-    const run = busy.has(t.id) ? ' is-busy' : queued.has(t.id) ? ' is-queued' : ins?.stale ? ' is-stale' : '';
-    const tip = busy.has(t.id) ? 'Summarizing…' : `${s ? label : 'No status yet'}${s ? (ins?.manual ? ' (set by you)' : ' (from AI)') : ''}.${ins?.stale ? ` ${STALE}` : ''} Click to change.`;
-    return `<button class="ai-edge st-${s || 'none'}${run}" data-act="ai-status" type="button" title="${esc(tip)}" aria-label="Status: ${esc(label)}"></button>`;
-  }
-  if (!state.settings.tabLines && busy.has(t.id)) {
-    return compact ? '<span class="ai-spin" title="Summarizing…" aria-label="Summarizing"></span>' : '<span class="ai-st st-none static"><span class="ai-spin" aria-hidden="true"></span>Summarizing…</span>';
-  }
-  if (!state.settings.tabLines && tabErrors.has(t.id) && !compact) return `<button class="ai-st st-none ai-bad" data-act="ai-status" type="button" title="${esc(tabErrors.get(t.id))}">Couldn’t summarize</button>`;
-  const sum = !state.settings.tabLines && ins?.summary ? `${whyLine(ins)}\n${ins.stale ? STALE : writtenLine(ins)}\n\n` : '';
-  const from = ins?.manual ? ' (set by you)' : ins?.statusFrom === 'fields' ? ' (from page fields)' : ' (from AI)';
-  const facts = ins?.facts && !ins?.manual ? `\n${ins.facts}` : '';
-  const why = sum + (s ? `${label}${from}.${facts}\nClick to change.` : 'No status yet. Click to set one.');
-  const stale = ins?.stale ? ' is-stale' : '';
-  if (compact) return `<button class="ai-dot-btn st-${s || 'none'}${stale}" data-act="ai-status" type="button" title="${esc(why)}" aria-label="Status: ${esc(label)}"><i></i></button>`;
-  if (!s) return `<button class="ai-st st-none" data-act="ai-status" type="button" title="${esc(why)}">Set status</button>`;
-  return `<button class="ai-st st-${s}${ins?.manual ? ' manual' : ''}${stale}" data-act="ai-status" type="button" title="${esc(why)}"><i></i>${esc(label)}</button>`;
-}
-
-/** Most urgent status among a group's tabs. */
-export function groupStatus(g) {
-  return rollupStatus(g.tabs.map(t => effectiveStatus(AI.tabInsight(urlOf(t)))));
-}
-export function groupStatusBadge(g) {
-  if (!aiEnabled()) return '';
-  return `<span class="ai-st-wrap" data-ai-gst="${g.id}">${groupStatusInner(g)}</span>`;
-}
-function groupStatusInner(g) {
-  const s = groupStatus(g);
-  if (!s) return '';
-  const n = g.tabs.filter(t => effectiveStatus(AI.tabInsight(urlOf(t))) === s).length;
-  return `<span class="ai-st st-${s} static" title="Most urgent tab status in this group"><i></i>${esc(STATUSES[s].label)}${n > 1 ? ` · ${n}` : ''}</span>`;
 }
 
 /**
@@ -222,12 +160,12 @@ export function stopAll() {
   allPass.stopped = true;
   for (const r of groupRuns.values()) r.ctrl?.abort();
 }
-/** A tab's one-line summary (the fact behind its status), or ''. */
+/** A tab's one-line summary, or ''. */
 export function tabSummary(t) {
   if (!aiEnabled()) return '';
   return AI.tabInsight(urlOf(t))?.summary || '';
 }
-/** When the tab's status was last written by the AI or page fields (ms), or 0. */
+/** When the tab's summary was last written (ms), or 0. */
 export function tabWrittenAt(t) {
   if (!aiEnabled()) return 0;
   return AI.tabInsight(urlOf(t))?.at || 0;
@@ -321,7 +259,7 @@ export function aiCommands(cur) {
   if (!aiEnabled()) return [{ type: 'cmd', label: 'Settings', sub: 'AI summaries are off', ico: IC.gear, run: () => openAiSettings() }];
   const c = [];
   if (cur) {
-    c.push({ type: 'cmd', label: `Summarize “${cur.name}”`, sub: 'One sentence for the group and each tab, with statuses', ico: IC.spark, run: () => start('group', cur.id) });
+    c.push({ type: 'cmd', label: `Summarize “${cur.name}”`, sub: 'One sentence for the group and each tab', ico: IC.spark, run: () => start('group', cur.id) });
     c.push({ type: 'cmd', label: `AI instructions for “${cur.name}”`, sub: 'Tell the AI how to summarize this group', ico: IC.note, run: () => openGroupInstructions(cur) });
   }
   c.push({ type: 'cmd', label: 'Settings', sub: 'AI engine, Gemini or Claude API key, Claude Code, summary instructions', ico: IC.gear, run: () => openAiSettings() });
@@ -360,33 +298,10 @@ export function handleAiAction(a, el, row, g) {
     case 'ai-instr': if (g) openGroupInstructions(g); return true;
     case 'ai-settings': openAiSettings(); return true;
     case 'ai-refresh-now': refreshNow(); return true;
-    case 'ai-status': if (tid != null) statusMenu(el, tid); return true;
+    case 'ai-rule': { const x = tid != null ? ctx.tabById(tid) : null; if (x) openAiSettings({ newRule: suggestPattern(urlOf(x.t)), rulesFor: urlOf(x.t) }); return true; }
     case 'ai-expand': el.classList.toggle('is-open'); return true;
   }
   return false;
-}
-
-/* ---------- status menu ---------- */
-
-function statusMenu(anchor, tabId) {
-  const x = ctx.tabById(tabId);
-  if (!x) return;
-  const url = urlOf(x.t);
-  const ins = AI.tabInsight(url);
-  const cur = effectiveStatus(ins);
-  ctx.openMenu(anchor, m => {
-    ctx.menuLabel(m, normalizeStatus(ins?.status) && !ins.manual ? `Status · AI says ${STATUSES[normalizeStatus(ins.status)].label}` : 'Status');
-    STATUS_ORDER.forEach(s => ctx.menuItem(m,
-      `<span class="ai-st st-${s} static"><i></i>${STATUSES[s].label}</span><span class="ai-menu-hint">${cur === s ? IC.check : ''}</span>`,
-      () => AI.setManualStatus(url, s)));
-    if (ins?.manual) ctx.menuItem(m, '<span>Let the AI decide</span>', () => AI.setManualStatus(url, null));
-    m.append(document.createElement('hr'));
-    ctx.menuItem(m, `${IC.refresh}<span>Summarize again</span>`, () => start('tab', tabId, { force: true }));
-    if (isReadableUrl(url)) {
-      const n = rulesFor(state.settings.rules, url).length;
-      ctx.menuItem(m, `${IC.note}<span>AI instructions for pages like this…${n ? ` (${n})` : ''}</span>`, () => openAiSettings({ newRule: suggestPattern(url), rulesFor: url }));
-    }
-  });
 }
 
 /* ---------- running ---------- */
@@ -514,7 +429,7 @@ async function runGroup(id, force, onTab = null) {
   ctx.renderMain();
   const paint = () => paintGroup(id);
   try {
-    // Every tab first, so the group sentence (and the status roll-up) uses fresh tab summaries.
+    // Every tab first, so the group sentence uses fresh tab summaries.
     let done = 0;
     const tabs = g.tabs.filter(t => isReadableUrl(urlOf(t)) || !state.access);
     for (let i = tabs.length; i < g.tabs.length; i++) onTab?.(true); // pages Tab Desk can't read (chrome:// and the like)
@@ -544,7 +459,7 @@ async function runGroup(id, force, onTab = null) {
 // `settings.every` minutes. Between those, a tab that gives a change signal (a new address, a reload,
 // a title change with unread counts aside) is read once it settles, and its summary is marked outdated
 // if the page changed in a way that matters (AI.checkTab, no model call). Leaving a tab you were on for
-// a few seconds summarizes it (when the refresh setting allows a model), so its status is current;
+// a few seconds summarizes it (when the refresh setting allows a model), so its summary is current;
 // the model is skipped if the page didn't change. When Tab Desk opens, tabs visited since their last check are read too. Every Tab Desk page
 // records the signals, but only one acts on them (the full page when it is open).
 
@@ -724,8 +639,7 @@ function schedulePaint() {
   if (paintTimer) return;
   paintTimer = setTimeout(() => {
     paintTimer = null;
-    new Set([...document.querySelectorAll('[data-ai-tab], [data-ai-st]')].map(el => +(el.dataset.aiTab || el.dataset.aiSt))).forEach(paintTab);
-    document.querySelectorAll('[data-ai-gst]').forEach(el => { const g = ctx.groupById(+el.dataset.aiGst); if (g) el.innerHTML = groupStatusInner(g); });
+    new Set([...document.querySelectorAll('[data-ai-tab]')].map(el => +el.dataset.aiTab)).forEach(paintTab);
     document.querySelectorAll('[data-sum^="group:"]').forEach(el => paintGroup(+el.dataset.sum.split(':')[1]));
     ctx.onPainted?.();
   }, 60);
@@ -735,8 +649,6 @@ function paintTab(id) {
   const x = ctx.tabById(id);
   if (!x) return;
   document.querySelectorAll(`[data-ai-tab="${id}"]`).forEach(el => { el.innerHTML = tabLineInner(x.t); });
-  document.querySelectorAll(`[data-ai-st="${id}"]`).forEach(el => { el.innerHTML = tabStatusInner(x.t, el.dataset.mode); });
-  if (x.owner) document.querySelectorAll(`[data-ai-gst="${x.owner.id}"]`).forEach(el => { el.innerHTML = groupStatusInner(x.owner); });
 }
 
 function paintGroup(id) {
@@ -962,11 +874,6 @@ const FIELDS_HINT = `# One per line: name: CSS selector (add @attribute to read 
 viewer: meta[name="user-login"] @content
 state: .State
 reviewers[]: .reviewer .name`;
-const STATUS_HINT = `# One per line, first match wins. Statuses: Need action, Need review, Need test, Working, Idle, Reference, or AI.
-idle when state matches /merged|closed/
-need action when reviewers has {viewer}
-working when state is open
-ai otherwise`;
 const presetOptions = () => PRESETS.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
 // Help text hidden behind an (i) button: info(label) gives the button, hint(html) the text it shows.
 let hintSeq = 0;
@@ -975,7 +882,7 @@ const hint = (html, extra = '') => `<div class="ai-hint ai-muted ai-small${extra
 const rowsFor = t => (t ? Math.min(12, Math.max(3, t.split('\n').length + 1)) : 3);
 
 function ruleRow(r = { pattern: '', instructions: '' }) {
-  const hasFields = !!(r.fields || r.statusRules);
+  const hasFields = !!r.fields;
   return `<div class="ai-rule">
     <div class="ai-rule-top"><input class="ai-rule-pat" type="text" spellcheck="false" value="${esc(r.pattern)}" placeholder="github.com/*/*/pull/*" aria-label="Page pattern">
       <button class="icon-btn" data-m="rdel" type="button" title="Remove rule" aria-label="Remove rule">${IC.close}</button></div>
@@ -986,23 +893,21 @@ function ruleRow(r = { pattern: '', instructions: '' }) {
       <span class="ai-rule-msg ai-small" aria-live="polite"></span>
       <button class="link ai-small" data-m="rundo" type="button" hidden>Undo</button></div>
     <details class="ai-fields"${hasFields ? ' open' : ''}>
-      <summary class="ai-small">Page fields and status rules${hasFields ? '' : ' <span class="ai-muted">(optional)</span>'}</summary>
+      <summary class="ai-small">Page fields${hasFields ? '' : ' <span class="ai-muted">(optional)</span>'}</summary>
       <div class="ai-label-row"><label class="ai-small ai-muted">Fields</label>${info('page fields')}</div>
-      ${hint('Read only these values from the page, and decide the status from them without the AI. The AI then only writes the sentence. Leave empty to send the whole page to the AI.')}
+      ${hint('Read these values from the page by code. Summaries, watchers and stage checks get them first, as facts to trust; a watcher can also read only these. Leave empty to send just the page text to the AI.')}
       <textarea class="ai-rule-fields mono" rows="${rowsFor(r.fields)}" maxlength="${MAX_INSTRUCTIONS}" spellcheck="false" placeholder="${esc(FIELDS_HINT)}" aria-label="Page fields">${esc(r.fields || '')}</textarea>
-      <label class="ai-small ai-muted">Status rules</label>
-      <textarea class="ai-rule-status mono" rows="${rowsFor(r.statusRules)}" maxlength="${MAX_INSTRUCTIONS}" spellcheck="false" placeholder="${esc(STATUS_HINT)}" aria-label="Status rules">${esc(r.statusRules || '')}</textarea>
       <div class="ai-rule-actions">
-        <button class="btn sm" data-m="ftest" type="button" title="Read these fields from a matching open tab and show the status they give">Test on an open tab</button>
+        <button class="btn sm" data-m="ftest" type="button" title="Read these fields from a matching open tab">Test on an open tab</button>
         <label class="ai-small ai-muted">Start from <select class="ai-preset" aria-label="Start from a preset"><option value="">a preset…</option>${presetOptions()}</select></label>
       </div>
       <div class="ai-fields-out ai-small" aria-live="polite"></div>
     </details>
-    <details class="ai-fields ai-watch"${r.watch || r.watchRead ? ' open' : ''}>
+    <details class="ai-watch"${r.watch || r.watchRead ? ' open' : ''}>
       <summary class="ai-small">Watching and stage checks${r.watch || r.watchRead ? '' : ' <span class="ai-muted">(optional)</span>'}</summary>
-      ${hint('Watchers and “ready for the next stage” checks always get this rule’s instructions, page fields and status. Add words just for them here.')}
+      ${hint('Watchers and “ready for the next stage” checks always get this rule’s instructions and page fields. Add words just for them here.')}
       <textarea class="ai-rule-watch" rows="${rowsFor(r.watch)}" maxlength="${MAX_INSTRUCTIONS}" placeholder="For example: Ignore the codecov and Vercel preview checks. A check that is skipped counts as passed. Only the Status field decides whether the run finished." aria-label="Words for watchers and stage checks">${esc(r.watch || '')}</textarea>
-      <label class="ai-check ai-small"><input type="checkbox" class="ai-rule-wread" ${r.watchRead === 'fields' ? 'checked' : ''}><span>Read only the page fields and their status, not the page text (needs page fields above). The AI is asked only when a field changes.</span></label>
+      <label class="ai-check ai-small"><input type="checkbox" class="ai-rule-wread" ${r.watchRead === 'fields' ? 'checked' : ''}><span>Read only the page fields, not the page text (needs page fields above). The AI is asked only when a field changes.</span></label>
     </details>
   </div>`;
 }
@@ -1010,23 +915,17 @@ function ruleRow(r = { pattern: '', instructions: '' }) {
 /** Page fields on a rule: validate as you type, start from a preset, and test on a matching open tab. */
 function wireFields(el, pat) {
   const fTa = el.querySelector('.ai-rule-fields');
-  const sTa = el.querySelector('.ai-rule-status');
   const out = el.querySelector('.ai-fields-out');
-  const errorsHtml = () => {
-    const fe = parseFields(fTa.value).errors.map(e => `Fields, line ${e.line}: ${esc(e.message)}`);
-    const se = parseStatusRules(sTa.value).errors.map(e => `Status rules, line ${e.line}: ${esc(e.message)}`);
-    return [...fe, ...se].slice(0, 4).map(x => `<div class="ai-bad">${x}</div>`).join('');
-  };
+  const errorsHtml = () => parseFields(fTa.value).errors.slice(0, 4).map(e => `<div class="ai-bad">Fields, line ${e.line}: ${esc(e.message)}</div>`).join('');
   const check = () => { out.innerHTML = errorsHtml(); };
   fTa.addEventListener('input', check);
-  sTa.addEventListener('input', check);
   el.querySelector('.ai-preset').onchange = e => {
     const p = PRESETS.find(x => x.id === e.target.value);
     e.target.value = '';
     if (!p) return;
-    if ((fTa.value.trim() || sTa.value.trim()) && !out.dataset.confirm) {
+    if (fTa.value.trim() && !out.dataset.confirm) {
       out.dataset.confirm = p.id;
-      out.innerHTML = `<div>This replaces the fields and status rules here. <button class="link ai-small" type="button" data-pc="${esc(p.id)}">Replace</button></div>`;
+      out.innerHTML = `<div>This replaces the fields here. <button class="link ai-small" type="button" data-pc="${esc(p.id)}">Replace</button></div>`;
       out.querySelector('[data-pc]').onclick = () => { delete out.dataset.confirm; apply(p); };
       return;
     }
@@ -1035,7 +934,6 @@ function wireFields(el, pat) {
   const apply = p => {
     if (!pat.value.trim()) { pat.value = p.pattern; pat.dispatchEvent(new Event('input')); }
     fTa.value = p.fields; fTa.rows = rowsFor(p.fields);
-    sTa.value = p.statusRules; sTa.rows = rowsFor(p.statusRules);
     out.textContent = `Copied the ${p.name} preset. Edit it as you like.`;
   };
   el.querySelector('[data-m=ftest]').onclick = async e => {
@@ -1052,15 +950,9 @@ function wireFields(el, pat) {
     btn.disabled = true;
     try {
       const values = await AI.readFields(tab, fields);
-      const { rules } = parseStatusRules(sTa.value);
-      const d = rules.length ? decideStatus(rules, values) : null;
       const show = v => (Array.isArray(v) ? (v.length ? v.join(' | ') : '') : v);
       const rows = fields.map(f => { const v = show(values[f.name]); return `<tr><th>${esc(f.name)}</th><td>${v ? esc(v) : '<span class="ai-bad">not found</span>'}</td></tr>`; }).join('');
-      const verdict = !rules.length ? 'No status rules, so the AI decides the status (with these fields put first).'
-        : !d ? 'No status rule matched, so the AI decides the status.'
-        : d.status === 'unknown' ? `Rule ${d.index + 1} says to let the AI decide.`
-        : `Status: <b>${esc(STATUSES[d.status].label)}</b> (rule ${d.index + 1}: <code>${esc(sTa.value.split('\n').filter(l => l.trim() && !l.trim().startsWith('#'))[d.index] || '')}</code>)`;
-      out.innerHTML = `<div>From “${esc((tab.title || urlOf(tab)).slice(0, 70))}”</div><table class="ai-fields-tbl">${rows}</table><div>${verdict}</div>${factsLine(fields, values) ? `<div class="ai-muted">Facts: ${esc(factsLine(fields, values))}</div>` : ''}`;
+      out.innerHTML = `<div>From “${esc((tab.title || urlOf(tab)).slice(0, 70))}”</div><table class="ai-fields-tbl">${rows}</table>${factsLine(fields, values) ? `<div class="ai-muted">Facts: ${esc(factsLine(fields, values))}</div>` : ''}`;
     } catch (err) {
       out.innerHTML = `<div class="ai-bad">Couldn’t read that tab: ${esc(err?.message || err)}</div>`;
     } finally { btn.disabled = false; }
@@ -1111,16 +1003,14 @@ export async function openAiSettings(opts = {}) {
       <p class="ai-muted ai-small ai-indent">Keeps only the active tab’s group open in Chrome’s tab bar, in that window. Ungrouped tabs leave the groups as they are.</p>
 
       <h3>AI summaries</h3>
-      <p class="ai-muted ai-small">One sentence and a status for every tab. Runs on your device by default; add your own Gemini or Claude API key, or use Claude Code on this computer.</p>
-      <label class="ai-check"><input type="checkbox" id="aiEnabled" ${s.enabled ? 'checked' : ''}><span>Show AI summaries and statuses</span></label>
-      <label class="ai-check"><input type="checkbox" id="aiTabLines" ${s.tabLines ? 'checked' : ''}><span>Show the summary under each tab</span></label>
-      <p class="ai-muted ai-small ai-indent">When off, hover a tab’s status to read its summary.</p>
+      <p class="ai-muted ai-small">One sentence for every tab and group, following your instructions. Runs on your device by default; add your own Gemini or Claude API key, or use Claude Code on this computer.</p>
+      <label class="ai-check"><input type="checkbox" id="aiEnabled" ${s.enabled ? 'checked' : ''}><span>Show AI summaries</span></label>
 
       <h3>Engine</h3>
       ${radio('aiEngine', 'auto', s.engine, 'Auto', 'On-device for tabs when ready. The cloud for groups when you’ve set one up below.')}
       ${radio('aiEngine', 'local', s.engine, 'On-device only', 'Nothing leaves your computer.')}
       ${radio('aiEngine', 'cloud', s.engine, 'Cloud only', 'Always use your key for the cloud chosen below.')}
-      <div class="ai-status-line"><span class="ai-dot ${state.local}"></span><span>On-device model (Gemini Nano): ${esc(LOCAL_LABEL[state.local] || state.local)}${state.localApi === 'summarizer' ? ' Statuses need Chrome’s Prompt API, which isn’t available here, so on-device summaries come without a status.' : ''}</span>
+      <div class="ai-status-line"><span class="ai-dot ${state.local}"></span><span>On-device model (Gemini Nano): ${esc(LOCAL_LABEL[state.local] || state.local)}${state.localApi === 'summarizer' ? ' Chrome’s Prompt API isn’t available here, so on-device summaries ignore your instructions’ format.' : ''}</span>
         ${state.local === 'downloadable' ? '<button class="btn sm" id="aiDownload" type="button">Download</button>' : ''}</div>
       <div class="ai-bar wide" id="aiDlBar" hidden><i></i></div>
 
@@ -1172,7 +1062,7 @@ export async function openAiSettings(opts = {}) {
 
       <section class="settings-panel" role="tabpanel" id="setPanel-instructions" aria-labelledby="setTab-instructions" ${tab === 'instructions' ? '' : 'hidden'}>
       <h3 class="first">How the prompt is built ${info('how the prompt is built')}</h3>
-      ${hint(`<p>Every tab summary starts with a fixed base prompt that asks for JSON in the order <code>facts</code>, <code>summary</code>, <code>status</code>. After it comes one set of instructions, the most specific one: a matching page rule, else the group’s, else the general instructions below, else the default ones. They replace each other; they don’t add up.</p>`)}
+      ${hint(`<p>Every tab summary starts with a fixed base prompt that asks for JSON in the order <code>facts</code>, <code>summary</code>. After it comes one set of instructions, the most specific one: a matching page rule, else the group’s, else the general instructions below, else the default ones. They replace each other; they don’t add up.</p>`)}
       <details class="ai-prompt-peek"><summary>Show the base prompt and the default instructions</summary>
         <div class="ai-small ai-muted">Base prompt (always used)</div><pre>${esc(baseTabPrompt('en'))}</pre>
         <div class="ai-small ai-muted">Default instructions (used when nothing else applies)</div><pre>${esc(DEFAULT_TAB_INSTRUCTIONS)}</pre>
@@ -1188,7 +1078,7 @@ export async function openAiSettings(opts = {}) {
       <div class="ai-field" id="aiRulesField">
         ${hint(`A site (<code>github.com</code>) covers all its pages. A page pattern matches the whole address without https:// — <code>*</code> is one part of the path, <code>**</code> is anything — so <code>github.com/*/*</code> is a repo’s home, <code>github.com/*/*/pulls</code> its pull request list and <code>github.com/*/*/pull/*</code> one pull request. Or write a <code>/regular expression/</code>. When several rules match a page, only the most specific one is used (a page pattern beats a whole site), and it replaces the group and general instructions there.`)}
         <div class="ai-label-row"><label class="ai-check"><input type="checkbox" id="aiPresets" ${s.presets ? 'checked' : ''}><span>Use built-in page fields for GitHub</span></label>${info('built-in page fields')}</div>
-        ${hint(`Covers ${PRESETS.map(p => esc(p.name)).join(' and ')} pages. Their status comes from what the page shows (state, reviewers, checks, who you are) instead of the AI. A rule of yours with page fields replaces them. Open “Page fields and status rules” on a rule to read specific values from any site.`, 'ai-indent')}
+        ${hint(`Covers ${PRESETS.map(p => esc(p.name)).join(' and ')} pages. They read what the page shows (state, reviewers, checks, who you are) by code and give it to the AI first. A rule of yours with page fields replaces them. Open “Page fields” on a rule to read specific values from any site.`, 'ai-indent')}
         <div id="aiRules">${rules.map(ruleRow).join('')}</div>
         <button class="btn sm" id="aiAddRule" type="button" ${rules.length >= MAX_RULES ? 'disabled' : ''}>+ Add rule</button>
       </div>
@@ -1379,21 +1269,17 @@ export async function openAiSettings(opts = {}) {
         pattern: el.querySelector('.ai-rule-pat').value.trim(),
         instructions: el.querySelector('.ai-rule-ins').value.trim(),
         fields: el.querySelector('.ai-rule-fields').value.trim(),
-        statusRules: el.querySelector('.ai-rule-status').value.trim(),
         watch: el.querySelector('.ai-rule-watch').value.trim(),
         watchRead: el.querySelector('.ai-rule-wread').checked ? 'fields' : '',
       }));
       const problem = r => {
-        if (!(r.pattern || r.instructions || r.fields || r.statusRules || r.watch)) return '';
+        if (!(r.pattern || r.instructions || r.fields || r.watch)) return '';
         if (!r.pattern) return 'A rule needs a pattern.';
         if (!compilePattern(r.pattern)) return 'One rule’s pattern isn’t valid.';
         if (!r.instructions && !r.fields && !r.watch) return 'A rule needs instructions, page fields or words for watching.';
         if (r.watchRead && !r.fields) return 'Reading only the page fields needs page fields on that rule.';
-        if (r.statusRules && !r.fields) return 'Status rules need page fields to read.';
         const fe = parseFields(r.fields).errors[0];
         if (fe) return `Page fields, line ${fe.line}: ${fe.message}.`;
-        const se = parseStatusRules(r.statusRules).errors[0];
-        if (se) return `Status rules, line ${se.line}: ${se.message}.`;
         return '';
       };
       const bad = rulesOut.find(r => problem(r));
@@ -1417,7 +1303,6 @@ export async function openAiSettings(opts = {}) {
       if (presetsEd.changed()) await savePresets(presetsOut.presets);
       await AI.saveSettings({
         enabled: $b('#aiEnabled').checked,
-        tabLines: $b('#aiTabLines').checked,
         keepLoaded: $b('#aiKeepLoaded').checked,
         engine: box.querySelector('input[name=aiEngine]:checked')?.value || 'auto',
         auto: box.querySelector('input[name=aiAuto]:checked')?.value || 'local',
