@@ -797,6 +797,13 @@ body.panel .b-row { margin: 0; }
 .ln-act input, .ln-act select { width: 100%; min-width: 0; font: inherit; font-size: 12.5px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); }
 .ln-act input:focus, .ln-act select:focus { outline: 2px solid var(--focus); outline-offset: 0; border-color: transparent; }
 .ln-x { width: 28px; height: 28px; color: var(--faint); }
+.wp-list { display: grid; gap: 8px; width: 100%; }
+.wp-row { display: grid; grid-template-columns: minmax(0, 1fr) 28px; gap: 6px; align-items: start; }
+.wp-row .wp-f { display: grid; gap: 4px; min-width: 0; }
+.wp-row input, .wp-row textarea { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; font-size: 12.5px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); resize: vertical; }
+.wp-row input { font-weight: 600; }
+.wp-row input:focus, .wp-row textarea:focus { outline: 2px solid var(--focus); outline-offset: 0; border-color: transparent; }
+.wp-foot { display: flex; gap: 14px; align-items: center; }
 .ln-del { display: flex; justify-content: flex-end; }
 .ln-pv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .ln-pv-lane { background: var(--surface-2); border-radius: 10px; padding: 2px 0 6px; min-width: 0; }
@@ -838,13 +845,6 @@ body.panel .b-row { margin: 0; }
 .b-done.can-drop { border-color: var(--focus); }
 .b-place { display: grid; gap: 4px; }
 .b-place select { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); max-width: 260px; }
-.b-wstrip { display: grid; gap: 4px; margin: 0 0 10px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
-.b-wrow { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; min-width: 0; }
-.b-wrow .why { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.b-wrow .state, .w-state { flex: none; font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px; }
-.b-wrow .state.met { color: var(--g-green); background: color-mix(in srgb, var(--g-green) 13%, transparent); }
-.b-wrow .state.failed { color: var(--g-red); background: color-mix(in srgb, var(--g-red) 12%, transparent); }
-.b-wrow .state.stopped { color: var(--muted); background: var(--surface-2); }
 .b-ready-n { color: var(--g-green); font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .b-watch .pulse { animation: none; } }
 
@@ -910,6 +910,19 @@ body.panel .b-row[aria-expanded="true"] { margin-bottom: 0; }
 .b-watches .b-watch { margin: 0; max-width: 100%; }
 .b-watch .ago { color: var(--faint); }
 .b-watch.more { color: var(--muted); background: var(--surface-2); }
+/* A watcher that settled stops checking and takes the color of how it ended. */
+.b-watch.st-met, .b-wlist li.st-met, .w-result.st-met { --wc: var(--g-green); }
+.b-watch.st-failed, .b-wlist li.st-failed, .w-result.st-failed { --wc: var(--g-red); }
+.b-watch.st-needs_you, .b-wlist li.st-needs_you, .w-result.st-needs_you { --wc: var(--g-orange); }
+.b-watch.st-stopped, .b-wlist li.st-stopped, .w-result.st-stopped { --wc: var(--muted); }
+.b-watch:not(.st-on):not(.more) { color: var(--wc); background: color-mix(in srgb, var(--wc) 12%, transparent); font-weight: 600; }
+.b-watch:not(.st-on) .ago { color: inherit; opacity: .75; font-weight: 400; }
+.b-watch .mark, .b-wlist .mark, .w-result .mark { flex: none; display: inline-grid; place-items: center; width: 12px; height: 12px; border-radius: 50%; background: var(--wc); color: var(--surface); font-size: 8.5px; font-weight: 700; line-height: 1; }
+.b-wlist .mark { width: 14px; height: 14px; font-size: 9.5px; }
+.b-wlist li:not(.st-on) { background: color-mix(in srgb, var(--wc) 9%, transparent); }
+.w-result { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 8px 10px; border-radius: 8px; font-size: 13px; line-height: 1.45; background: color-mix(in srgb, var(--wc) 10%, transparent); }
+.w-result b { color: var(--wc); }
+.w-result .mark { width: 16px; height: 16px; font-size: 10px; margin-top: 1px; }
 
 /* The opened card: what's going on, tabs, watchers, note. */
 .b-detail, .board.cols .b-detail { margin: 0 8px 8px; padding: 12px 14px; gap: 14px; background: var(--surface); border: 1px solid var(--faint); border-top: 0; border-radius: 0 0 10px 10px; }

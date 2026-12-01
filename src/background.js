@@ -3,7 +3,7 @@
 // tab when there is one.
 
 import { getTabStrip, groupsToCollapse } from './lib/tab-strip.js';
-import { runCheck, idOfAlarm, ensureAlarms, openWatched } from './lib/watch.js';
+import { runCheck, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher } from './lib/watch.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
 
@@ -81,4 +81,10 @@ chrome.alarms.onAlarm.addListener(async alarm => {
 chrome.runtime.onStartup.addListener(() => { ensureAlarms().catch(e => console.error(e)); });
 chrome.runtime.onInstalled.addListener(() => { ensureAlarms().catch(e => console.error(e)); });
 chrome.notifications.onClicked.addListener(id => { if (id.startsWith('watch:')) openWatched(id).catch(() => {}); chrome.notifications.clear(id); });
-chrome.notifications.onButtonClicked.addListener(id => { if (id.startsWith('watch:')) openWatched(id).catch(() => {}); chrome.notifications.clear(id); });
+chrome.notifications.onButtonClicked.addListener((id, index) => {
+  if (id.startsWith('watch:')) {
+    if (buttonOf(id, index) === 'resume') resumeWatcher(idOfNotification(id)).catch(e => console.error(e));
+    else openWatched(id).catch(() => {});
+  }
+  chrome.notifications.clear(id);
+});

@@ -134,7 +134,7 @@ try {
   if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
   await page.click('.b-detail [data-act=b-watch]');
   await page.waitForSelector('.w-sheet');
-  await page.click('.w-chip[data-p=ci]');
+  await page.click('.w-chip:has-text("CI passes or fails")');
   assert.match(await page.inputValue('#wGuide'), /Every check or pipeline run has finished/);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet.png') });
   await page.click('[data-m=cancel]');
@@ -142,7 +142,7 @@ try {
     const W = await import('./lib/watch.js');
     const [t] = await chrome.tabs.query({ url: '*://127.0.0.1/*' });
     await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: 'CI is green', stage: 'test', every: 60, giveUp: 3600 });
-    await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: W.PRESETS.deploy.guide, stage: 'test', every: 300, giveUp: 3600 });
+    await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: W.DEFAULT_PRESETS[2].guide, stage: 'test', every: 300, giveUp: 3600 });
   });
   await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 2);
   assert.match(await page.textContent(`${brow('Incident 4821')} .b-act.watch`), /Watch\s*2/);
@@ -155,6 +155,59 @@ try {
   }
   assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 0);
   step('watch a task: the sheet with presets, two watchers at once with their alarms, and Stop');
+
+  // A watcher whose goal settles stops checking and shows its color; Watch again starts it again.
+  await page.evaluate(async () => {
+    const W = await import('./lib/watch.js');
+    const [t] = await chrome.tabs.query({ url: '*://127.0.0.1/*' });
+    const quiet = { notifyFn: async () => {} };
+    const a = await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: W.DEFAULT_PRESETS[0].guide, every: 60, giveUp: 3600 });
+    const b = await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: W.DEFAULT_PRESETS[1].guide, every: 60, giveUp: 3600 });
+    await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: 'The rollback finished.', every: 60, giveUp: 3600 });
+    await W.runCheck(a.id, { ...quiet, check: async () => ({ state: 'needs_you', reason: 'Claude asks whether to run the migration.', sig: 'n' }) });
+    await W.runCheck(b.id, { ...quiet, check: async () => ({ state: 'met', reason: 'All 14 checks passed.', sig: 'm' }) });
+  });
+  await page.waitForSelector(`${brow('Incident 4821')} .b-watch.st-needs_you`);
+  await page.waitForSelector(`${brow('Incident 4821')} .b-watch.st-met`);
+  assert.match(await page.textContent(`${brow('Incident 4821')} .b-act.watch`), /Watch\s*1/, 'only the running one counts');
+  assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 1, 'settled watchers have no alarm');
+  if (SHOTS) { if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`); await page.waitForSelector('.b-wlist li.st-met'); await page.screenshot({ path: join(SHOTS, 'board-settled.png') }); }
+  await page.click(`${brow('Incident 4821')} .b-watch.st-needs_you`);
+  await page.waitForSelector('.w-result.st-needs_you');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-again-sheet.png') });
+  await page.click('[data-m=cancel]');
+  await page.click('.b-wlist li.st-needs_you [data-act=b-wresume]');
+  await page.waitForFunction(() => !document.querySelector('.b-watch.st-needs_you') && document.querySelectorAll('.b-wlist li.st-on').length === 2);
+  await page.click('.b-wlist li.st-met [data-act=b-wseen]');
+  await page.waitForFunction(() => !document.querySelector('.b-watch.st-met'));
+  await page.evaluate(async () => { const W = await import('./lib/watch.js'); for (const w of await W.listWatchers()) await W.removeWatcher(w.id); });
+  step('settled watchers stop and show green/orange; Watch again resumes, Dismiss hides');
+
+  // Your own quick prompts (Settings › Stages) become the Watch sheet's Start from buttons.
+  await page.click('#settingsBtn');
+  await page.click('#setTab-board');
+  await page.click('#wpAdd');
+  await page.fill('.wp-row:last-child input', 'PR approved');
+  await page.fill('.wp-row:last-child textarea', 'The pull request is approved, or a reviewer asks for changes.');
+  await page.click('.wp-row:first-child [data-del]');
+  if (SHOTS) { await page.locator('#wpList').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'settings-quick-prompts.png') }); }
+  await page.click('[data-m=ok]');
+  await page.waitForSelector('#modal', { state: 'hidden' });
+  if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.click('.b-detail [data-act=b-watch]');
+  await page.waitForSelector('.w-sheet');
+  const chipNames = await page.$$eval('#wPresets .w-chip', ns => ns.map(n => n.textContent));
+  assert.ok(chipNames.includes('PR approved') && !chipNames.includes('Agent finishes'), chipNames.join(', '));
+  await page.click('.w-chip:has-text("PR approved")');
+  assert.match(await page.inputValue('#wGuide'), /reviewer asks for changes/);
+  await page.click('.w-chip[data-p=custom]');
+  await page.fill('#wGuide', 'The staging smoke tests pass. Stop if they fail.');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet-custom.png') });
+  await page.click('#wSavePreset');
+  await page.waitForFunction(async () => (await chrome.storage.local.get('watchPresets')).watchPresets.some(p => p.label === 'The staging smoke tests'));
+  await page.click('[data-m=cancel]');
+  await page.evaluate(() => chrome.storage.local.remove('watchPresets'));
+  step('quick prompts: edit them in Settings, use them in the Watch sheet, save your own words as one');
 
   // Columns: the five stages side by side.
   await page.click('[data-act=view][data-v=columns]');
