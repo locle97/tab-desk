@@ -591,13 +591,12 @@ export function geminiError(status, body) {
 export const CLAUDE_URL = 'https://api.anthropic.com/v1/messages';
 export const CLAUDE_VERSION = '2026-10-21';
 
-/** Headers for a call from the browser with the user's own key. */
-export function claudeHeaders(key) {
+/** Headers for a Claude API call. The key (x-api-key) is added by keys.authFetch, or by the helper. */
+export function claudeHeaders() {
   return {
     'content-type': 'application/json',
-    'x-api-key': key,
     'anthropic-version': CLAUDE_VERSION,
-    // Anthropic refuses browser calls without this; the key is the user's own, kept on their device.
+    // Anthropic refuses browser calls without this; the key is the user's own (a call through the helper doesn't need it).
     'anthropic-dangerous-direct-browser-access': 'true',
   };
 }

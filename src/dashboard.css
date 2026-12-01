@@ -448,6 +448,8 @@ h1 { margin: 0; font-size: 26px; font-weight: 650; letter-spacing: -.02em; line-
 .ai-muted p { margin: 0 0 8px; }
 .ai-ok { color: var(--g-green); font-weight: 600; }
 .ai-bad { color: var(--danger); }
+.ai-warn { font-size: 12.5px; padding: 8px 10px; margin: 6px 0 8px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); background: color-mix(in srgb, var(--danger) 9%, transparent); color: var(--ink); }
+#keyStore .ai-key-row input { font-family: inherit; }
 .ai-settings h3 { font-size: 13px; font-weight: 650; margin: 18px 0 6px; }
 .ai-settings h3 .ai-muted { font-weight: 400; }
 .ai-field { display: grid; gap: 4px; margin: 10px 0; }

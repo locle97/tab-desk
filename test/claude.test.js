@@ -31,9 +31,9 @@ test('cloud helpers pick the model and consent of the selected cloud', () => {
   assert.equal(CLOUDS[cloudOf({ cloud: 'claude' })].badge, 'Claude · cloud');
 });
 
-test('claudeHeaders: key in a header, API version, and the browser-access header', () => {
-  const h = claudeHeaders('k');
-  assert.equal(h['x-api-key'], 'k');
+test('claudeHeaders: API version and the browser-access header, never the key (authFetch or the helper adds it)', () => {
+  const h = claudeHeaders();
+  assert.equal(h['x-api-key'], undefined);
   assert.equal(h['anthropic-version'], '2026-10-21');
   assert.equal(h['anthropic-dangerous-direct-browser-access'], 'true');
 });

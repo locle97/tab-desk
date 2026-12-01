@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs Tab Desk's Claude Code helper (a Chrome native messaging host) for the current user on
-# macOS or Linux. It lets Tab Desk run `claude -p` with your existing Claude Code sign-in.
+# macOS or Linux. It lets Tab Desk run `claude -p` with your existing Claude Code sign-in, read GitHub
+# with `gh`, and keep your API keys in the macOS Keychain or your Linux keyring (Secret Service).
 #
 #   ./native-host/install.sh <extension-id> [<another-extension-id> ...]
 #   ./native-host/install.sh --uninstall
@@ -103,7 +104,7 @@ chmod 755 "$DEST/tab-desk-claude-host"
 MANIFEST=$(cat <<JSON
 {
   "name": "$NAME",
-  "description": "Tab Desk: runs Claude Code (claude -p) for AI summaries",
+  "description": "Tab Desk helper: runs Claude Code and gh, keeps API keys in the system keychain",
   "path": "$DEST/tab-desk-claude-host",
   "type": "stdio",
   "allowed_origins": [$ORIGINS]
@@ -124,4 +125,7 @@ echo "  Node:     $NODE"
 echo "  Claude:   ${CLAUDE:-not found}"
 echo "  gh:       ${GH:-not found (optional: watching GitHub pull requests and runs reads the page instead)}"
 printf "  Manifest:%b\n" "$INSTALLED"
-echo "Now press “Test connection” in Tab Desk’s Settings."
+if [ "$(uname -s)" = Linux ] && ! command -v secret-tool >/dev/null 2>&1; then
+  echo "  Keyring:  secret-tool not found. To keep API keys in your keyring, install it (Debian/Ubuntu: sudo apt install libsecret-tools; Fedora: sudo dnf install libsecret)."
+fi
+echo "Now press “Test connection” in Tab Desk’s Settings, and “Check keychain” under API keys."

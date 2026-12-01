@@ -8,6 +8,7 @@ import { LANES_KEY } from './lib/lanes.js';
 import { presetsPanelHtml, wirePresets } from './watch-presets-ui.js';
 import { loadPresets, savePresets } from './lib/watch.js';
 import * as AI from './lib/ai.js';
+import * as KEYS from './lib/keys.js';
 import {
   groupKey, chooseEngine, DEFAULT_MODEL, DEFAULT_CLAUDE_MODEL, DEFAULT_CLAUDE_CODE_MODEL, CLAUDE_CODE_MODEL_RE, claudeCodeInstallCommand, CLOUDS, cloudOf, cloudConsent, usageSummary, USAGE_PROVIDERS, consentKey, MAX_INSTRUCTIONS, MAX_RULES,
   staleCheck, addMark, stableTitle, nextRefreshAt, REFRESH, EVERY_MIN, EVERY_MAX, insightKey, isReadableUrl, notLoaded, compilePattern, suggestPattern, rulesFor,
@@ -72,6 +73,7 @@ export async function initAi(c) {
   chrome.permissions.onAdded.addListener(refreshAccess);
   chrome.permissions.onRemoved.addListener(refreshAccess);
   document.getElementById('settingsBtn')?.addEventListener('click', () => openAiSettings());
+  warnPlainKeys();
   paintSideButton();
 }
 
@@ -214,7 +216,7 @@ function groupLineInner(g) {
       <span class="ai-tools"><button class="icon-btn" data-act="ai-stop" type="button" title="Stop" aria-label="Stop summarizing">${IC.close}</button></span></div>`;
   }
   if (run?.status === 'error') {
-    const fix = ['key', 'model', 'no-engine'].includes(run.code) ? 'ai-settings' : 'ai-refresh';
+    const fix = ['key', 'model', 'no-engine', 'locked', 'keychain'].includes(run.code) ? 'ai-settings' : 'ai-refresh';
     return `<div class="ai-gline is-error"><p class="ai-gtext ai-bad" title="${esc(run.error)}">${esc(run.error)}</p>
       <span class="ai-tools always"><button class="link" data-act="${fix}" type="button">${fix === 'ai-settings' ? 'Settings' : 'Try again'}</button></span></div>`;
   }
@@ -236,7 +238,7 @@ function groupSumInner(g, detail) {
     body = run.text ? `<p class="ai-gtext">${esc(run.text)}</p>` : '';
     body += `<div class="ai-status" role="status">${run.progress != null ? `<span class="ai-bar"><i style="width:${Math.round(run.progress * 100)}%"></i></span>` : '<span class="ai-spin" aria-hidden="true"></span>'}${esc(run.statusText || 'Working…')}</div>`;
   } else if (run?.status === 'error') {
-    const fix = ['key', 'model', 'no-engine'].includes(run.code) ? '<button class="btn sm" data-act="ai-settings" type="button">Open Settings</button>' : '<button class="btn sm" data-act="ai-refresh" type="button">Try again</button>';
+    const fix = ['key', 'model', 'no-engine', 'locked', 'keychain'].includes(run.code) ? '<button class="btn sm" data-act="ai-settings" type="button">Open Settings</button>' : '<button class="btn sm" data-act="ai-refresh" type="button">Try again</button>';
     body = `${ins?.summary ? `<p class="ai-gtext">${esc(ins.summary)}</p>` : ''}<div class="ai-error">${esc(run.error)} ${fix}</div>`;
   } else if (ins?.summary) {
     body = `<p class="ai-gtext">${esc(ins.summary)}</p>`;
@@ -999,6 +1001,117 @@ function ruleCount(pattern) {
   return { text: `${kind} · matches ${n === 1 ? '1 open tab' : `${n} open tabs`}`, bad: false };
 }
 
+/* ---------- where API keys are kept ---------- */
+
+/** Keys an older version stored as plain text: move them when the helper can take them, else say so once. */
+async function warnPlainKeys() {
+  await KEYS.migrateQuietly();
+  const ks = await KEYS.keyState().catch(() => null);
+  const plain = ks ? KEYS.KEY_NAMES.filter(n => ks.keys[n] === 'plain') : [];
+  if (plain.length) ctx.toast(`Your ${nameList(plain)} API key${plain.length > 1 ? 's are' : ' is'} stored as plain text. Secure ${plain.length > 1 ? 'them' : 'it'} in Settings › General › API keys.`);
+}
+
+const nameList = names => {
+  const l = names.map(n => KEYS.KEY_LABELS[n]);
+  return l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l.at(-1)}`;
+};
+/** Where a saved key is, in words. */
+function whereText(ks, name) {
+  const w = ks.keys[name];
+  if (w === 'keychain') return `Saved in ${esc(ks.keychain?.backend || 'your system keychain')}; the helper adds it to each call.`;
+  if (w === 'vault') return `Saved, encrypted with your passphrase${ks.unlocked ? '' : ' (locked: unlock it under API keys)'}.`;
+  if (w === 'plain') return '<span class="ai-bad">Saved as plain text. Secure it under API keys.</span>';
+  return '';
+}
+const keyPlaceholder = (ks, name, from) => (ks.keys[name] ? 'Saved. Paste a new key to replace it' : `Paste a key from ${from}`);
+
+function keyStoreHtml(ks) {
+  const plain = KEYS.KEY_NAMES.filter(n => ks.keys[n] === 'plain');
+  const inVault = KEYS.KEY_NAMES.filter(n => ks.keys[n] === 'vault');
+  const kc = ks.keychain?.backend;
+  const them = plain.length === 1 ? 'it' : 'them';
+  return `${plain.length ? `<div class="ai-warn" role="alert"><b>Your ${nameList(plain)} ${plain.length === 1 ? 'key is' : 'keys are'} stored as plain text.</b> Anything that can read your Chrome profile can read ${them}. Move ${them} to your system keychain, or set a passphrase to encrypt ${them}.</div>` : ''}
+    <p class="ai-muted ai-small">With the helper installed (see Claude Code above), keys go in your system keychain and the helper makes the API calls, so Tab Desk never holds them. Without it, keys are encrypted with a passphrase you type once each time Chrome starts.</p>
+    <div class="ai-status-line"><span class="ai-dot ${kc ? 'available' : 'unavailable'}" id="kcDot"></span><span id="kcMsg">${kc ? `System keychain: ${esc(kc)}, through the helper.` : 'System keychain: not checked yet.'}</span><button class="btn sm" id="kcUse" type="button">${plain.length || inVault.length ? 'Move keys to keychain' : 'Check keychain'}</button></div>
+    ${!ks.vault ? `<div class="ai-status-line"><span class="ai-dot unavailable"></span><span>Passphrase: not set.</span></div>
+      <div class="ai-key-row"><input id="vaultPass" type="password" autocomplete="new-password" spellcheck="false" placeholder="New passphrase (8+ characters)" aria-label="New passphrase"><input id="vaultPass2" type="password" autocomplete="new-password" spellcheck="false" placeholder="Type it again" aria-label="Type the passphrase again"><button class="btn sm" id="vaultSet" type="button">Set passphrase</button></div>`
+    : ks.unlocked ? `<div class="ai-status-line"><span class="ai-dot available"></span><span>Passphrase: unlocked until Chrome closes.${inVault.length ? ` It protects your ${nameList(inVault)} key${inVault.length > 1 ? 's' : ''}.` : ''}</span><button class="btn sm" id="vaultLock" type="button">Lock</button><button class="btn sm" id="vaultForget" type="button">Forget</button></div>`
+    : `<div class="ai-status-line"><span class="ai-dot unavailable"></span><span>Passphrase: locked. Unlock it to use ${inVault.length ? `your ${nameList(inVault)} key${inVault.length > 1 ? 's' : ''}` : 'your keys'} until Chrome closes.</span></div>
+      <div class="ai-key-row"><input id="vaultPass" type="password" autocomplete="current-password" spellcheck="false" placeholder="Passphrase" aria-label="Passphrase"><button class="btn sm" id="vaultUnlock" type="button">Unlock</button><button class="btn sm" id="vaultForget" type="button">Forget</button></div>`}
+    <div class="ai-muted ai-small" id="vaultMsg" aria-live="polite"></div>`;
+}
+
+/** Wire the API keys section. onChange(ks) runs after anything moved, so the key rows can say where keys are. */
+function wireKeyStore(box, onChange) {
+  const $k = sel => box.querySelector(sel);
+  const msg = html => { const m = $k('#vaultMsg'); if (m) m.innerHTML = html; };
+  const redraw = async note => {
+    const ks = await KEYS.keyState();
+    $k('#keyStore').innerHTML = keyStoreHtml(ks);
+    wireKeyStore(box, onChange);
+    if (note) msg(note);
+    onChange(ks);
+    return ks;
+  };
+  const moved = r => (r?.moved?.length ? ` Moved your ${nameList([...new Set(r.moved)])} key${r.moved.length > 1 ? 's' : ''} and wiped the plain copy.` : '') +
+    (r?.left?.length ? ` <span class="ai-bad">Couldn’t move your ${nameList([...new Set(r.left)])} key: ${esc(r.problem || 'unknown error')}</span>` : '');
+  $k('#kcUse').onclick = async e => {
+    // Ask for the permission inside the click, before any other await.
+    const granted = AI.requestNativeAccess();
+    const btn = e.target, dot = $k('#kcDot'), m = $k('#kcMsg');
+    btn.disabled = true;
+    dot.className = 'ai-dot downloading';
+    m.textContent = 'Asking the helper about your system keychain…';
+    try {
+      if (!(await granted)) throw new Error('Chrome didn’t allow Tab Desk to talk to the helper. Press the button again and choose Allow.');
+      const kc = await KEYS.keychainStatus();
+      if (!kc.ok) {
+        const hint = kc.code === 'host' && !/too old/.test(kc.message) ? ' Install the helper (Cloud › Claude Code › Install the helper), or set a passphrase below.' : '';
+        throw new Error(kc.message + hint);
+      }
+      const r = await KEYS.migrateKeys({ fromVault: true, kc });
+      await redraw();
+      $k('#kcMsg').innerHTML = `<span class="ai-ok">Keys are kept in ${esc(kc.backend)}.</span>${moved(r)}`;
+    } catch (err) {
+      dot.className = 'ai-dot unavailable';
+      m.innerHTML = `<span class="ai-bad">${esc(err.message)}</span>`;
+      btn.disabled = false;
+    }
+  };
+  $k('#vaultSet')?.addEventListener('click', async e => {
+    const a = $k('#vaultPass').value, b = $k('#vaultPass2').value;
+    if (a !== b) { msg('<span class="ai-bad">The two passphrases don’t match.</span>'); return; }
+    e.target.disabled = true;
+    msg('Encrypting…');
+    try {
+      const r = await KEYS.setupVault(a);
+      await redraw(`<span class="ai-ok">Passphrase set.</span> You’ll type it once each time Chrome starts. There’s no way to recover it: if you forget it, paste your keys again.${moved(r)}`);
+    } catch (err) { e.target.disabled = false; msg(`<span class="ai-bad">${esc(err.message)}</span>`); }
+  });
+  const unlock = async () => {
+    const btn = $k('#vaultUnlock');
+    btn.disabled = true;
+    msg('Unlocking…');
+    try {
+      const r = await KEYS.unlockVault($k('#vaultPass').value);
+      await redraw(`<span class="ai-ok">Unlocked until Chrome closes.</span>${moved(r)}`);
+    } catch (err) { btn.disabled = false; msg(`<span class="ai-bad">${esc(err.message)}</span>`); }
+  };
+  $k('#vaultUnlock')?.addEventListener('click', unlock);
+  $k('#vaultPass')?.addEventListener('keydown', e => { if (e.key === 'Enter' && $k('#vaultUnlock')) { e.preventDefault(); unlock(); } });
+  $k('#vaultLock')?.addEventListener('click', async () => { await KEYS.lockVault(); await redraw('Locked. Calls that need these keys wait until you unlock them.'); });
+  $k('#vaultForget')?.addEventListener('click', async e => {
+    if (e.target.dataset.sure !== '1') {
+      e.target.dataset.sure = '1';
+      e.target.textContent = 'Forget passphrase and keys';
+      msg('This removes the passphrase and the keys it protects. You’ll paste those keys again. Press again to confirm.');
+      return;
+    }
+    await KEYS.forgetVault();
+    await redraw('Forgotten. Paste your keys again, after you set a new passphrase or install the helper.');
+  });
+}
+
 const TAB_KEY = 'tabdesk.settingsTab';
 const lastTab = () => { try { const t = localStorage.getItem(TAB_KEY); return ['board', 'instructions', 'performance', 'usage'].includes(t) ? t : 'general'; } catch { return 'general'; } };
 
@@ -1006,8 +1119,8 @@ export async function openAiSettings(opts = {}) {
   const { focus, newRule, rulesFor: forUrl } = opts;
   await refreshState();
   const s = state.settings;
-  const keys = { gemini: await AI.getApiKey('gemini'), claude: await AI.getApiKey('claude') };
-  const jevKey = await AI.getJevKey();
+  await KEYS.migrateQuietly();
+  let ks = await KEYS.keyState();
   const extId = chrome.runtime.id;
   const os = /Win/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'win' : /Mac/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'mac' : 'linux';
   const saved = await AI.insightCount();
@@ -1071,13 +1184,18 @@ export async function openAiSettings(opts = {}) {
       </div>
       ${KEY_CLOUDS.map(c => `<div class="ai-cloud" data-cloud="${c}" ${s.cloud === c ? '' : 'hidden'}>
       <div class="ai-key-row">
-        <input id="aiKey-${c}" class="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a key from ${c === 'claude' ? 'the Claude Console' : 'Google AI Studio'}" value="${esc(keys[c])}" aria-label="${CLOUDS[c].api} key">
+        <input id="aiKey-${c}" class="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="${keyPlaceholder(ks, c, c === 'claude' ? 'the Claude Console' : 'Google AI Studio')}" aria-label="${CLOUDS[c].api} key">
         <button class="btn sm" data-keyshow type="button">Show</button>
         <button class="btn sm" data-keytest type="button">Test</button>
+        <button class="btn sm" data-keyrm type="button" ${ks.keys[c] ? '' : 'hidden'}>Remove</button>
       </div>
-      <div class="ai-muted ai-small ai-key-msg">Get a key at <a href="${KEY_PAGE[c]}" target="_blank" rel="noopener">${c === 'claude' ? 'the Claude Console' : 'Google AI Studio'}</a>. It’s stored unencrypted in this Chrome profile only (not synced). ${c === 'claude' ? 'Use a key from a workspace with a spend limit.' : 'Use a key limited to the Gemini API.'}</div>
+      <div class="ai-muted ai-small ai-key-msg">Get a key at <a href="${KEY_PAGE[c]}" target="_blank" rel="noopener">${c === 'claude' ? 'the Claude Console' : 'Google AI Studio'}</a>. ${c === 'claude' ? 'Use a key from a workspace with a spend limit.' : 'Use a key limited to the Gemini API.'}</div>
+      <div class="ai-muted ai-small ai-key-where">${whereText(ks, c)}</div>
       <label class="ai-field"><span>${CLOUDS[c].name} model</span><input id="aiModel-${c}" type="text" spellcheck="false" value="${esc(c === 'claude' ? s.claudeModel : s.model)}" placeholder="${c === 'claude' ? DEFAULT_CLAUDE_MODEL : DEFAULT_MODEL}"></label>
       </div>`).join('')}
+
+      <h3>API keys</h3>
+      <div id="keyStore">${keyStoreHtml(ks)}</div>
 
       <h3>GitHub</h3>
       <label class="ai-check"><input type="checkbox" id="aiGhCli" ${s.ghCli ? 'checked' : ''}><span>Read pull requests and Actions runs with the GitHub CLI when watching</span></label>
@@ -1091,11 +1209,13 @@ export async function openAiSettings(opts = {}) {
       <label class="ai-field ai-every"><span>Trust Jev from (% sure)</span><input id="aiJevConf" type="number" min="0" max="100" step="5" value="${s.jevConfidence}" inputmode="numeric"></label>
       <div class="ai-muted ai-small">Higher sends more checks to your AI engine (more accurate, costs more). Lower trusts Jev more often (cheaper). Default ${Math.round(JEV_MIN_CONFIDENCE * 100)}%.</div>
       <div class="ai-key-row">
-        <input id="aiKey-jev" class="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a key from the TypeSafe console" value="${esc(jevKey)}" aria-label="Jev API key">
+        <input id="aiKey-jev" class="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="${keyPlaceholder(ks, 'jev', 'the TypeSafe console')}" aria-label="Jev API key">
         <button class="btn sm" id="jevShow" type="button">Show</button>
         <button class="btn sm" id="jevTest" type="button">Test</button>
+        <button class="btn sm" id="jevRm" type="button" ${ks.keys.jev ? '' : 'hidden'}>Remove</button>
       </div>
-      <div class="ai-muted ai-small" id="jevMsg">Get a key at <a href="${JEV_KEY_PAGE}" target="_blank" rel="noopener">the TypeSafe console</a>. It’s stored unencrypted in this Chrome profile only. With Jev on, the page text of watched tabs, and of tasks being stage-checked, is sent to TypeSafe on each check where it changed (about $0.04 per million tokens).</div>
+      <div class="ai-muted ai-small" id="jevMsg">Get a key at <a href="${JEV_KEY_PAGE}" target="_blank" rel="noopener">the TypeSafe console</a>. With Jev on, the page text of watched tabs, and of tasks being stage-checked, is sent to TypeSafe on each check where it changed (about $0.04 per million tokens).</div>
+      <div class="ai-muted ai-small ai-key-where" data-key="jev">${whereText(ks, 'jev')}</div>
       </div>
 
       <h3>Privacy</h3>
@@ -1264,17 +1384,42 @@ export async function openAiSettings(opts = {}) {
     });
     wireClaudeCode(box, os, extId);
     wireUsage(box);
+    // Remove marks a saved key for removal when you save; pressing it again undoes that.
+    const wireRemove = (btn, input, whereEl) => {
+      btn.onclick = () => {
+        const on = input.dataset.remove !== '1';
+        input.dataset.remove = on ? '1' : '';
+        input.disabled = on;
+        if (on) input.value = '';
+        btn.textContent = on ? 'Undo' : 'Remove';
+        whereEl.innerHTML = on ? 'Removed when you save.' : whereText(ks, input.id.replace('aiKey-', ''));
+      };
+    };
+    // After keys move (keychain, passphrase), the rows say where each one is now.
+    const keysMoved = next => {
+      ks = next;
+      for (const n of KEYS.KEY_NAMES) {
+        const input = $b(`#aiKey-${n}`);
+        if (!input || input.dataset.remove === '1') continue;
+        const where = n === 'jev' ? $b('[data-key=jev]') : input.closest('.ai-cloud').querySelector('.ai-key-where');
+        where.innerHTML = whereText(ks, n);
+        (n === 'jev' ? $b('#jevRm') : input.closest('.ai-cloud').querySelector('[data-keyrm]')).hidden = !ks.keys[n];
+        if (ks.keys[n]) input.placeholder = 'Saved. Paste a new key to replace it';
+      }
+    };
+    wireKeyStore(box, keysMoved);
     box.querySelectorAll('.ai-cloud:has(.ai-key)').forEach(el => {
       const c = el.dataset.cloud;
       const input = el.querySelector('.ai-key');
       const msg = el.querySelector('.ai-key-msg');
       el.querySelector('[data-keyshow]').onclick = e => { const show = input.type === 'password'; input.type = show ? 'text' : 'password'; e.target.textContent = show ? 'Hide' : 'Show'; };
+      wireRemove(el.querySelector('[data-keyrm]'), input, el.querySelector('.ai-key-where'));
       el.querySelector('[data-keytest]').onclick = async () => {
         const k = input.value.trim();
-        if (!k) { msg.textContent = 'Paste a key first.'; return; }
+        if (!k && !ks.keys[c]) { msg.textContent = 'Paste a key first.'; return; }
         const granted = await chrome.permissions.request({ origins: ORIGINS[c] }).catch(() => false);
         msg.textContent = 'Checking…';
-        try { await AI.testApiKey(k, c); msg.innerHTML = '<span class="ai-ok">The key works.</span>'; }
+        try { await AI.testApiKey(k, c); msg.innerHTML = `<span class="ai-ok">${k ? 'The key works.' : 'Your saved key works.'}</span>`; }
         catch (e) { msg.innerHTML = `<span class="ai-bad">${esc(e.message)}</span>${granted ? '' : ` (Chrome didn’t allow contacting ${CLOUDS[c].name}.)`}`; }
       };
     });
@@ -1299,9 +1444,10 @@ export async function openAiSettings(opts = {}) {
     };
     box.querySelectorAll('input[name=aiJudge]').forEach(r => r.onchange = () => { $b('.ai-jev').hidden = r.value !== 'jev' || !r.checked; });
     $b('#jevShow').onclick = e => { const i = $b('#aiKey-jev'); const show = i.type === 'password'; i.type = show ? 'text' : 'password'; e.target.textContent = show ? 'Hide' : 'Show'; };
+    wireRemove($b('#jevRm'), $b('#aiKey-jev'), $b('[data-key=jev]'));
     $b('#jevTest').onclick = async () => {
       const k = $b('#aiKey-jev').value.trim(), msg = $b('#jevMsg');
-      if (!k) { msg.textContent = 'Paste a key first.'; return; }
+      if (!k && !ks.keys.jev) { msg.textContent = 'Paste a key first.'; return; }
       // Ask for the host inside the click, before any other await.
       const granted = await chrome.permissions.request({ origins: JEV_ORIGINS }).catch(() => false);
       msg.textContent = 'Checking…';
@@ -1337,10 +1483,12 @@ export async function openAiSettings(opts = {}) {
       if (!CLAUDE_CODE_MODEL_RE.test(ccModel)) { ctx.toast('The Claude Code model name can only have letters, numbers, dots, dashes and colons.'); return; }
       // Claude Code needs the native messaging permission. Ask inside the click, before any await.
       const native = cloud === 'claudecode' || ($b('#aiGhCli').checked && !state.settings.ghCli) ? AI.requestNativeAccess() : Promise.resolve(true);
+      // A typed key replaces the saved one; an empty field keeps it; Remove removes it.
       const newKeys = { gemini: $b('#aiKey-gemini').value.trim(), claude: $b('#aiKey-claude').value.trim() };
-      const changed = c => newKeys[c] !== keys[c];
+      const removing = n => $b(`#aiKey-${n}`).dataset.remove === '1';
+      const changed = c => !!newKeys[c] || removing(c);
       // Ask for the API hosts of new keys inside the click, before any await.
-      const origins = KEY_CLOUDS.filter(c => newKeys[c] && changed(c)).flatMap(c => ORIGINS[c]);
+      const origins = KEY_CLOUDS.filter(c => newKeys[c]).flatMap(c => ORIGINS[c]);
       const judge = box.querySelector('input[name=aiJudge]:checked')?.value || 'ai';
       const newJev = $b('#aiKey-jev').value.trim();
       if (judge === 'jev' && newJev) origins.push(...JEV_ORIGINS);
@@ -1374,12 +1522,32 @@ export async function openAiSettings(opts = {}) {
       removedGroups.forEach(k => delete groups[k]);
       await perm;
       if (!(await native)) ctx.toast('Chrome didn’t allow talking to the Claude Code helper. Press Test connection or Test gh to try again.');
-      for (const c of KEY_CLOUDS) {
-        await AI.setApiKey(newKeys[c], c);
-        if (!newKeys[c] && keys[c]) chrome.permissions.remove({ origins: ORIGINS[c] }).catch(() => {});
+      // New keys go in the system keychain (through the helper) or, without it, the unlocked passphrase vault.
+      let target;
+      if (KEY_CLOUDS.some(c => newKeys[c]) || newJev) {
+        target = await KEYS.saveTarget();
+        if (typeof target === 'object') {
+          $b('#keyStore').scrollIntoView({ block: 'center' });
+          ctx.toast(esc(target.error));
+          return;
+        }
       }
-      if (judge === 'jev' && !newJev) { ctx.toast('Jev needs an API key from the TypeSafe console. Your AI engine decides watch and stage checks until you add one.'); }
-      if (newJev !== jevKey) await AI.setJevKey(newJev);
+      try {
+        for (const c of KEY_CLOUDS) {
+          if (newKeys[c]) await AI.setApiKey(newKeys[c], c, target);
+          else if (removing(c)) {
+            await AI.setApiKey('', c);
+            chrome.permissions.remove({ origins: ORIGINS[c] }).catch(() => {});
+          }
+        }
+        if (newJev) await AI.setJevKey(newJev, target);
+        else if (removing('jev')) await AI.setJevKey('');
+      } catch (err) {
+        $b('#keyStore').scrollIntoView({ block: 'center' });
+        ctx.toast(`Couldn’t save your key: ${esc(err.message)}`);
+        return;
+      }
+      if (judge === 'jev' && !(await AI.hasJevKey())) { ctx.toast('Jev needs an API key from the TypeSafe console. Your AI engine decides watch and stage checks until you add one.'); }
       await saveTabStrip({ collapseOthers: $b('#stripCollapseOthers').checked });
       // Every Tab Desk page applies the new lanes when this is stored (board-ui.js loadLanes).
       if (lanesEd.changed()) await chrome.storage.local.set({ [LANES_KEY]: lanesOut.lanes });
