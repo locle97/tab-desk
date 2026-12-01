@@ -68,9 +68,14 @@ export function normalizeSettings(s) {
       const statusRules = clip(String(r?.statusRules || '').trim(), MAX_INSTRUCTIONS);
       if (fields) o.fields = fields;
       if (fields && statusRules) o.statusRules = statusRules;
+      // How watchers and stage checks read these pages: extra words for them, and whether they read the
+      // page fields only (not the page text) when the fields were found.
+      const watch = clip(String(r?.watch || '').trim(), MAX_INSTRUCTIONS);
+      if (watch) o.watch = watch;
+      if (fields && r?.watchRead === 'fields') o.watchRead = 'fields';
       return o;
     })
-    .filter(r => r.pattern && (r.instructions || r.fields) && compilePattern(r.pattern))
+    .filter(r => r.pattern && (r.instructions || r.fields || r.watch) && compilePattern(r.pattern))
     .slice(0, MAX_RULES);
   return out;
 }
@@ -134,6 +139,20 @@ export function mostSpecificRule(rules, url) {
     if (score > bestScore) { best = r; bestScore = score; }
   }
   return best;
+}
+/**
+ * What your page rules say to a watcher or a stage check about one page: the most specific matching
+ * rule's instructions, its words for watching, and whether to read only its page fields.
+ * Returns { pattern, instructions, watch, fieldsOnly } or null when no rule matches.
+ */
+export function watchRuleFor(settings, url) {
+  if (!url) return null;
+  const rules = settings?.rules || [];
+  const ins = mostSpecificRule(rules.filter(x => x.instructions), url);
+  const wr = mostSpecificRule(rules.filter(x => x.watch), url);
+  const fr = mostSpecificRule(rules.filter(x => x.fields), url);
+  if (!ins && !wr && !fr) return null;
+  return { pattern: (wr || ins || fr).pattern, instructions: ins?.instructions || '', watch: wr?.watch || '', fieldsOnly: fr?.watchRead === 'fields' };
 }
 export function instructionsFor(settings, groupName, url) {
   return pickInstructions(settings, groupName, url).text;

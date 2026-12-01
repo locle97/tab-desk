@@ -6,7 +6,7 @@
 // model only where Chrome offers it, else watch.js hands the check to an open Tab Desk page).
 
 import {
-  DEFAULT_SETTINGS, normalizeSettings, instructionsFor, chooseEngine, cleanText, langCode,
+  DEFAULT_SETTINGS, normalizeSettings, instructionsFor, watchRuleFor, chooseEngine, cleanText, langCode,
   isReadableUrl, notLoaded, tabPrompt, groupPrompt, localContext, geminiRequest, parseSse, geminiError,
   baseTabPrompt, tabInstructionBlock, draftPrompt, cleanDraft, pickInstructions, INSTRUCTION_TEMPLATE, DEFAULT_TAB_INSTRUCTIONS,
   cacheKey, fnv, pruneCache, mergeRemote, ON_DEVICE_LANGS, MAX_GROUP_TABS, INSIGHT_SCHEMA, parseInsight, oneSentence,
@@ -925,7 +925,13 @@ async function askJson({ kind, system, user, schema, group, signal, engine, st }
 }
 
 /** The pages of some tabs for a stage or watch prompt. Page text only when it may be read and sent. */
-async function promptPages(tabs, { withText, access }) {
+/**
+ * The tabs as the watch and stage prompts see them. Each page follows your most specific matching page
+ * rule: its instructions and watch words go along, its page fields (or a built-in preset's) are read
+ * fresh with the status your status rules give, and a rule set to read the fields only leaves the page
+ * text out. Then the signature is the fields alone, so a watcher wakes the AI only when they change.
+ */
+async function promptPages(tabs, { withText, access, settings = null }) {
   await loadInsights();
   const out = [];
   for (const t of tabs) {
@@ -933,9 +939,21 @@ async function promptPages(tabs, { withText, access }) {
     const ins = tabInsight(url);
     const st = normalizeStatus(ins?.manual) || normalizeStatus(ins?.status);
     const p = { title: t.title || '', url, summary: ins?.summary || '', status: st ? STATUSES[st].label : '' };
+    const rule = settings ? watchRuleFor(settings, url) : null;
+    if (rule && (rule.instructions || rule.watch)) p.rule = { pattern: rule.pattern, instructions: rule.instructions, watch: rule.watch };
     if (withText && access) {
-      const page = await extractTab(t, { access });
-      if (page.readable) { p.text = page.text; p.states = page.states || ''; p.sig = contentSig(page); }
+      const plan = settings ? fieldPlanFor(settings, url) : null;
+      const page = await extractTab(t, { access, fields: plan?.fields });
+      const found = !!(plan && page.fields && foundAny(plan.fields, page.fields));
+      if (found) {
+        p.fields = fieldsBlock(plan.fields, page.fields);
+        const d = decideStatus(plan.rules, { title: page.title, url: page.url, ...page.fields });
+        if (d && d.status !== 'unknown' && STATUSES[d.status]) p.ruleStatus = STATUSES[d.status].label;
+      }
+      if (found && rule?.fieldsOnly && plan.source === 'rule') {
+        p.fieldsOnly = true;
+        p.sig = fnv(JSON.stringify(page.fields));
+      } else if (page.readable) { p.text = page.text; p.states = page.states || ''; p.sig = contentSig(page) + (found ? fnv(JSON.stringify(page.fields)) : ''); }
       else p.unreadable = page.reason || 'unreadable';
     }
     out.push(p);
@@ -953,7 +971,7 @@ export async function stageCheck(group, { stage, next, history = '', signal } = 
   const access = await hasPageAccess();
   const withText = engine === 'local' || !!cloudConsent(st.settings);
   const tabs = [...group.tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0)).slice(0, MAX_GROUP_TABS);
-  const pages = await promptPages(tabs, { withText, access });
+  const pages = await promptPages(tabs, { withText, access, settings: st.settings });
   const { system, user } = stagePrompt({ name: group.name, stage, next, pages, history, lang: uiLang(), budget: engine === 'local' ? 6000 : 60000 });
   const text = await askJson({ kind: 'stage', system, user, schema: STAGE_SCHEMA, group: group.name, signal, engine, st });
   const r = parseVerdict(text, 'verdict', VERDICTS);
@@ -970,11 +988,11 @@ export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '
   if (!tabs.length) return { state: 'failed', reason: 'The tabs you were watching were closed.', sig: '' };
   const access = await hasPageAccess();
   if (!access) throw new AiError('Watching needs page access. Allow it in Settings › General › Privacy.', 'access');
-  const pages = await promptPages(tabs, { withText: true, access });
+  const st = await engineState();
+  const pages = await promptPages(tabs, { withText: true, access, settings: st.settings });
   const sig = fnv(JSON.stringify(pages.map(p => [p.url, p.sig || p.unreadable || ''])));
   if (lastSig && sig === lastSig) return { unchanged: true, sig };
   if (pages.every(p => p.unreadable)) return { unchanged: true, sig, note: 'Chrome has the watched tabs asleep or unreadable.' };
-  const st = await engineState();
   const engine = pickEngine('tab', st.settings, st.local, st.hasKey);
   if (engine === 'cloud' && !cloudConsent(st.settings)) throw new AiError(`Watching sends page text to ${CLOUDS[st.settings.cloud].name}. Summarize a tab once to agree, or use the on-device model.`, 'consent');
   const { system, user } = watchPrompt({ name, guide, pages, previous, lang: uiLang(), budget: engine === 'local' ? 6000 : 60000 });

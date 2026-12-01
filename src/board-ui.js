@@ -500,8 +500,19 @@ function saveNote(name, text) {
 
 /* ---------- watch a task ---------- */
 
+/** The Watch sheet for the task holding tab `tabId`, with that tab picked. Returns false when no task holds it. */
+export function openWatchForTab(tabId) {
+  if (!ctx.AIUI.aiEnabled()) return false;
+  if (!rows.length) rows = buildRows();
+  const r = rows.find(x => x.g.tabs.some(t => t.id === tabId));
+  if (!r) return false;
+  selId = r.g.id;
+  openWatch(r, null, { tabIds: [tabId] });
+  return true;
+}
+
 /** The Watch sheet: your words, which tabs, how often, when to give up, what to do when it happens. */
-function openWatch(r, w = null) {
+function openWatch(r, w = null, { tabIds = null } = {}) {
   const esc = ctx.esc;
   const s = STAGE[r.stage];
   const next = LANE_LABEL[nextOf(r.stage)];
@@ -519,7 +530,7 @@ function openWatch(r, w = null) {
   const guide = w ? w.guide : chips[curKey]?.guide || '';
   const every = w?.every || 60;
   const giveUp = w ? W.giveUpOf(w) : 4 * 3600;
-  const tabSel = new Set(w ? w.tabIds : r.g.tabs.filter(t => t === r.lead || r.g.tabs.length <= 3).map(t => t.id));
+  const tabSel = new Set(w ? w.tabIds : tabIds || r.g.tabs.filter(t => t === r.lead || r.g.tabs.length <= 3).map(t => t.id));
   const fmt = sec => (sec >= 3600 ? `${sec / 3600} hour${sec === 3600 ? '' : 's'}` : sec >= 60 ? `${sec / 60} min` : `${sec} s`);
   const others = r.watchers.filter(x => x !== w && x.state === 'on');
   const title = !w ? 'Watch' : settled ? 'Watch again:' : 'Change a watcher on';

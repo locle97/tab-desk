@@ -75,7 +75,7 @@ onWorkspacesChanged(list => { workspaces = list; render(); if (!$('#pal').hidden
 chrome.runtime.onMessage.addListener(msg => {
   if (PANEL) return; // these are for the full page
   if (msg?.type === 'open-palette') openPalette();
-  if (msg?.type === 'show-view') { const v = viewFromHash(msg.view); if (v) setView(v); }
+  if (msg?.type === 'show-view') { const v = viewFromHash(msg.view); if (v) setView(v); watchFromHash(msg.view); }
 });
 
 /* ---------- toast + running actions ---------- */
@@ -121,6 +121,7 @@ function setView(v) {
 /** A view as a URL hash for the full page ("group=12", "inbox", "workspaces"), and back. */
 function viewHash(v) { return v?.kind === 'group' ? `group=${v.id}` : v && v.kind !== 'dashboard' ? v.kind : ''; }
 function viewFromHash(h = '') {
+  if (/^watch=\d+$/.test(h)) return { kind: 'dashboard' };
   const m = /^group=(\d+)$/.exec(h);
   if (m) return groupById(+m[1]) ? { kind: 'group', id: +m[1] } : null;
   return ['inbox', 'workspaces', 'dashboard'].includes(h) ? { kind: h } : null;
@@ -1210,8 +1211,17 @@ async function start() {
   if (hash) history.replaceState(null, '', location.pathname);
   setView((!PANEL && viewFromHash(hash)) || { kind: 'dashboard' });
   if (hash === 'palette') openPalette();
+  watchFromHash(hash);
 }
 start();
+
+/** "More options…" from the page's right-click menu (#watch=<tab id>): the board's Watch sheet for that tab. */
+function watchFromHash(h = '') {
+  const m = /^watch=(\d+)$/.exec(h);
+  if (!m || PANEL) return;
+  if (!boardMode()) { dash.view = 'board'; saveDash(); renderMain(); }
+  if (!B.openWatchForTab(+m[1])) toast('Put this tab in a group to watch it with more options, or use a quick prompt from its right-click menu.');
+}
 
 /* ---------- resizable sidebar ---------- */
 {

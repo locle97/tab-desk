@@ -3,7 +3,9 @@
 // tab when there is one.
 
 import { getTabStrip, groupsToCollapse } from './lib/tab-strip.js';
-import { runCheck, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher } from './lib/watch.js';
+import { runCheck, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher, loadPresets, startWatcher, PRESETS_KEY } from './lib/watch.js';
+import { getSettings, PAGE_ORIGINS } from './lib/ai.js';
+import { UNTITLED } from './lib/model.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
 
@@ -27,12 +29,59 @@ async function openDashboard({ palette = false, view = '', windowId } = {}) {
   await chrome.tabs.create({ url: PAGE + (hash ? `#${hash}` : ''), ...(windowId != null && { windowId }) });
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({ id: 'open-dashboard', title: 'Open full dashboard', contexts: ['action'] }, () => void chrome.runtime.lastError);
-});
+// Right-click menus: "Open full dashboard" on the toolbar icon, and "Watch this tab" on any page with
+// your quick prompts (Settings › Stages), your selected words, and More options… for the full sheet.
+const PAGE_CONTEXTS = ['page', 'frame', 'selection', 'link', 'image'];
+let menuChain = Promise.resolve();
+function buildMenus() {
+  menuChain = menuChain.then(async () => {
+    const presets = await loadPresets().catch(() => []);
+    await chrome.contextMenus.removeAll();
+    const add = o => chrome.contextMenus.create(o, () => void chrome.runtime.lastError);
+    add({ id: 'open-dashboard', title: 'Open full dashboard', contexts: ['action'] });
+    add({ id: 'watch', title: 'Watch this tab', contexts: PAGE_CONTEXTS });
+    presets.forEach((p, i) => add({ id: `watch:p${i}`, parentId: 'watch', title: p.label, contexts: PAGE_CONTEXTS }));
+    add({ id: 'watch:sel', parentId: 'watch', title: 'Tell me when: “%s”', contexts: ['selection'] });
+    add({ id: 'watch:sep', parentId: 'watch', type: 'separator', contexts: PAGE_CONTEXTS });
+    add({ id: 'watch:more', parentId: 'watch', title: 'More options…', contexts: PAGE_CONTEXTS });
+  }).catch(e => console.error('Menus failed', e));
+  return menuChain;
+}
+chrome.runtime.onInstalled.addListener(() => { buildMenus(); });
+chrome.runtime.onStartup.addListener(() => { buildMenus(); });
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[PRESETS_KEY]) buildMenus(); });
+
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'open-dashboard') openDashboard({ windowId: tab?.windowId });
+  else if (String(info.menuItemId).startsWith('watch:')) watchFromMenu(info, tab).catch(e => console.error('Watch from the menu failed', e));
 });
+
+/** A short Chrome notification from the right-click watch (no buttons). */
+function note(title, message) {
+  chrome.notifications.create(`watchmenu:${Date.now()}`, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title, message, priority: 0 }, () => void chrome.runtime.lastError);
+}
+
+/** Start a watcher on the right-clicked tab with a quick prompt or the selected words, without opening Tab Desk. */
+async function watchFromMenu(info, tab) {
+  if (!tab?.id || tab.id < 0) return;
+  const which = String(info.menuItemId).slice(6);
+  if (which === 'more') return openDashboard({ view: `watch=${tab.id}`, windowId: tab.windowId });
+  // Ask for page access inside the click, before any await (already granted: no prompt).
+  const perm = chrome.permissions.request({ origins: PAGE_ORIGINS }).catch(() => false);
+  const settings = await getSettings();
+  if (!settings.enabled) return note('Watching needs the AI', 'Turn on AI summaries in Tab Desk › Settings › General first.');
+  if (!(await perm)) return note('Watching needs page access', 'Tab Desk reads the page to see when it happens. Allow page access to watch it.');
+  let guide = '', label = '';
+  if (which === 'sel') { guide = String(info.selectionText || '').trim(); label = guide.length > 40 ? `${guide.slice(0, 38).trim()}…` : guide; }
+  else { const p = (await loadPresets())[+which.slice(1)]; if (p) { guide = p.guide; label = p.label; } }
+  if (!guide) return;
+  // A tab in a group is watched as part of that task (its row on the board shows the watcher).
+  const g = tab.groupId != null && tab.groupId >= 0 ? await chrome.tabGroups.get(tab.groupId).catch(() => null) : null;
+  const group = g ? (g.title || UNTITLED) : (tab.title || tab.url || 'This tab').slice(0, 80);
+  const url = tab.url || tab.pendingUrl || '';
+  await startWatcher({ group, groupId: g?.id ?? null, tabIds: [tab.id], urls: [url], guide, kind: 'custom', every: 60, giveUp: 4 * 3600, notify: true });
+  note(`Watching ${group}`, `${label}. You’ll get a notification when it happens, then it stops.`);
+}
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === 'open-dashboard') openDashboard({ windowId: tab?.windowId });

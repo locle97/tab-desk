@@ -998,6 +998,12 @@ function ruleRow(r = { pattern: '', instructions: '' }) {
       </div>
       <div class="ai-fields-out ai-small" aria-live="polite"></div>
     </details>
+    <details class="ai-fields ai-watch"${r.watch || r.watchRead ? ' open' : ''}>
+      <summary class="ai-small">Watching and stage checks${r.watch || r.watchRead ? '' : ' <span class="ai-muted">(optional)</span>'}</summary>
+      ${hint('Watchers and “ready for the next stage” checks always get this rule’s instructions, page fields and status. Add words just for them here.')}
+      <textarea class="ai-rule-watch" rows="${rowsFor(r.watch)}" maxlength="${MAX_INSTRUCTIONS}" placeholder="For example: Ignore the codecov and Vercel preview checks. A check that is skipped counts as passed. Only the Status field decides whether the run finished." aria-label="Words for watchers and stage checks">${esc(r.watch || '')}</textarea>
+      <label class="ai-check ai-small"><input type="checkbox" class="ai-rule-wread" ${r.watchRead === 'fields' ? 'checked' : ''}><span>Read only the page fields and their status, not the page text (needs page fields above). The AI is asked only when a field changes.</span></label>
+    </details>
   </div>`;
 }
 
@@ -1374,12 +1380,15 @@ export async function openAiSettings(opts = {}) {
         instructions: el.querySelector('.ai-rule-ins').value.trim(),
         fields: el.querySelector('.ai-rule-fields').value.trim(),
         statusRules: el.querySelector('.ai-rule-status').value.trim(),
+        watch: el.querySelector('.ai-rule-watch').value.trim(),
+        watchRead: el.querySelector('.ai-rule-wread').checked ? 'fields' : '',
       }));
       const problem = r => {
-        if (!(r.pattern || r.instructions || r.fields || r.statusRules)) return '';
+        if (!(r.pattern || r.instructions || r.fields || r.statusRules || r.watch)) return '';
         if (!r.pattern) return 'A rule needs a pattern.';
         if (!compilePattern(r.pattern)) return 'One rule’s pattern isn’t valid.';
-        if (!r.instructions && !r.fields) return 'A rule needs instructions or page fields.';
+        if (!r.instructions && !r.fields && !r.watch) return 'A rule needs instructions, page fields or words for watching.';
+        if (r.watchRead && !r.fields) return 'Reading only the page fields needs page fields on that rule.';
         if (r.statusRules && !r.fields) return 'Status rules need page fields to read.';
         const fe = parseFields(r.fields).errors[0];
         if (fe) return `Page fields, line ${fe.line}: ${fe.message}.`;
@@ -1419,7 +1428,7 @@ export async function openAiSettings(opts = {}) {
         claudeModel: $b('#aiModel-claude').value.trim() || DEFAULT_CLAUDE_MODEL,
         general: $b('#aiGeneral').value.trim(),
         groups,
-        rules: rulesOut.filter(r => r.pattern && (r.instructions || r.fields)).map(({ el, ...r }) => r),
+        rules: rulesOut.filter(r => r.pattern && (r.instructions || r.fields || r.watch)).map(({ el, ...r }) => r),
         presets: $b('#aiPresets').checked,
         ...Object.fromEntries(KEY_CLOUDS.filter(changed).map(c => [consentKey(c), 0])),
       });
