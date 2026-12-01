@@ -14,7 +14,7 @@
 
 import {
   LANES, LANE_LABEL, LANE_WHO, LANE_COLOR, STAGE, setLanes, stageOf, nextOf, isPlaced, canMove, moveKind, recordMove, verdictFor,
-  trackVerdict, historyContext, leadTab, rowButtons, sortRows, changesSince, changesLine, needsNote, awayFor, forgetOld, ageLabel, awayLabel,
+  trackVerdict, historyContext, leadTab, rowButtons, sortRows, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel,
 } from './lib/board.js';
 import { LANES_KEY, DEFAULT_LANES, fillTemplate, safeLink } from './lib/lanes.js';
 import * as W from './lib/watch.js';
@@ -88,7 +88,7 @@ export async function initBoard(c) {
   noteActivity();
 }
 
-const editing = () => !!document.activeElement?.closest?.('.b-detail textarea, .b-sheet, .w-sheet');
+const editing = () => !!document.activeElement?.closest?.('.b-detail textarea, .w-sheet');
 const entryOf = name => entries[name] || {};
 function setEntry(name, e) { entries[name] = e; dirty.add(name); saveSoon(); }
 function saveSoon() {
@@ -116,7 +116,7 @@ export function noteActivity() {
   else meta.lastActive = now;
 }
 
-/** A tab became active: remember which group you are in, for "where you stopped". */
+/** A tab became active: remember which group you are in, for the welcome-back strip. */
 export function noteActiveTab(t, group) {
   noteActivity();
   if (!group || group.name === meta.current) return;
@@ -445,14 +445,9 @@ export function setLane(id, to, label = '') {
   if (to !== 'done' && ctx.AIUI.aiEnabled() && kind !== 'back') setTimeout(() => { const g = ctx.model().groups.find(x => x.name === r.name); if (g) checkOne(g).catch(() => {}); }, 400);
 }
 
-/** Switch to the tab a row is about. Leaving the group you were in asks where you stopped. */
+/** Switch to the tab a row is about. */
 function go(r, t = r?.lead) {
   if (!r || !t) return;
-  const cur = meta.current && meta.current !== r.name && rows.find(x => x.name === meta.current);
-  if (cur && needsNote(entryOf(cur.name), meta.enteredAt)) return askNote(cur, () => doGo(r, t));
-  doGo(r, t);
-}
-function doGo(r, t) {
   saveMeta({ current: r.name, enteredAt: Date.now() });
   ctx.perform(() => ctx.A.activateTab(t));
 }
@@ -491,34 +486,6 @@ function runButton(r, i = 0) {
       return navigator.clipboard.writeText(text).then(() => ctx.toast('Copied'), () => ctx.toast('Couldn’t copy to the clipboard.'));
     }
   }
-}
-
-function askNote(cur, then) {
-  const esc = ctx.esc;
-  document.querySelector('.b-sheet')?.remove();
-  const el = document.createElement('div');
-  el.className = 'b-sheet';
-  el.setAttribute('role', 'dialog');
-  el.setAttribute('aria-label', `Note for ${cur.name}`);
-  el.innerHTML = `<label class="q" for="bSheetInput">Leaving <b>${esc(cur.name)}</b>. Where did you stop?</label>
-    <input id="bSheetInput" type="text" autocomplete="off" value="${esc(entryOf(cur.name).note || '')}" placeholder="e.g. Read the retry code, still need the queue worker">
-    <div class="btns"><button class="btn sm ghost" data-b="skip" type="button">Skip</button><button class="btn sm primary" data-b="save" type="button">Save note</button></div>`;
-  document.body.append(el);
-  const input = el.querySelector('input');
-  const close = save => {
-    if (save) saveNote(cur.name, input.value);
-    else saveMeta({ enteredAt: Date.now() }); // don't ask again for this visit
-    el.remove();
-    then();
-  };
-  el.querySelector('[data-b=save]').onclick = () => close(true);
-  el.querySelector('[data-b=skip]').onclick = () => close(false);
-  input.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); close(true); }
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(false); }
-  });
-  input.focus();
-  input.select();
 }
 
 function saveNote(name, text) {

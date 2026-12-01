@@ -862,7 +862,7 @@ document.addEventListener('keydown', e => {
     if (!$('#modal').hidden) return closeModal();
   }
   if (!mod && !e.altKey && !e.shiftKey && view.kind === 'dashboard' && boardMode() && $('#pal').hidden && $('#modal').hidden && !menuEl
-    && !e.target.closest?.('input, textarea, select, [contenteditable], .b-sheet') && (!e.target.closest?.('button') || e.target.closest('.b-row') || e.key !== 'Enter' && e.key !== ' ')) {
+    && !e.target.closest?.('input, textarea, select, [contenteditable]') && (!e.target.closest?.('button') || e.target.closest('.b-row') || e.key !== 'Enter' && e.key !== ' ')) {
     if (B.boardKey(e)) { e.preventDefault(); return; }
   }
   if (e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {

@@ -750,10 +750,6 @@ body.panel .inbox-row { margin-top: 10px; }
 .b-facts { color: var(--faint); }
 
 /* note when leaving a group */
-.b-sheet { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 72; width: min(440px, calc(100vw - 24px)); display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
-.b-sheet .q { font-size: 13px; }
-.b-sheet input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: var(--ink); font: inherit; font-size: 13px; }
-.b-sheet .btns { display: flex; justify-content: flex-end; gap: 6px; }
 
 /* columns: the five lanes side by side (full page only) */
 .board.cols { max-width: none; display: grid; grid-template-columns: repeat(var(--lanes, 5), minmax(170px, 1fr)); gap: 10px; align-items: start; overflow-x: auto; padding-bottom: 4px; }
