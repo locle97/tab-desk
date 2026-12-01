@@ -221,6 +221,11 @@ export function tabSummary(t) {
   if (!aiEnabled()) return '';
   return AI.tabInsight(urlOf(t))?.summary || '';
 }
+/** When the tab's status was last written by the AI or page fields (ms), or 0. */
+export function tabWrittenAt(t) {
+  if (!aiEnabled()) return 0;
+  return AI.tabInsight(urlOf(t))?.at || 0;
+}
 /** The tab is being read or summarized right now. */
 export const tabBusy = t => busy.has(t.id) || waking.has(t.id) || queued.has(t.id);
 /** Summarize one group and its tabs (call from a click). */
@@ -454,7 +459,7 @@ async function runTab({ tabId, force, wake }) {
       tab = await wakeTab(tabId, slept);
     }
     // Still not loaded (it failed to load in time): summarizeTab keeps the saved summary.
-    await AI.summarizeTab(tab, { force, reuse, access: state.access, groupName: x.owner?.name ?? null });
+    await AI.summarizeTab(tab, { force, reuse, access: state.access, groupName: x.owner?.name ?? null, history: x.owner ? ctx.boardContextFor?.(x.owner.name) || '' : '' });
     marks.delete(tabId);
   } catch (e) {
     if (e?.name !== 'AbortError') { console.warn('Summary failed', e); tabErrors.set(tabId, e?.message || String(e)); }
