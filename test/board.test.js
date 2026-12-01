@@ -2,7 +2,7 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   setLanes, LANES, LANE_LABEL, stageOf, nextOf, isPlaced, canMove, moveKind, recordMove, verdictFor, trackVerdict, leadTab, autoLabel,
-  rowButtons, sortRows, changesSince, changesLine, needsNote, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, NOTE_ASK_MS, FORGET_MS, TRAIL_MAX, historyContext,
+  rowButtons, sortRows, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, FORGET_MS, TRAIL_MAX, historyContext,
 } from '../src/lib/board.js';
 import { DEFAULT_STAGES, PRESETS } from '../src/lib/lanes.js';
 
@@ -106,14 +106,6 @@ test('what changed while you were away, one line per task', () => {
 
 test('rows sort oldest waiting first', () => {
   assert.deepEqual(sortRows([{ name: 'b', since: 5 }, { name: 'a', since: 1 }, { name: 'c', since: 5 }]).map(r => r.name), ['a', 'b', 'c']);
-});
-
-test('leaving a group asks for a note only after a while, and only once per visit', () => {
-  const now = 1_000_000;
-  assert.equal(needsNote({}, now - 10, now), false);
-  assert.equal(needsNote({}, now - NOTE_ASK_MS, now), true);
-  assert.equal(needsNote({ note: 'x', noteAt: now - 5 }, now - NOTE_ASK_MS, now), false);
-  assert.equal(needsNote({ note: 'x', noteAt: now - NOTE_ASK_MS - 1 }, now - NOTE_ASK_MS, now), true);
 });
 
 test('away time, forgetting old groups and labels', () => {

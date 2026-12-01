@@ -27,7 +27,6 @@ export function setLanes(raw) {
 export const currentLanes = () => current;
 
 export const AWAY_MS = 30 * 60 * 1000;      // away this long → the board says what changed
-export const NOTE_ASK_MS = 60 * 1000;       // in a group this long → leaving it asks for a note
 export const TRAIL_MAX = 8;
 export const FORGET_MS = 30 * 24 * 60 * 60 * 1000; // entries of groups not seen for 30 days are dropped
 
@@ -152,12 +151,6 @@ export function changesLine(changes) {
   if (!parts.length) return 'Nothing changed while you were away.';
   if (parts.length > 4) return `${parts.slice(0, 3).join(', ')} and ${parts.length - 3} more changed.`;
   return parts.length === 1 ? `${parts[0]}.` : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}.`;
-}
-
-/** Leaving a group asks for a note when you were in it a while and haven't written one since you came in. */
-export function needsNote(entry, enteredAt, now = Date.now()) {
-  if (!enteredAt || now - enteredAt < NOTE_ASK_MS) return false;
-  return !entry?.note || (entry.noteAt || 0) < enteredAt;
 }
 
 /** How long the person was away, or 0 when it's less than AWAY_MS. */
