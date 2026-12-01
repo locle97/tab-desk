@@ -3,6 +3,7 @@
 // tab when there is one.
 
 import { getTabStrip, groupsToCollapse } from './lib/tab-strip.js';
+import { runCheck, idOfAlarm, ensureAlarms, openWatched } from './lib/watch.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
 
@@ -63,3 +64,21 @@ async function collapseOtherGroups({ tabId, windowId }) {
   }
 }
 chrome.tabs.onActivated.addListener(info => { collapseOtherGroups(info).catch(e => console.error(e)); });
+
+// Watchers (lib/watch.js): a Chrome alarm per running watcher wakes this worker for each check. When the
+// on-device model is the engine and can't run here, an open Tab Desk page runs the check instead.
+
+chrome.alarms.onAlarm.addListener(async alarm => {
+  const id = idOfAlarm(alarm.name);
+  if (!id) return;
+  try {
+    await runCheck(id);
+  } catch (e) {
+    if (e?.code !== 'no-local') { console.error('Watch check failed', e); return; }
+    chrome.runtime.sendMessage({ type: 'watch-run', id }).catch(() => {});
+  }
+});
+chrome.runtime.onStartup.addListener(() => { ensureAlarms().catch(e => console.error(e)); });
+chrome.runtime.onInstalled.addListener(() => { ensureAlarms().catch(e => console.error(e)); });
+chrome.notifications.onClicked.addListener(id => { if (id.startsWith('watch:')) openWatched(id).catch(() => {}); chrome.notifications.clear(id); });
+chrome.notifications.onButtonClicked.addListener(id => { if (id.startsWith('watch:')) openWatched(id).catch(() => {}); chrome.notifications.clear(id); });

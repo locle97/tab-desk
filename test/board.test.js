@@ -1,130 +1,109 @@
-import { test } from 'node:test';
+import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  laneOfStatus, groupLane, leadTab, actionLabel, trackLane, sortRows, changesSince, changesLine,
-  needsNote, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, NOTE_ASK_MS, FORGET_MS, TRAIL_MAX, ackLane, recordMove, historyContext,
+  setLanes, LANES, LANE_LABEL, stageOf, nextOf, isPlaced, canMove, moveKind, recordMove, verdictFor, trackVerdict, leadTab, autoLabel,
+  rowButtons, sortRows, changesSince, changesLine, needsNote, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, NOTE_ASK_MS, FORGET_MS, TRAIL_MAX, historyContext,
 } from '../src/lib/board.js';
+import { DEFAULT_STAGES, PRESETS } from '../src/lib/lanes.js';
 
 const tab = (url, lastAccessed = 0) => ({ url, lastAccessed });
-const statusFrom = map => t => map[t.url] ?? null;
+afterEach(() => setLanes(null));
 
-test('statuses map to lanes; reference and unknown count as Idle', () => {
-  assert.equal(laneOfStatus('action'), 'action');
-  assert.equal(laneOfStatus('review'), 'review');
-  assert.equal(laneOfStatus('test'), 'test');
-  assert.equal(laneOfStatus('working'), 'working');
-  assert.equal(laneOfStatus('idle'), 'idle');
-  assert.equal(laneOfStatus('info'), 'idle');
-  assert.equal(laneOfStatus(null), 'idle');
+test('the default stages are a software task, ending in Done', () => {
+  assert.deepEqual(LANES, ['plan', 'build', 'review', 'test', 'ship']);
+  assert.equal(nextOf('plan'), 'build');
+  assert.equal(nextOf('ship'), 'done');
+  assert.equal(nextOf('done'), null);
+  assert.equal(LANE_LABEL.done, 'Done');
 });
 
-test('a group sits in the lane of its most urgent tab', () => {
-  const tabs = [tab('a'), tab('b'), tab('c')];
-  assert.equal(groupLane(tabs, statusFrom({ a: 'working', b: 'review', c: 'idle' })).lane, 'review');
-  assert.equal(groupLane(tabs, statusFrom({ a: 'working', b: 'test' })).lane, 'test');
-  assert.equal(groupLane(tabs, statusFrom({ a: 'info' })).lane, 'idle');
-  assert.equal(groupLane([], statusFrom({})).lane, 'idle');
+test('a new task starts in the first stage; a saved stage that no longer exists falls back to it', () => {
+  assert.equal(stageOf({}), 'plan');
+  assert.equal(stageOf({ stage: 'review' }), 'review');
+  assert.equal(stageOf({ stage: 'gone' }), 'plan');
+  assert.equal(stageOf({ stage: 'done' }), 'done');
+  assert.equal(isPlaced({}), false);
+  assert.equal(isPlaced({ stage: 'gone', placed: true }), false);
 });
 
-test('a lane you set holds until a tab status written after it asks more of you', () => {
-  const tabs = [tab('a'), tab('b')];
-  const st = { a: 'action', b: 'working' };
-  const at = { a: 100, b: 100 };
-  const written = t => at[t.url] || 0;
-  const entry = { override: { lane: 'working', at: 200 } };
-  // You handled the request and handed it back: the old Need action (written before) doesn't pull it back.
-  let r = groupLane(tabs, statusFrom(st), entry, 300, written);
-  assert.deepEqual([r.lane, r.manual, r.expired], ['working', true, false]);
-  // Triage re-read the page and wrote Working again: still yours.
-  r = groupLane(tabs, statusFrom({ ...st, a: 'working' }), entry, 300, t => (t.url === 'a' ? 250 : 100));
-  assert.equal(r.lane, 'working');
-  // The agent asks something new after your move: back to Need action.
-  r = groupLane(tabs, statusFrom(st), entry, 300, t => (t.url === 'a' ? 250 : 100));
-  assert.deepEqual([r.lane, r.manual, r.expired, r.reason], ['action', false, true, 'action']);
-  // Done comes back for new work, not for a newer "finished".
-  const done = { override: { lane: 'done', at: 200 } };
-  assert.equal(groupLane([tab('a')], statusFrom({ a: 'idle' }), done, 300, () => 250).lane, 'done');
-  assert.equal(groupLane([tab('a')], statusFrom({ a: 'review' }), done, 300, () => 250).lane, 'review');
-  // A lane more urgent than the tabs (you said "Needs me now") stays until you move it.
-  assert.equal(groupLane([tab('a')], statusFrom({ a: 'working' }), { override: { lane: 'action', at: 200 } }, 300, () => 250).lane, 'action');
+test('a task moves one stage forward, or back to any earlier stage, never jumping ahead', () => {
+  assert.equal(canMove('build', 'review'), true);
+  assert.equal(canMove('build', 'test'), false, 'no skipping Review');
+  assert.equal(canMove('build', 'done'), false);
+  assert.equal(canMove('ship', 'done'), true);
+  assert.equal(canMove('test', 'plan'), true, 'back to any earlier stage');
+  assert.equal(canMove('done', 'ship'), true);
+  assert.equal(canMove('done', 'plan'), false);
+  assert.equal(canMove('build', 'build'), false);
+  assert.equal(canMove('plan', 'test', false), true, 'a task nobody placed yet can go anywhere');
+  assert.deepEqual([moveKind('build', 'review'), moveKind('test', 'build'), moveKind('plan', 'test', false), moveKind('plan', 'test')], ['next', 'back', 'place', null]);
 });
 
-test('Acknowledge parks a group in Agent working while a tab runs, else Idle; moves go on the trail', () => {
-  assert.equal(ackLane([tab('a'), tab('b')], statusFrom({ a: 'review', b: 'working' })), 'working');
-  assert.equal(ackLane([tab('a')], statusFrom({ a: 'review' })), 'idle');
-  const e = recordMove({ lane: 'review', since: 1, trail: [] }, 'idle', 'Acknowledged: nothing to do', 500, { kind: 'ack' });
-  assert.deepEqual(e.override, { lane: 'idle', at: 500, kind: 'ack' });
-  assert.deepEqual(e.trail, [{ at: 500, lane: 'idle', text: 'Acknowledged: nothing to do', by: 'you' }]);
-  assert.equal(trackLane(e, 'idle', 'x', 600).changed, false, 'the move is not logged twice');
+test('moves go on the trail as yours; verdicts only count for the stage they were given in', () => {
+  const e = recordMove({ trail: [] }, 'review', 'Ready: PR opened', 500);
+  assert.deepEqual([e.stage, e.placed, e.since], ['review', true, 500]);
+  assert.deepEqual(e.trail, [{ at: 500, lane: 'review', text: 'Ready: PR opened', by: 'you' }]);
+  assert.equal(recordMove({}, 'test', 'x', 1, { by: 'auto' }).trail[0].by, 'auto');
+  assert.equal(verdictFor(e, { stage: 'build', verdict: 'ready' }), null);
+  assert.equal(verdictFor(e, { stage: 'review', verdict: 'ready' }).verdict, 'ready');
+  let t = trackVerdict(e, { stage: 'review', verdict: 'needs_you', reason: 'Asks to rebase' }, 600);
+  assert.equal(t.changed, true);
+  assert.deepEqual(t.entry.trail.at(-1), { at: 600, lane: 'review', v: 'needs_you', text: 'Asks to rebase' });
+  t = trackVerdict(t.entry, { stage: 'review', verdict: 'needs_you', reason: 'still' }, 700);
+  assert.equal(t.changed, false, 'the same verdict is noted once');
+  const nt = trackVerdict(e, { stage: 'review', verdict: 'not_yet', reason: 'running' }, 800);
+  assert.equal(nt.entry.trail.length, 1, 'not yet is not news');
+});
+
+test('the row button moves to the next stage, or opens the tab when it needs you', () => {
+  assert.deepEqual(rowButtons('build'), [{ label: 'Move to Review', action: 'next', to: 'review', ready: false }]);
+  assert.equal(rowButtons('build', { verdict: 'ready' })[0].ready, true);
+  assert.deepEqual(rowButtons('build', { verdict: 'needs_you', reason: 'Claude asks: keep the old email?' })[0], { label: 'Answer', action: 'open' });
+  assert.equal(rowButtons('build', { verdict: 'needs_you', reason: 'x', ack: true })[0].action, 'next', 'acknowledged: back to the move');
+  assert.deepEqual(rowButtons('ship').map(b => [b.label, b.action, b.to]), [['Move to Done', 'next', 'done'], ['Merge', 'openNext', 'done']]);
+  assert.deepEqual(rowButtons('done'), [{ label: 'Save & close', action: 'saveClose' }]);
+  assert.equal(autoLabel('CI failed on 2 tests'), 'Fix');
+});
+
+test('custom stages drive the board', () => {
+  setLanes(PRESETS.pr.lanes);
+  assert.deepEqual(LANES, ['draft', 'checks', 'review', 'merge']);
+  assert.equal(canMove('draft', 'review'), false);
+  assert.equal(rowButtons('checks')[0].label, 'Move to Review');
+  assert.equal(stageOf({ stage: 'build' }), 'draft', 'a stage from the old setup falls back to the first');
+});
+
+test('the lead tab is the most recent tab that needs action, else the most recent tab', () => {
+  const tabs = [tab('a', 5), tab('b', 9), tab('c', 7)];
+  assert.equal(leadTab(tabs, t => ({ a: 'action', c: 'action' })[t.url] || null).url, 'c');
+  assert.equal(leadTab(tabs, () => 'working').url, 'b');
+  assert.equal(leadTab([], () => null), null);
 });
 
 test('the AI gets your recent moves and note as context', () => {
   const now = 10 * 60000;
   assert.equal(historyContext({}, now), '');
-  const ctx = historyContext({ note: 'Answered the migration question', noteAt: now - 5 * 60000,
-    trail: [{ at: now - 60000, lane: 'action', text: 'agent asked' }, { at: now - 2 * 60000, lane: 'working', text: 'Handed back to agent', by: 'you' }] }, now);
-  assert.match(ctx, /2 min ago: Handed back to agent \(now Agent working\)/);
-  assert.match(ctx, /Their note \(5 min ago\): Answered the migration question/);
-  assert.match(ctx, /only for something new since then/);
-  assert.doesNotMatch(ctx, /agent asked/);
+  const ctx = historyContext({ note: 'Asked for retries', noteAt: now - 5 * 60000,
+    trail: [{ at: now - 60000, lane: 'build', v: 'needs_you', text: 'asks' }, { at: now - 2 * 60000, lane: 'build', text: 'Sent back to Build', by: 'you' }] }, now);
+  assert.match(ctx, /2 min ago: Sent back to Build \(now in Build\)/);
+  assert.match(ctx, /Their note \(5 min ago\): Asked for retries/);
+  assert.doesNotMatch(ctx, /asks/);
 });
 
-test('a snoozed group waits in Idle until the snooze ends', () => {
-  const tabs = [tab('a')];
-  const st = statusFrom({ a: 'action' });
-  assert.deepEqual(
-    (({ lane, snoozed }) => ({ lane, snoozed }))(groupLane(tabs, st, { snoozeUntil: 2000 }, 1000)),
-    { lane: 'idle', snoozed: true },
-  );
-  assert.equal(groupLane(tabs, st, { snoozeUntil: 2000 }, 3000).lane, 'action');
-});
-
-test('the lead tab is the most recent tab with the lane status, else the most recent tab', () => {
-  const tabs = [tab('a', 5), tab('b', 9), tab('c', 7), tab('d', 1)];
-  const st = statusFrom({ a: 'review', c: 'review', b: 'working' });
-  assert.equal(leadTab(tabs, st, 'review').url, 'c');
-  assert.equal(leadTab(tabs, st, 'test').url, 'b');
-  assert.equal(leadTab([], st, 'idle'), null);
-});
-
-test('the row button for Need action reads the summary', () => {
-  assert.equal(actionLabel('action', 'Claude Code asks: run the migration on staging?'), 'Answer');
-  assert.equal(actionLabel('action', 'Needs your permission to edit files'), 'Answer');
-  assert.equal(actionLabel('action', 'CI failed: 2 tests time out'), 'Fix');
-  assert.equal(actionLabel('action', 'Merge conflict in README'), 'Fix');
-  assert.equal(actionLabel('action', 'Needs you to create the D1 database'), 'Open');
-  assert.equal(actionLabel('review'), 'Review');
-  assert.equal(actionLabel('test'), 'Test');
-  assert.equal(actionLabel('working'), 'Peek');
-  assert.equal(actionLabel('idle'), 'Next task');
-});
-
-test('lane changes go on the trail; the first sighting only starts the clock', () => {
-  let { entry, changed } = trackLane({}, 'working', 'Agent started', 100);
-  assert.equal(changed, true);
-  assert.deepEqual([entry.lane, entry.since, entry.trail], ['working', 100, undefined]);
-  ({ entry, changed } = trackLane(entry, 'working', 'still', 200));
-  assert.equal(changed, false);
-  ({ entry, changed } = trackLane(entry, 'review', 'PR #4 ready', 300));
-  assert.deepEqual(entry.trail, [{ at: 300, lane: 'review', text: 'PR #4 ready' }]);
-  assert.equal(entry.since, 300);
-  for (let i = 0; i < 20; i++) ({ entry } = trackLane(entry, i % 2 ? 'review' : 'working', `x${i}`, 400 + i));
-  assert.equal(entry.trail.length, TRAIL_MAX);
+test('what changed while you were away, one line per task', () => {
+  const entries = {
+    Docs: { trail: [{ at: 50, lane: 'build', text: '' }, { at: 150, lane: 'test', v: 'ready', text: 'preview live' }] },
+    Pay: { trail: [{ at: 120, lane: 'build', v: 'needs_you', text: 'asks' }] },
+    Notes: { trail: [{ at: 130, lane: 'done', text: 'Moved', by: 'you' }] },
+  };
+  const c = changesSince(entries, 100);
+  assert.deepEqual(c.map(x => x.name), ['Pay', 'Notes', 'Docs']);
+  assert.equal(changesLine(c), 'Pay needs you, Notes is done and Docs is ready for Ship.');
+  assert.equal(changesLine([]), 'Nothing changed while you were away.');
 });
 
 test('rows sort oldest waiting first', () => {
   assert.deepEqual(sortRows([{ name: 'b', since: 5 }, { name: 'a', since: 1 }, { name: 'c', since: 5 }]).map(r => r.name), ['a', 'b', 'c']);
-});
-
-test('what changed while you were away, one line per group where it ended up', () => {
-  const entries = {
-    Docs: { trail: [{ at: 50, lane: 'working', text: '' }, { at: 150, lane: 'review', text: 'draft ready' }] },
-    Pay: { trail: [{ at: 120, lane: 'action', text: 'asks' }] },
-  };
-  const c = changesSince(entries, 100);
-  assert.deepEqual(c.map(x => x.name), ['Pay', 'Docs']);
-  assert.equal(changesLine(c), 'Pay needs you and Docs is ready for review.');
-  assert.equal(changesLine([]), 'Nothing changed while you were away.');
 });
 
 test('leaving a group asks for a note only after a while, and only once per visit', () => {

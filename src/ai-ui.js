@@ -1090,7 +1090,7 @@ export async function openAiSettings(opts = {}) {
     <div class="settings-layout">
       <nav class="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
         <button class="settings-tab" role="tab" id="setTab-general" data-tab="general" aria-controls="setPanel-general" aria-selected="${tab === 'general'}" tabindex="${tab === 'general' ? 0 : -1}" type="button">${IC.gear}<span>General</span></button>
-        <button class="settings-tab" role="tab" id="setTab-board" data-tab="board" aria-controls="setPanel-board" aria-selected="${tab === 'board'}" tabindex="${tab === 'board' ? 0 : -1}" type="button">${IC.lanes}<span>Board</span></button>
+        <button class="settings-tab" role="tab" id="setTab-board" data-tab="board" aria-controls="setPanel-board" aria-selected="${tab === 'board'}" tabindex="${tab === 'board' ? 0 : -1}" type="button">${IC.lanes}<span>Stages</span></button>
         <button class="settings-tab" role="tab" id="setTab-instructions" data-tab="instructions" aria-controls="setPanel-instructions" aria-selected="${tab === 'instructions'}" tabindex="${tab === 'instructions' ? 0 : -1}" type="button">${IC.note}<span>Summary instructions</span></button>
         <button class="settings-tab" role="tab" id="setTab-performance" data-tab="performance" aria-controls="setPanel-performance" aria-selected="${tab === 'performance'}" tabindex="${tab === 'performance' ? 0 : -1}" type="button">${IC.gauge}<span>Performance</span></button>
         <button class="settings-tab" role="tab" id="setTab-usage" data-tab="usage" aria-controls="setPanel-usage" aria-selected="${tab === 'usage'}" tabindex="${tab === 'usage' ? 0 : -1}" type="button">${IC.chart}<span>Usage</span></button>
@@ -1418,7 +1418,7 @@ export async function openAiSettings(opts = {}) {
       await refreshState();
       ctx.closeModal();
       ctx.render();
-      ctx.toast(lanesEd.changed() ? 'Settings saved. Press Triage all to sort your tabs into the new lanes.' : 'Settings saved');
+      ctx.toast(lanesEd.changed() ? 'Settings saved. Press Check all stages to check every task against the new stages.' : 'Settings saved');
     };
   });
 }

@@ -1,116 +1,89 @@
-// The action board: every tab group once, in the lane of the next thing that has to happen.
-// Lanes are ordered by who acts next: you first (Need action, Need review, Need test), then the
-// agents (Agent working), then finished groups (Idle). A group you mark Done sits on one line below.
+// The board: every tab group is one task on a production line of stages (lib/lanes.js). A task moves
+// one stage forward at a time, or back to any earlier stage, and Done ends the line. For each task the
+// AI answers "is it ready for the next stage?" (ready, not yet, needs you); that verdict is shown on the
+// row and never moves a task by itself, unless the stage says to move on automatically.
 // Pure functions only, so they can be tested without Chrome; board-ui.js draws and stores.
 
-import { rollupStatus, setStatuses } from './ai-core.js';
-import { DEFAULT_LANES, cleanLanes, lanesSig, parkedLane } from './lanes.js';
+import { cleanLanes, DEFAULT_STAGES } from './lanes.js';
 
-// The current lanes (Settings › Board). setLanes() refills these in place, so importers see the current ones.
+// The current stages (Settings › Stages). setLanes() refills these in place, so importers see the current ones.
 export const LANES = [];
 export const LANE_LABEL = { done: 'Done' };
 export const LANE_WHO = {};
 export const LANE_COLOR = {};
-export const LANE_WHY = {};
-export const LANE_EMPTY = {};
-export const LANE_BUTTONS = {};
-/** What you can do from a group's resume card, per lane: [label, lane it moves to (or a command)]. */
-export const MOVES = {};
-/** Lanes from most to least urgent. Done is the least. */
-const URGENCY = [];
-let PARKED = 'idle';
-let current = DEFAULT_LANES;
+export const STAGE = {};
+let current = DEFAULT_STAGES;
 
-const WHY = { you: 'waiting on you', agent: 'no need to look', nobody: 'ready for a next task' };
-const EMPTY = { you: 'Nothing here needs you.', agent: 'Nothing is running.', nobody: 'Drag a group here to park it.' };
-const DEFAULT_WHY = { action: 'blocked on you', review: 'ready for you to check', test: 'try it yourself' };
-const DEFAULT_EMPTY = { action: 'Nothing is blocked on you.', review: 'Nothing to review.', test: 'Nothing to test.', working: 'No agent is running.' };
-
-/** Use a lane setup (checked with cleanLanes) for the board and for the statuses the AI picks from. */
+/** Use a stage setup (checked with cleanLanes). Returns the stages. */
 export function setLanes(raw) {
-  const lanes = cleanLanes(raw);
-  current = lanes;
-  LANES.length = 0; URGENCY.length = 0;
-  for (const o of [LANE_LABEL, LANE_WHO, LANE_COLOR, LANE_WHY, LANE_EMPTY, LANE_BUTTONS, MOVES]) for (const k of Object.keys(o)) delete o[k];
-  for (const l of lanes) {
-    LANES.push(l.id); URGENCY.push(l.id);
-    LANE_LABEL[l.id] = l.label; LANE_WHO[l.id] = l.who; LANE_COLOR[l.id] = l.color;
-    LANE_WHY[l.id] = DEFAULT_WHY[l.id] && l.label === DEFAULT_LANES.find(d => d.id === l.id)?.label ? DEFAULT_WHY[l.id] : WHY[l.who];
-    LANE_EMPTY[l.id] = DEFAULT_EMPTY[l.id] && l.label === DEFAULT_LANES.find(d => d.id === l.id)?.label ? DEFAULT_EMPTY[l.id] : EMPTY[l.who];
-    LANE_BUTTONS[l.id] = l.buttons;
-    MOVES[l.id] = l.moves.map(m => [m.label, m.to]);
-  }
+  const stages = cleanLanes(raw);
+  current = stages;
+  LANES.length = 0;
+  for (const o of [LANE_LABEL, LANE_WHO, LANE_COLOR, STAGE]) for (const k of Object.keys(o)) delete o[k];
+  for (const l of stages) { LANES.push(l.id); LANE_LABEL[l.id] = l.label; LANE_WHO[l.id] = l.who; LANE_COLOR[l.id] = l.color; STAGE[l.id] = l; }
   LANE_LABEL.done = 'Done';
-  MOVES.done = [['Not done yet', 'auto']];
-  URGENCY.push('done');
-  PARKED = parkedLane(lanes);
-  setStatuses(lanes, lanesSig(lanes));
-  return lanes;
+  return stages;
 }
 export const currentLanes = () => current;
-/** Lanes whose rows wait on you: loud, counted in "need you", with Acknowledge. */
-export const isYouLane = lane => LANE_WHO[lane] === 'you';
 
-export const SNOOZE_MS = 60 * 60 * 1000;
 export const AWAY_MS = 30 * 60 * 1000;      // away this long → the board says what changed
 export const NOTE_ASK_MS = 60 * 1000;       // in a group this long → leaving it asks for a note
 export const TRAIL_MAX = 8;
 export const FORGET_MS = 30 * 24 * 60 * 60 * 1000; // entries of groups not seen for 30 days are dropped
 
-/** A tab status → the lane it puts its group in. Reference, unknown and no status go to the parked lane. */
-export function laneOfStatus(s) {
-  return LANES.includes(s) ? s : PARKED;
-}
-
-export const moreUrgent = (a, b) => URGENCY.indexOf(a) < URGENCY.indexOf(b);
+/** The stage a task is in: its saved stage while that still exists, else the first stage. */
+export const stageOf = (entry = {}) => (entry.stage === 'done' || LANES.includes(entry.stage) ? entry.stage : LANES[0]);
+/** The stage after this one ('done' after the last). */
+export const nextOf = id => (id === 'done' ? null : LANES[LANES.indexOf(id) + 1] || 'done');
+/** A task nobody has moved yet can be placed in any stage; after that it moves one step at a time. */
+export const isPlaced = (entry = {}) => !!entry.placed && (entry.stage === 'done' || LANES.includes(entry.stage));
 
 /**
- * The lane a group is in.
- * A lane you set (by a move, a drag or Acknowledge) holds until something new happens: a tab status
- * written after your move that is more urgent than the lane you chose. Statuses the AI wrote before
- * your move are what you already dealt with, so they never pull the group back. (A re-read of an
- * unchanged page keeps its old status and time, so Triage all doesn't undo your move either.)
- * `writtenAt(t)` is when a tab's status was last written (0 when unknown).
- * `expired` tells the caller to forget the lane you set; `reason` is the tab status that ended it.
- * A snoozed group waits in Idle until the snooze ends.
+ * Whether a task in `from` may go to `to`: the next stage, or back to any earlier stage. From Done it
+ * can go back to the last stage. A task you haven't placed yet can go anywhere.
  */
-export function groupLane(tabs, statusOf, entry = {}, now = Date.now(), writtenAt = () => 0) {
-  const auto = laneOfStatus(rollupStatus(tabs.map(statusOf)));
-  // A lane you set that no longer exists (you deleted it) is forgotten.
-  const o = entry.override && (LANES.includes(entry.override.lane) || entry.override.lane === 'done') ? entry.override : null;
-  let manual = !!o, reason = null;
-  if (o) {
-    // Only statuses written after your move count, and only when they ask more of you than your lane.
-    const fresh = tabs.filter(t => statusOf(t) && writtenAt(t) > (o.at || 0));
-    const newer = laneOfStatus(rollupStatus(fresh.map(statusOf)));
-    // A group you marked Done only comes back for work: a newer "finished" (Idle) doesn't reopen it.
-    if (fresh.length && moreUrgent(newer, o.lane) && !(o.lane === 'done' && newer === 'idle')) { manual = false; reason = newer; }
-  }
-  const lane = manual ? o.lane : auto;
-  const snoozed = !!entry.snoozeUntil && entry.snoozeUntil > now && lane !== 'done';
-  return { lane: snoozed ? 'idle' : lane, auto, manual, snoozed, expired: !!entry.override && !manual, reason };
+export function canMove(from, to, placed = true) {
+  if (from === to || !(to === 'done' || LANES.includes(to))) return false;
+  if (!placed) return true;
+  if (from === 'done') return to === LANES.at(-1);
+  if (to === nextOf(from)) return true;
+  return to !== 'done' && LANES.indexOf(to) < LANES.indexOf(from);
 }
-
-/** Where Acknowledge puts a group: the lane of a tab an agent is still working on, else the parked lane. */
-export function ackLane(tabs, statusOf) {
-  const running = LANES.find(l => LANE_WHO[l] === 'agent' && tabs.some(t => statusOf(t) === l));
-  return running || PARKED;
+/** 'next', 'back', 'place' or null: the kind of move from → to. */
+export function moveKind(from, to, placed = true) {
+  if (!canMove(from, to, placed)) return null;
+  if (!placed) return 'place';
+  return to === nextOf(from) ? 'next' : 'back';
 }
 
 /**
- * Note a move you made (a drag, a move button, Acknowledge) on the group's trail and put it in that
- * lane, so trackLane doesn't log the same change again. Returns a new entry.
+ * Move a task and note it on its trail ("since you last looked"). by: 'you' or 'auto' (a stage that
+ * moves on by itself). Returns a new entry.
  */
-export function recordMove(entry = {}, lane, text, now = Date.now(), { kind = 'move', max = TRAIL_MAX } = {}) {
-  const e = { ...entry, lane, since: now, seen: now };
-  e.trail = [...(entry.trail || []), { at: now, lane, text: String(text || '').slice(0, 160), by: 'you' }].slice(-max);
-  e.override = { lane, at: now, kind };
+export function recordMove(entry = {}, to, text, now = Date.now(), { by = 'you', max = TRAIL_MAX } = {}) {
+  const e = { ...entry, stage: to, placed: true, since: now, seen: now };
+  e.trail = [...(entry.trail || []), { at: now, lane: to, text: String(text || '').slice(0, 160), by }].slice(-max);
   return e;
 }
 
+/** The verdict that applies to a task now: one given for its current stage, or null. */
+export const verdictFor = (entry, v) => (v && v.stage === stageOf(entry) ? v : null);
+
 /**
- * What the AI should know about your decisions on this group when it reads its tabs: your note and
- * your last moves, with how long ago. Empty when there is nothing.
+ * Note a new verdict on the trail when it changed (ready / needs you), so the welcome-back strip can say
+ * so. Returns { entry, changed }.
+ */
+export function trackVerdict(entry = {}, v, now = Date.now(), max = TRAIL_MAX) {
+  const key = v ? `${v.stage}:${v.verdict}` : '';
+  if (!v || entry.lastVerdict === key) return { entry, changed: false };
+  const e = { ...entry, lastVerdict: key };
+  if (v.verdict !== 'not_yet') e.trail = [...(entry.trail || []), { at: now, lane: v.stage, v: v.verdict, text: String(v.reason || '').slice(0, 160) }].slice(-max);
+  return { entry: e, changed: true };
+}
+
+/**
+ * What the AI should know about your decisions on this task when it checks it: your note and your
+ * last moves, with how long ago. Empty when there is nothing.
  */
 export function historyContext(entry, now = Date.now(), max = 3) {
   if (!entry) return '';
@@ -118,55 +91,43 @@ export function historyContext(entry, now = Date.now(), max = 3) {
   const mine = (entry.trail || []).filter(x => x.by === 'you').slice(-max);
   const note = String(entry.note || '').replace(/\s+/g, ' ').trim();
   if (!mine.length && !note) return '';
-  const lines = ['The person’s own decisions on this work (newer than the page state they saw then):'];
-  for (const x of mine) lines.push(`- ${ago(x.at)}: ${x.text || `moved it to ${LANE_LABEL[x.lane] || x.lane}`} (now ${LANE_LABEL[x.lane] || x.lane})`);
+  const lines = ['The person’s own decisions on this task (newer than the page state they saw then):'];
+  for (const x of mine) lines.push(`- ${ago(x.at)}: ${x.text || `moved it to ${LANE_LABEL[x.lane] || x.lane}`} (now in ${LANE_LABEL[x.lane] || x.lane})`);
   if (note) lines.push(`- Their note${entry.noteAt ? ` (${ago(entry.noteAt)})` : ''}: ${note.slice(0, 300)}`);
-  lines.push('A request, question, review or test that was already on the page when they decided is handled. ' +
-    'Choose Need action, Need review or Need test only for something new since then.');
+  lines.push('Something that was already on the pages when they decided is dealt with. Say needs_you only for something new since then.');
   return lines.join('\n');
 }
 
-/**
- * The tab a row is about: the one whose status put the group in its lane, the most recently used
- * of those; otherwise the group's most recently used tab.
- */
-export function leadTab(tabs, statusOf, lane) {
+/** The tab a row is about: the most recently used tab that needs action, else the most recently used tab. */
+export function leadTab(tabs, statusOf) {
   const recent = list => list.reduce((a, t) => (!a || (t.lastAccessed || 0) > (a.lastAccessed || 0) ? t : a), null);
-  return recent(tabs.filter(t => laneOfStatus(statusOf(t)) === lane && statusOf(t))) || recent(tabs);
+  return recent(tabs.filter(t => statusOf(t) === 'action')) || recent(tabs);
 }
 
-/** A label read from the summary, for a "switch to the tab" button with no label: Answer, Fix or Open. */
+/** A label read from the text, for the button of a task that needs you: Answer, Fix or Open. */
 export function autoLabel(text = '') {
   if (/\?|\bask|permission|approv|confirm|decid|answer|reply|choose|pick/i.test(text)) return 'Answer';
   if (/fail|error|conflict|broken|crash|red\b/i.test(text)) return 'Fix';
   return 'Open';
 }
 
-/** A row's buttons, from its lane's setup, with labels filled in: [{ label, action, to?, arg? }]. Main button first. */
-export function rowButtons(lane, text = '') {
-  if (lane === 'done') return [{ label: 'Save & close', action: 'saveClose' }];
-  return (LANE_BUTTONS[lane] || [{ label: '', action: 'open' }]).map(b => ({ ...b, label: b.label || autoLabel(text) }));
-}
-
-/** The row's main button label. */
-export const actionLabel = (lane, text = '') => rowButtons(lane, text)[0].label;
-
 /**
- * Note a group's lane. When it changed, adds a line to the group's trail ("since you last looked")
- * and restarts its clock. The first time a group is seen it only starts the clock.
- * Returns { entry, changed } with a new entry object.
+ * A row's buttons, main one first: [{ label, action, to?, arg?, ready? }]. The main button moves the
+ * task to its next stage, or opens the tab that needs you; the stage's own buttons follow.
  */
-export function trackLane(entry = {}, lane, text, now = Date.now(), max = TRAIL_MAX) {
-  if (entry.lane === lane) return { entry, changed: false };
-  const e = { ...entry, lane, since: now, seen: now };
-  if (entry.lane) e.trail = [...(entry.trail || []), { at: now, lane, text: String(text || '').slice(0, 160) }].slice(-max);
-  return { entry: e, changed: true };
+export function rowButtons(stage, verdict = null, text = '') {
+  if (stage === 'done') return [{ label: 'Save & close', action: 'saveClose' }];
+  const next = nextOf(stage);
+  const main = verdict?.verdict === 'needs_you' && !verdict.ack
+    ? { label: autoLabel(verdict.reason || text), action: 'open' }
+    : { label: `Move to ${LANE_LABEL[next]}`, action: 'next', to: next, ready: verdict?.verdict === 'ready' };
+  return [main, ...(STAGE[stage]?.buttons || []).map(b => (b.action === 'openNext' ? { ...b, to: next } : { ...b }))];
 }
 
 /** Oldest waiting first. */
 export const sortRows = rows => [...rows].sort((a, b) => (a.since || 0) - (b.since || 0) || a.name.localeCompare(b.name));
 
-/** Trail lines written after `since`, across groups, oldest first: [{ name, lane, text, at }]. */
+/** Trail lines written after `since`, across groups, oldest first: [{ name, lane, text, at, v?, by? }]. */
 export function changesSince(entries, since) {
   const out = [];
   for (const [name, e] of Object.entries(entries || {})) {
@@ -175,12 +136,16 @@ export function changesSince(entries, since) {
   return out.sort((a, b) => a.at - b.at);
 }
 
-/** One line for the welcome-back strip: "Docs site is ready for review, and Payments needs you." */
+/** One line for the welcome-back strip: "Docs site is ready for Test and Payments needs you." */
 export function changesLine(changes) {
   const last = new Map();
-  for (const c of changes) last.set(c.name, c.lane); // only where each group ended up
-  const verb = { action: 'needs you', review: 'is ready for review', test: 'is ready to test', working: 'went back to work', idle: 'finished', done: 'is done' };
-  const parts = [...last].map(([name, lane]) => `${name} ${verb[lane] || 'changed'}`);
+  for (const c of changes) last.set(c.name, c); // only the latest per task
+  const say = c => {
+    if (c.v === 'ready') return `is ready for ${LANE_LABEL[nextOf(c.lane)] || 'the next stage'}`;
+    if (c.v === 'needs_you') return 'needs you';
+    return c.lane === 'done' ? 'is done' : `moved to ${LANE_LABEL[c.lane] || c.lane}`;
+  };
+  const parts = [...last].map(([name, c]) => `${name} ${say(c)}`);
   if (!parts.length) return 'Nothing changed while you were away.';
   if (parts.length > 4) return `${parts.slice(0, 3).join(', ')} and ${parts.length - 3} more changed.`;
   return parts.length === 1 ? `${parts[0]}.` : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}.`;
@@ -216,4 +181,5 @@ export function awayLabel(ms) {
   if (h >= 48) return `${Math.round(h / 24)} days`;
   return h ? `${h} h${m % 60 ? ` ${m % 60} m` : ''}` : `${m} m`;
 }
-setLanes(DEFAULT_LANES);
+
+setLanes(null);

@@ -521,7 +521,7 @@ function layoutSeg() {
 /** Triage all on the board; Summarize all with the cards. Same work: every group and its tabs. */
 function readAllButton({ icon = false } = {}) {
   const running = AIUI.anyGroupRunning() || B.triageRunning();
-  if (boardMode()) return `<button class="btn sm${PANEL ? '' : ' primary'}" data-act="b-triage" type="button" ${running ? 'disabled' : ''} title="Read every open tab now and sort the groups by what they need">${ICON.triage}<span>Triage all</span></button>`;
+  if (boardMode()) return `<button class="btn sm${PANEL ? '' : ' primary'}" data-act="b-triage" type="button" ${running ? 'disabled' : ''} title="Read every open tab, then ask every task whether it’s ready for its next stage">${ICON.triage}<span>Check all stages</span></button>`;
   return icon
     ? `<button class="icon-btn" data-act="sum-all" type="button" ${running ? 'disabled' : ''} title="Summarize every group and its tabs" aria-label="Summarize all">${AIUI.sparkIcon()}</button>`
     : `<button class="btn sm" data-act="sum-all" type="button" ${running ? 'disabled' : ''} title="Summarize every group and its tabs">${AIUI.sparkIcon()}<span>Summarize all</span></button>`;
@@ -581,7 +581,7 @@ function renderDashboard() {
       else b += B.renderBoard({ columns: boardColumns() });
       if (model.inbox.length) b += inboxRow();
     }
-    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> do it</span><span><kbd>Space</kbd> open</span><span><kbd>A</kbd> acknowledge</span><span><kbd>N</kbd> note</span><span>Drag a row to another lane</span></div>`;
+    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> move on</span><span><kbd>Space</kbd> open</span><span><kbd>A</kbd> acknowledge</span><span><kbd>N</kbd> note</span><span><kbd>W</kbd> watch</span><span>Drag a row to the next stage, or back</span></div>`;
     return b + '</div>';
   }
   const sorted = sortGroups(model.groups, sortMode(), g => statusRank(groupSt(g)));
@@ -941,6 +941,7 @@ function dropTarget(e) {
 }
 
 function markDragging(on) {
+  if (drag?.kind === 'lane') { if (on) B.markDropZones(drag.id); else B.clearDropZones(); }
   const sel = !drag ? [] : drag.kind === 'lane' ? [`[data-bgid="${drag.id}"]`] : drag.kind === 'group' ? [`[data-gid="${drag.id}"]`, `.card[data-card="${drag.id}"]`] : drag.ids.map(id => `[data-dtab="${id}"]`);
   if (sel.length) document.querySelectorAll(sel.join(',')).forEach(n => n.classList.toggle('is-dragging', on));
 }
@@ -1007,6 +1008,7 @@ function endDrag() {
 
 document.addEventListener('focusout', e => { if (e.target.id === 'renameInput') commitRename(); });
 document.addEventListener('input', e => { if (e.target.matches?.('[data-bnote]')) B.onNoteInput(e.target); });
+document.addEventListener('change', e => { if (e.target.matches?.('[data-bplace]')) B.onPlace(e.target); });
 ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, () => B.noteActivity(), { capture: true, passive: true }));
 chrome.tabs.onActivated.addListener(({ tabId }) => { const x = tabById(tabId); B.noteActiveTab(x?.t, x?.owner); });
 
@@ -1197,7 +1199,7 @@ async function start() {
   await AIUI.initAi({ esc, toast, openModal, closeModal, render: () => render(), renderMain: () => renderMain(), tabById, groupById, openMenu, menuItem, menuLabel, allTabs: () => allTabs(model), onPainted: onAiPainted, boardContextFor: name => B.contextFor(name) })
     .catch(e => console.error('AI summaries failed to start', e));
   await B.initBoard({
-    model: () => model, AIUI, A, ICON, PANEL, esc, toast, perform, titleOf, setView, doSaveClose,
+    model: () => model, AIUI, A, ICON, PANEL, esc, toast, perform, titleOf, setView, doSaveClose, openModal, closeModal,
     renderMain: () => renderMain(), renderBoardIfShown,
   }).catch(e => console.error('Board failed to start', e));
   await refresh();
