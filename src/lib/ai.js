@@ -17,7 +17,8 @@ import {
 } from './ai-core.js';
 import { fieldPlanFor, foundAny, factsLine, fieldsBlock } from './fields.js';
 import { ghTarget, ghRequest, ghBlock } from './gh.js';
-import { stagePrompt, watchPrompt, parseVerdict, STAGE_SCHEMA, WATCH_SCHEMA, VERDICTS, WATCH_STATES } from './stage-ai.js';
+import { JEV_URL, JEV_ORIGINS, jevThreshold, JEV_BUDGET, JEV_USD_PER_TOKEN, jevRequest, parseJev, jevError, reasonPrompt, reasonOf, notYetLine } from './jev.js';
+import { pageBlocks, stagePrompt, watchPrompt, parseVerdict, STAGE_SCHEMA, WATCH_SCHEMA, VERDICTS, WATCH_STATES } from './stage-ai.js';
 
 const SETTINGS_KEY = 'aiSettings';
 const API_KEY = 'aiGeminiKey';
@@ -64,6 +65,16 @@ export async function setApiKey(key, cloud = 'gemini') {
     await saveSettings({ [consentKey(cloud)]: 0 });
   }
 }
+
+/** The Jev (TypeSafe) API key, kept like the other keys: this device only. */
+const JEV_KEY = 'aiJevKey';
+export async function getJevKey() { const r = await chrome.storage.local.get(JEV_KEY); return typeof r[JEV_KEY] === 'string' ? r[JEV_KEY] : ''; }
+export async function setJevKey(key) {
+  key = String(key || '').trim();
+  if (key) await chrome.storage.local.set({ [JEV_KEY]: key });
+  else await chrome.storage.local.remove(JEV_KEY);
+}
+export { JEV_ORIGINS };
 
 export function onSettingsChanged(cb) {
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -414,7 +425,7 @@ async function logged(entry, run) {
     error = stopped ? 'Stopped' : (e?.message || String(e));
     throw e;
   } finally {
-    if (!stopped) countUsage({ provider: entry.engine === 'cloud' ? entry.cloud : 'local', ok: !error, ...meter, ms: Date.now() - t0 });
+    if (!stopped) countUsage({ provider: entry.engine === 'cloud' ? entry.cloud : entry.engine === 'jev' ? 'jev' : 'local', ok: !error, ...meter, ms: Date.now() - t0 });
     const rec = {
       at: new Date(t0).toISOString(), ms: Date.now() - t0, ...entry,
       system: clipLog(entry.system || ''), user: clipLog(entry.user || ''),
@@ -861,6 +872,48 @@ async function askJson({ kind, system, user, schema, group, signal, engine, st }
   });
 }
 
+/** A plain-text answer (no JSON) from the engine: the watch reason after Jev decided. */
+async function askText({ kind, system, user, group, signal, engine, st }) {
+  if (engine === 'cloud') {
+    return logged({ kind, engine: 'cloud', cloud: st.settings.cloud, model: cloudModel(st.settings), group, system, user },
+      meter => streamCloud(st.settings, { system, user, signal, meter }));
+  }
+  if (!localHere() || st.localApi !== 'prompt') throw new AiError('The on-device model can’t answer this here. Add a cloud key or Claude Code in Settings, or keep a Tab Desk page open.', 'no-local');
+  return logged({ kind, engine: 'local', api: 'prompt', group, system, user }, async () => {
+    const s = await self.LanguageModel.create({ ...lmIO(), initialPrompts: [{ role: 'system', content: system }] }).catch(e => { throw gestureError(e); });
+    try { return await s.prompt(user, { signal }); } finally { s.destroy?.(); }
+  });
+}
+
+/* ---------- Jev: classify a watch check ---------- */
+
+/** One call to Jev. Returns parseJev's answer; throws AiError. */
+async function askJev({ key, body, group, signal }) {
+  const user = typeof body.state === 'string' ? body.state : JSON.stringify(body.state);
+  return logged({ kind: 'watch-jev', engine: 'jev', model: body.model, group, system: body.questions.state.instructions, user }, async meter => {
+    let res;
+    try {
+      res = await fetch(JEV_URL, { method: 'POST', signal, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    } catch (e) {
+      if (e?.name === 'AbortError') throw e;
+      throw new AiError('Couldn’t reach Jev (api.typesafe.ai). Check your connection, and that Tab Desk may reach it (Settings › General › Watch checks).', 'network');
+    }
+    const text = await res.text().catch(() => '');
+    if (!res.ok) { const e = jevError(res.status, text); throw new AiError(e.message, e.code); }
+    let j; try { j = JSON.parse(text); } catch { throw new AiError('Jev’s reply wasn’t JSON.', 'empty'); }
+    const r = parseJev(j);
+    Object.assign(meter, { input: r.input, costUsd: r.input * JEV_USD_PER_TOKEN });
+    return r;
+  });
+}
+
+/** Test a Jev key with a tiny request. Returns { model } or throws AiError. */
+export async function testJev(key) {
+  const body = jevRequest({ name: 'Test', guide: 'The build passed.', state: 'Build #12: all checks passed.' });
+  const r = await askJev({ key, body, group: 'Test' });
+  return { model: r.model, state: r.state };
+}
+
 /** The pages of some tabs for a stage or watch prompt. Page text only when it may be read and sent. */
 /**
  * The tabs as the watch and stage prompts see them. Each page follows your most specific matching page
@@ -964,6 +1017,30 @@ export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '
   if (pages.every(p => p.unreadable)) return { unchanged: true, sig, note: 'Chrome has the watched tabs asleep or unreadable.' };
   const engine = pickEngine('tab', st.settings, st.local, st.hasKey);
   if (engine === 'cloud' && !cloudConsent(st.settings)) throw new AiError(`Watching sends page text to ${CLOUDS[st.settings.cloud].name}. Summarize a tab once to agree, or use the on-device model.`, 'consent');
+  // Jev first: it decides the state cheaply. "Not yet" ends the check with no AI call; a decided state
+  // gets its one-sentence reason from your engine. When Jev isn't sure (or fails), the full AI check runs.
+  if (st.settings.watchJudge === 'jev') {
+    const key = await getJevKey();
+    if (key) {
+      let j = null;
+      try {
+        j = await askJev({ key, body: jevRequest({ name, guide, state: pageBlocks(pages, JEV_BUDGET) }), group: name, signal });
+      } catch (e) {
+        if (e?.name === 'AbortError') throw e;
+        console.warn('Jev failed; the AI decides this check', e);
+      }
+      if (j && j.confidence >= jevThreshold(st.settings)) {
+        if (j.state === 'not_yet') return { state: 'not_yet', reason: notYetLine(j.confidence), sig, engine: 'jev', confidence: j.confidence };
+        const rp = reasonPrompt({ name, guide, state: j.state, pageText: pageBlocks(pages, engine === 'local' ? 6000 : 60000), lang: uiLang() });
+        let reason = '';
+        try { reason = reasonOf(await askText({ kind: 'watch-reason', ...rp, group: name, signal, engine, st }), j.state); } catch (e) {
+          if (e?.name === 'AbortError' || e?.code === 'no-local') throw e;
+          reason = reasonOf('', j.state);
+        }
+        return { state: j.state, reason, sig, engine: 'jev', confidence: j.confidence };
+      }
+    }
+  }
   const { system, user } = watchPrompt({ name, guide, pages, previous, lang: uiLang(), budget: engine === 'local' ? 6000 : 60000 });
   const text = await askJson({ kind: 'watch', system, user, schema: WATCH_SCHEMA, group: name, signal, engine, st });
   const r = parseVerdict(text, 'state', WATCH_STATES);

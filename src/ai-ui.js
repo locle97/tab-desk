@@ -15,6 +15,7 @@ import {
 } from './lib/ai-core.js';
 import { getTabStrip, saveTabStrip } from './lib/tab-strip.js';
 import { parseFields, factsLine, PRESETS } from './lib/fields.js';
+import { JEV_ORIGINS, JEV_KEY_PAGE, JEV_MIN_CONFIDENCE } from './lib/jev.js';
 
 const ORIGINS = { gemini: ['https://generativelanguage.googleapis.com/*'], claude: ['https://api.anthropic.com/*'] };
 const KEY_PAGE = { gemini: 'https://aistudio.google.com/apikey', claude: 'https://platform.claude.com/settings/keys' };
@@ -66,6 +67,7 @@ export async function initAi(c) {
   AI.onSettingsChanged(async () => { await refreshState(); ctx.render(); kickAuto(); });
   AI.onInsightsChanged(schedulePaint);
   watchTabs();
+  followWatchers();
   loadLastRefresh();
   chrome.permissions.onAdded.addListener(refreshAccess);
   chrome.permissions.onRemoved.addListener(refreshAccess);
@@ -497,6 +499,32 @@ function watchTabs() {
   chrome.tabs.onRemoved.addListener(id => { marks.delete(id); sighted.delete(id); titles.delete(id); });
 }
 
+/* ---------- watched tabs: no summaries while watching ---------- */
+// A watched tab changes all the time while its agent or pipeline runs. Summarizing it on every change
+// spends tokens on news the watcher is already following, so the automatic summaries skip it while a
+// watcher checks it. When the watcher settles (done, failed, needs you), the tab is summarized once.
+const watchedTabIds = new Set();     // tab ids with a running watcher
+let watcherStates = new Map();       // watcher id -> state, to notice the moment one settles
+
+function followWatchers() {
+  const apply = (list, first) => {
+    const prev = watcherStates;
+    watcherStates = new Map((list || []).map(w => [w.id, w.state]));
+    watchedTabIds.clear();
+    for (const w of list || []) if (w.state === 'on' && w.tabId != null) watchedTabIds.add(w.tabId);
+    if (first) return;
+    // Settled just now: summarize its tab once, with the result in.
+    for (const w of list || []) {
+      if (w.state === 'on' || prev.get(w.id) !== 'on' || w.tabId == null || watchedTabIds.has(w.tabId)) continue;
+      if (runner && state.settings.enabled && state.access && refreshAllowed()) { tabErrors.delete(w.tabId); enqueue(w.tabId, false); }
+    }
+  };
+  chrome.storage.local.get('watchers').then(r => apply(r.watchers, true)).catch(() => {});
+  chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.watchers) apply(ch.watchers.newValue, false); });
+}
+/** True while a watcher checks this tab: the automatic summaries leave it alone. */
+export const isWatchedTab = id => watchedTabIds.has(id);
+
 /** Look again after `ms`, unless a pass is already due sooner. */
 function kickAuto(ms = 250) {
   const at = Date.now() + ms;
@@ -542,6 +570,8 @@ async function autoPass() {
   // Change signals: read the tab and mark its summary outdated if the page changed.
   for (const { t, owner } of items) {
     if (!liveTab(t) || checking.has(t.id) || queued.has(t.id) || busy.has(t.id)) continue;
+    // Watched: no summary until the watcher has a result (it summarizes the tab then).
+    if (watchedTabIds.has(t.id)) { marks.delete(t.id); continue; }
     const m = marks.get(t.id);
     // You left this tab: summarize it (the model is skipped when the page didn't change).
     if (m?.reason === 'left' && canRun && !t.active) {
@@ -574,7 +604,7 @@ async function autoPass() {
     if (Date.now() >= due) {
       lastRefresh = Date.now();
       chrome.storage.local.set({ [LAST_REFRESH_KEY]: lastRefresh });
-      for (const { t } of items) if (liveTab(t) && !tabErrors.has(t.id)) { refreshing.add(t.id); enqueue(t.id, false); }
+      for (const { t } of items) if (liveTab(t) && !tabErrors.has(t.id) && !watchedTabIds.has(t.id)) { refreshing.add(t.id); enqueue(t.id, false); }
       next = Math.min(next, nextRefreshAt(lastRefresh, s.every));
     } else next = Math.min(next, due);
   }
@@ -780,7 +810,7 @@ const ccWorked = () => { try { return !!localStorage.getItem(CC_OK); } catch { r
 
 /* ---------- Settings › Usage ---------- */
 
-const PROVIDER_LABEL = { local: 'On-device', gemini: 'Gemini API', claude: 'Claude API', claudecode: 'Claude Code' };
+const PROVIDER_LABEL = { local: 'On-device', gemini: 'Gemini API', claude: 'Claude API', claudecode: 'Claude Code', jev: 'Jev (TypeSafe)' };
 const fmtN = n => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(Math.round(n)));
 const fmtUsd = n => (n >= 0.01 ? `$${n.toFixed(2)}` : n > 0 ? `$${n.toFixed(4)}` : '$0');
 const tokensOf = t => t.input + t.output + t.cacheRead + t.cacheWrite;
@@ -804,13 +834,13 @@ export function usageHtml(store, days, now = Date.now()) {
     const t = providers[p];
     const tok = p === 'local' ? '<td colspan="3" class="ai-muted">not counted on-device</td>'
       : `<td>${fmtN(t.input + t.cacheWrite)}</td><td>${fmtN(t.cacheRead)}</td><td>${fmtN(t.output)}</td>`;
-    const cost = p === 'claudecode' ? fmtUsd(t.costUsd) : p === 'local' ? 'free' : '—';
+    const cost = p === 'claudecode' || p === 'jev' ? fmtUsd(t.costUsd) : p === 'local' ? 'free' : '—';
     return `<tr data-provider="${p}"><th scope="row">${PROVIDER_LABEL[p]}</th><td>${t.calls}${t.errors ? ` <span class="ai-bad">(${t.errors} failed)</span>` : ''}</td>${tok}<td>${cost}</td><td>${(t.ms / t.calls / 1000).toFixed(1)} s</td></tr>`;
   }).join('');
   return `<div class="usage-tiles">${tiles.map(([k, v, sub]) => `<div class="usage-tile"><div class="ai-muted ai-small">${k}</div><b>${v}</b><div class="ai-muted ai-small">${sub}</div></div>`).join('')}</div>
     ${bars}
     <div class="usage-table-wrap"><table class="usage-table"><thead><tr><th scope="col">Provider</th><th scope="col">Calls</th><th scope="col">Input</th><th scope="col">Cached input</th><th scope="col">Output</th><th scope="col">Est. cost</th><th scope="col">Avg time</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p class="ai-muted ai-small">Tokens are what each provider reported. <b>Claude Code</b>’s cost is its own estimate of what the same calls would cost on the API: on a Pro or Max plan you aren’t charged per call, but they count toward your plan’s usage limits. Gemini and Claude API calls are billed to your key at your plan’s prices; their consoles show the exact amount.</p>`;
+    <p class="ai-muted ai-small">Tokens are what each provider reported. <b>Claude Code</b>’s cost is its own estimate of what the same calls would cost on the API: on a Pro or Max plan you aren’t charged per call, but they count toward your plan’s usage limits. Gemini and Claude API calls are billed to your key at your plan’s prices; their consoles show the exact amount. <b>Jev</b>’s cost is worked out from its input tokens at $0.042 per million (output is free).</p>`;
 }
 
 function wireUsage(box) {
@@ -977,6 +1007,7 @@ export async function openAiSettings(opts = {}) {
   await refreshState();
   const s = state.settings;
   const keys = { gemini: await AI.getApiKey('gemini'), claude: await AI.getApiKey('claude') };
+  const jevKey = await AI.getJevKey();
   const extId = chrome.runtime.id;
   const os = /Win/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'win' : /Mac/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'mac' : 'linux';
   const saved = await AI.insightCount();
@@ -1052,6 +1083,20 @@ export async function openAiSettings(opts = {}) {
       <label class="ai-check"><input type="checkbox" id="aiGhCli" ${s.ghCli ? 'checked' : ''}><span>Read pull requests and Actions runs with the GitHub CLI when watching</span></label>
       <p class="ai-muted ai-small ai-indent">Watchers and stage checks on a <code>github.com/…/pull/…</code> or <code>…/actions/runs/…</code> tab ask <code>gh</code> on this computer instead of reading the page: every check, review and merge state, and the failed log of a run. Uses the Claude Code helper above (install it even if you don’t use Claude Code) and your <code>gh auth login</code>. Falls back to the page when <code>gh</code> isn’t there.</p>
       <div class="ai-status-line"><span class="ai-dot unavailable" id="ghDot"></span><span id="ghMsg">Press Test gh to check the helper and the GitHub CLI.</span><button class="btn sm" id="ghTest" type="button">Test gh</button></div>
+
+      <h3>Watch checks</h3>
+      ${radio('aiJudge', 'ai', s.watchJudge, 'Your AI engine decides', 'Every check where the page changed asks your engine whether it happened, and why.')}
+      ${radio('aiJudge', 'jev', s.watchJudge, 'Jev classifies, your AI engine explains', `TypeSafe’s Jev decides first, fast and cheap: done, failed, needs you or not yet. “Not yet” costs no AI call. Only when it’s decided does your engine write the one-sentence reason. When Jev is less sure than the threshold below, or fails, your engine decides as before.`)}
+      <div class="ai-jev" ${s.watchJudge === 'jev' ? '' : 'hidden'}>
+      <label class="ai-field ai-every"><span>Trust Jev from (% sure)</span><input id="aiJevConf" type="number" min="0" max="100" step="5" value="${s.jevConfidence}" inputmode="numeric"></label>
+      <div class="ai-muted ai-small">Higher sends more checks to your AI engine (more accurate, costs more). Lower trusts Jev more often (cheaper). Default ${Math.round(JEV_MIN_CONFIDENCE * 100)}%.</div>
+      <div class="ai-key-row">
+        <input id="aiKey-jev" class="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a key from the TypeSafe console" value="${esc(jevKey)}" aria-label="Jev API key">
+        <button class="btn sm" id="jevShow" type="button">Show</button>
+        <button class="btn sm" id="jevTest" type="button">Test</button>
+      </div>
+      <div class="ai-muted ai-small" id="jevMsg">Get a key at <a href="${JEV_KEY_PAGE}" target="_blank" rel="noopener">the TypeSafe console</a>. It’s stored unencrypted in this Chrome profile only. With Jev on, the page text of watched tabs is sent to TypeSafe on each check where it changed (about $0.04 per million tokens).</div>
+      </div>
 
       <h3>Privacy</h3>
       <div class="ai-status-line"><span class="ai-dot ${state.access ? 'available' : 'unavailable'}"></span><span id="aiAccessText">Page access: ${state.access ? 'Tab Desk can read the text of pages it summarizes.' : 'Off. Summaries use titles and addresses only.'}</span>
@@ -1252,6 +1297,17 @@ export async function openAiSettings(opts = {}) {
         e.target.parentElement.querySelector('.ai-dot').className = `ai-dot ${state.access ? 'available' : 'unavailable'}`;
       });
     };
+    box.querySelectorAll('input[name=aiJudge]').forEach(r => r.onchange = () => { $b('.ai-jev').hidden = r.value !== 'jev' || !r.checked; });
+    $b('#jevShow').onclick = e => { const i = $b('#aiKey-jev'); const show = i.type === 'password'; i.type = show ? 'text' : 'password'; e.target.textContent = show ? 'Hide' : 'Show'; };
+    $b('#jevTest').onclick = async () => {
+      const k = $b('#aiKey-jev').value.trim(), msg = $b('#jevMsg');
+      if (!k) { msg.textContent = 'Paste a key first.'; return; }
+      // Ask for the host inside the click, before any other await.
+      const granted = await chrome.permissions.request({ origins: JEV_ORIGINS }).catch(() => false);
+      msg.textContent = 'Checking…';
+      try { const r = await AI.testJev(k); msg.innerHTML = `<span class="ai-ok">The key works.</span> ${esc(r.model)} answered.`; }
+      catch (e) { msg.innerHTML = `<span class="ai-bad">${esc(e.message)}</span>${granted ? '' : ' (Chrome didn’t allow contacting api.typesafe.ai.)'}`; }
+    };
     $b('#ghTest').onclick = async e => {
       // Ask for the permission inside the click, before any other await.
       const granted = AI.requestNativeAccess();
@@ -1285,6 +1341,9 @@ export async function openAiSettings(opts = {}) {
       const changed = c => newKeys[c] !== keys[c];
       // Ask for the API hosts of new keys inside the click, before any await.
       const origins = KEY_CLOUDS.filter(c => newKeys[c] && changed(c)).flatMap(c => ORIGINS[c]);
+      const judge = box.querySelector('input[name=aiJudge]:checked')?.value || 'ai';
+      const newJev = $b('#aiKey-jev').value.trim();
+      if (judge === 'jev' && newJev) origins.push(...JEV_ORIGINS);
       const perm = origins.length ? chrome.permissions.request({ origins }).catch(() => false) : Promise.resolve(true);
       const rulesOut = [...box.querySelectorAll('.ai-rule')].map(el => ({
         el,
@@ -1319,6 +1378,8 @@ export async function openAiSettings(opts = {}) {
         await AI.setApiKey(newKeys[c], c);
         if (!newKeys[c] && keys[c]) chrome.permissions.remove({ origins: ORIGINS[c] }).catch(() => {});
       }
+      if (judge === 'jev' && !newJev) { ctx.toast('Jev needs an API key from the TypeSafe console. Your AI engine decides watch checks until you add one.'); }
+      if (newJev !== jevKey) await AI.setJevKey(newJev);
       await saveTabStrip({ collapseOthers: $b('#stripCollapseOthers').checked });
       // Every Tab Desk page applies the new lanes when this is stored (board-ui.js loadLanes).
       if (lanesEd.changed()) await chrome.storage.local.set({ [LANES_KEY]: lanesOut.lanes });
@@ -1338,6 +1399,8 @@ export async function openAiSettings(opts = {}) {
         rules: rulesOut.filter(r => r.pattern && (r.instructions || r.fields || r.watch)).map(({ el, ...r }) => r),
         presets: $b('#aiPresets').checked,
         ghCli: $b('#aiGhCli').checked,
+        watchJudge: judge,
+        jevConfidence: $b('#aiJevConf').value === '' ? state.settings.jevConfidence : +$b('#aiJevConf').value,
         ...Object.fromEntries(KEY_CLOUDS.filter(changed).map(c => [consentKey(c), 0])),
       });
       await refreshState();

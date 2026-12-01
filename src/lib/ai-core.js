@@ -28,7 +28,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   claudeCodeConsentAt: 0,   // agreed to send page content to Anthropic through Claude Code
   pageAccessDeclined: false,
   presets: true,           // use the built-in page fields (GitHub) where no rule of yours has fields
-  ghCli: true,             // watchers and stage checks read GitHub pull requests and Actions runs with gh, through the helper, when it's installed
+  ghCli: true,
+  jevConfidence: 60,      // percent: below it, the full AI check decides instead of Jev
+  watchJudge: 'ai',        // who decides a watch check: 'ai' (your engine) or 'jev' (TypeSafe's Jev classifies, your engine writes the reason)             // watchers and stage checks read GitHub pull requests and Actions runs with gh, through the helper, when it's installed
 });
 
 export function normalizeSettings(s) {
@@ -47,6 +49,10 @@ export function normalizeSettings(s) {
   out.keepLoaded = out.keepLoaded === true;
   out.presets = out.presets !== false;
   out.ghCli = out.ghCli !== false;
+  if (out.watchJudge !== 'jev') out.watchJudge = 'ai';
+  out.jevConfidence = Math.round(Number(out.jevConfidence));
+  if (!Number.isFinite(out.jevConfidence)) out.jevConfidence = DEFAULT_SETTINGS.jevConfidence;
+  out.jevConfidence = Math.min(100, Math.max(0, out.jevConfidence));
   if (typeof out.model !== 'string' || !out.model.trim()) out.model = DEFAULT_MODEL;
   out.model = out.model.trim();
   out.general = clip(String(out.general || ''), MAX_INSTRUCTIONS);
@@ -711,7 +717,7 @@ export function claudeCodeInstallCommand(os, extId) {
 // Providers: 'local' (on-device), 'gemini', 'claude' (API) and 'claudecode'.
 
 export const USAGE_DAYS = 90;
-export const USAGE_PROVIDERS = ['claudecode', 'claude', 'gemini', 'local'];
+export const USAGE_PROVIDERS = ['claudecode', 'claude', 'gemini', 'local', 'jev'];
 const USAGE_FIELDS = ['calls', 'errors', 'input', 'output', 'cacheRead', 'cacheWrite', 'costUsd', 'ms'];
 
 /** The local calendar day of a time, as YYYY-MM-DD. */

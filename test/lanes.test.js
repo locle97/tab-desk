@@ -45,7 +45,10 @@ test('the watch check uses your words', () => {
   const { system, user } = watchPrompt({ name: 'Pay', guide: 'CI is green', pages: [{ title: 'PR', url: 'u', text: 'All checks passed' }], previous: 'not yet' });
   assert.match(system, /What they asked for, in their words: "CI is green"/);
   assert.match(system, /"failed" when it ended without what they asked for/);
-  assert.match(user, /^Your answer at the last check: not yet/);
+  assert.match(user, /^Your answer at the last check \(the page has changed since; decide again from the page now\): not yet/);
+  // A question to the person wins over a spinner or a check still running (an agent that stopped to ask).
+  assert.match(system, /A question or request to them on the page counts as "needs_you" even when something else still runs/);
+  assert.match(system, /an agent that wrote its last message and stopped is not running, whatever icons the page chrome shows/);
 });
 
 test('verdicts are read leniently', () => {

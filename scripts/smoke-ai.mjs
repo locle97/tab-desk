@@ -90,6 +90,14 @@ function fakes() {
         : ev('This group is about **Claude** testing. ') + ev('Extra sentence.');
       return new Response(out + end, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
+    if (String(url).startsWith('https://api.typesafe.ai/')) {
+      const body = init.body ? JSON.parse(init.body) : null;
+      ai.fetches.push({ url: String(url), headers: init.headers, body });
+      if (init.headers?.authorization === 'Bearer bad') return new Response('{"detail":"Invalid API key"}', { status: 401 });
+      const st = String(body?.state || '');
+      const [choice, confidence] = /JEV-DONE/.test(st) ? ['met', 0.95] : /JEV-UNSURE/.test(st) ? ['met', 0.4] : ['not_yet', 0.9];
+      return new Response(JSON.stringify({ model: 'jev-1.14.0', answers: { state: { type: 'choice', choice, confidence, probabilities: { [choice]: confidence } } }, usage: { input_tokens: 1000, output_tokens: 5 } }), { status: 200 });
+    }
     return realFetch(url, init);
   };
 }
@@ -784,6 +792,65 @@ try {
   await page.evaluate(async () => { const AI = await import('./lib/ai.js'); await AI.saveSettings({ ghCli: true }); });
   await prPage.close();
   step('a watched GitHub pull request is read with the gh CLI through the helper (Test gh in Settings), or from the page when gh is off');
+
+  // Jev classifies watch checks; the AI engine only writes the reason once a state is decided.
+  await page.click('#settingsBtn');
+  await page.click('[role=tab][data-tab=general]');
+  await page.check('input[name=aiJudge][value=jev]');
+  await page.waitForSelector('#aiKey-jev', { state: 'visible' });
+  await page.fill('#aiKey-jev', 'bad');
+  await page.click('#jevTest');
+  await page.waitForFunction(() => /didn’t accept the Jev API key/.test(document.querySelector('#jevMsg')?.textContent || ''));
+  assert.equal(await page.inputValue('#aiJevConf'), '60');
+  await page.fill('#aiJevConf', '50');
+  await page.fill('#aiKey-jev', 'jev-test-key');
+  await page.click('#jevTest');
+  await page.waitForFunction(() => /The key works\. jev-1\.14\.0 answered/.test(document.querySelector('#jevMsg')?.textContent || ''));
+  if (SHOTS) { await page.locator('#aiKey-jev').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'ai-settings-jev.png') }); }
+  await page.click('[data-m=ok]');
+  await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Settings saved'));
+  const sj = (await page.evaluate(() => chrome.storage.local.get(['aiSettings', 'aiJevKey'])));
+  assert.equal(sj.aiSettings.watchJudge, 'jev');
+  assert.equal(sj.aiSettings.jevConfidence, 50);
+  assert.equal(sj.aiJevKey, 'jev-test-key');
+  const jevPages = [];
+  for (const p of ['/jev/waiting', '/jev/JEV-DONE', '/jev/JEV-UNSURE']) { const pg = await ctx.newPage(); await pg.goto(U(p)); jevPages.push(pg); }
+  await page.bringToFront();
+  const jevWatch = u => page.evaluate(async url => {
+    const AI = await import('./lib/ai.js');
+    const [t] = await chrome.tabs.query({ url });
+    await window.tabDeskAiLog.clear();
+    const r = await AI.watchCheck({ name: 'Deploy', guide: 'The deploy is live.', tabs: [t] }).catch(e => ({ error: e.message }));
+    return { r, kinds: (await window.tabDeskAiLog()).map(e => e.kind) };
+  }, u);
+  let jr = await jevWatch(U('/jev/waiting'));
+  assert.deepEqual([jr.r.state, jr.r.engine, jr.r.reason], ['not_yet', 'jev', 'Not yet (Jev, 90% sure).']);
+  assert.deepEqual(jr.kinds, ['watch-jev'], '“not yet” costs no AI call');
+  let jf = await page.evaluate(() => window.__ai.fetches.findLast(f => f.url.startsWith('https://api.typesafe.ai/')));
+  assert.equal(jf.url, 'https://api.typesafe.ai/v1/systemone');
+  assert.equal(jf.headers.authorization, 'Bearer jev-test-key');
+  assert.equal(jf.body.model, 'jev-latest');
+  assert.deepEqual(Object.keys(jf.body.questions.state.criteria), ['met', 'not_yet', 'needs_you', 'failed']);
+  assert.match(jf.body.questions.state.instructions, /The deploy is live\./);
+  assert.match(jf.body.state, /purple-otter/, 'Jev reads the page text');
+  jr = await jevWatch(U('/jev/JEV-DONE'));
+  assert.deepEqual([jr.r.state, jr.r.engine], ['met', 'jev']);
+  assert.deepEqual(jr.kinds, ['watch-jev', 'watch-reason'], 'a decided state gets its reason from the AI engine');
+  assert.ok(jr.r.reason.length > 0);
+  const rf = await page.evaluate(() => window.__ai.fetches.at(-1));
+  assert.match(rf.url, /generativelanguage/);
+  assert.match(rf.body.systemInstruction.parts[0].text, /It has been decided that what they asked for has happened/);
+  jr = await jevWatch(U('/jev/JEV-UNSURE'));
+  assert.deepEqual(jr.kinds, ['watch-jev', 'watch'], 'when Jev isn’t sure, the AI engine decides as before');
+  for (const pg of jevPages) await pg.close();
+  await page.click('#settingsBtn');
+  await page.click('[role=tab][data-tab=usage]');
+  await page.waitForSelector('.usage-table tr[data-provider=jev]');
+  assert.match(await page.textContent('.usage-table tr[data-provider=jev]'), /^Jev \(TypeSafe\)/);
+  await page.click('[role=tab][data-tab=general]');
+  await page.check('input[name=aiJudge][value=ai]');
+  await page.click('[data-m=ok]');
+  step('Jev classifies watch checks: “not yet” costs no AI call, a decided state gets its reason from the AI, an unsure one goes to the AI; Test and Usage');
 
   // Turning AI off hides lines and buttons.
   await page.click('#settingsBtn');

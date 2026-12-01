@@ -21,7 +21,7 @@ export const WATCH_SCHEMA = {
 };
 
 /** Page blocks for a prompt: the summary and status when known, plus page text within a budget. */
-function pageBlocks(pages, budget) {
+export function pageBlocks(pages, budget) {
   const per = Math.max(1200, Math.floor(budget / Math.max(1, pages.length)));
   return pages.map((p, i) => {
     const lines = [`### Tab ${i + 1}: ${p.title || '(no title)'}`, p.url || ''];
@@ -66,10 +66,12 @@ export function watchPrompt({ name, guide, pages, previous = '', lang = 'en', bu
     `What they asked for, in their words: "${String(guide).trim()}"\n` +
     `Decide from the pages below. Reply with JSON only: {"state": "...", "reason": "..."}.\n` +
     `"state": "met" when what they asked for has happened; "not_yet" when it hasn't happened yet; ` +
-    `"needs_you" when it can't go on without them (it asks them something, waits for a permission); ` +
+    `"needs_you" when it can't go on without them, or it asks them something: a question, a permission, a decision, something to paste or check. ` +
+    `A question or request to them on the page counts as "needs_you" even when something else still runs (a spinner, a check it is waiting on), ` +
+    `and an agent that wrote its last message and stopped is not running, whatever icons the page chrome shows; ` +
     `"failed" when it ended without what they asked for (a failed check, an error, a crash, a cancelled run).\n` +
     `"reason": ONE short sentence (at most 18 words) with the concrete fact from the page. No Markdown. Write it in the language with code "${lang}". ${GUARD}`;
-  const user = `${previous ? `Your answer at the last check: ${previous}\n\n` : ''}${pageBlocks(pages, budget)}`;
+  const user = `${previous ? `Your answer at the last check (the page has changed since; decide again from the page now): ${previous}\n\n` : ''}${pageBlocks(pages, budget)}`;
   return { system, user };
 }
 
