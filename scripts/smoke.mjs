@@ -123,29 +123,48 @@ try {
   await page.waitForSelector('.b-detail .b-now');
   assert.ok(await page.$$eval('.b-detail .b-tab', ns => ns.length) >= 1);
   assert.equal(await page.$$eval('.b-detail [data-act=b-move], .b-detail .b-trail', ns => ns.length), 0);
-  const logsUrl = await page.$eval('.b-detail .b-tab', b => b.title.split('\n')[1]);
-  await page.click('.b-detail .b-tab');
+  const cardOrder = () => page.$$eval('.b-detail .b-tabrow', ns => ns.map(n => +n.dataset.tid));
+  const order0 = await cardOrder();
+  const stripIds = await page.evaluate(async ids => (await Promise.all(ids.map(id => chrome.tabs.get(id)))).sort((a, b) => a.index - b.index).map(t => t.id), order0);
+  assert.deepEqual(order0, stripIds, 'the card lists tabs in tab strip order');
+  const logsUrl = await page.$eval('.b-detail .b-tabrow:last-child .b-tab', b => b.title.split('\n')[1]);
+  await page.click('.b-detail .b-tabrow:last-child .b-tab');
   await page.waitForFunction(async u => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.url === u, logsUrl);
   await page.bringToFront();
+  await page.waitForSelector('.b-detail .b-tabrow:last-child.active');
+  assert.deepEqual(await cardOrder(), order0, 'switching to a tab doesn’t move it in the list');
+  assert.equal(await page.locator('.b-detail .b-tabrow.active').count(), 1, 'the tab you’re on is highlighted');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-card.png') });
-  step('the opened card says what’s going on and lists its tabs; a tab click switches to it');
+  step('the opened card says what’s going on and lists its tabs in tab strip order; a tab click switches to it and highlights it, without moving it');
 
   // Watch a task: the sheet, then a running watcher on the row with its alarm.
   if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
-  await page.click('.b-detail [data-act=b-watch]');
+  assert.equal(await page.locator('.b-detail .b-label:text-is("Watching")').count(), 0, 'no separate Watching section');
+  const firstTid = +(await page.getAttribute('.b-detail .b-tabrow:first-child', 'data-tid'));
+  const firstTitle = (await page.textContent('.b-detail .b-tabrow:first-child .b-tab-line .t')).trim();
+  await page.hover('.b-detail .b-tabrow:first-child');
+  await page.click('.b-detail .b-tabrow:first-child [data-act=b-watch]');
   await page.waitForSelector('.w-sheet');
+  assert.ok((await page.textContent('.dialog-head h2')).includes(firstTitle), 'the sheet is for that one tab');
+  assert.deepEqual(await page.$$eval('.w-tabs [data-tid]:checked', ns => ns.map(n => +n.dataset.tid)), [firstTid]);
+  assert.equal(await page.$$eval('.w-tabs input', ns => ns.every(n => n.type === 'radio')), true, 'one tab per watcher');
   await page.click('.w-chip:has-text("CI passes or fails")');
   assert.match(await page.inputValue('#wGuide'), /Every check or pipeline run has finished/);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet.png') });
   await page.click('[data-m=cancel]');
-  await page.evaluate(async () => {
+  const wTab = await page.evaluate(async () => {
     const W = await import('./lib/watch.js');
     const [t] = await chrome.tabs.query({ url: '*://127.0.0.1/*' });
-    await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: 'CI is green', stage: 'test', every: 60, giveUp: 3600 });
-    await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: W.DEFAULT_PRESETS[2].guide, stage: 'test', every: 300, giveUp: 3600 });
+    await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: 'CI is green', stage: 'test', every: 60, giveUp: 3600 });
+    await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: W.DEFAULT_PRESETS[2].guide, stage: 'test', every: 300, giveUp: 3600 });
+    return t.id;
   });
   await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 2);
   assert.match(await page.textContent(`${brow('Incident 4821')} .b-act.watch`), /Watch\s*2/);
+  if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.waitForFunction(id => document.querySelectorAll(`.b-detail .b-tabrow[data-tid="${id}"] .b-wlist li`).length === 2, wTab);
+  assert.equal(await page.locator('.b-detail .b-wlist li').count(), 2, 'watchers show only on the tab they watch');
+  assert.match(await page.getAttribute(`.b-detail .b-tabrow[data-tid="${wTab}"] .b-tabwatch`, 'title'), /2 running/);
   if (SHOTS) { if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`); await page.waitForSelector('.b-wlist li'); await page.screenshot({ path: join(SHOTS, 'board-watchers.png') }); }
   assert.ok((await sw.evaluate(async () => (await chrome.alarms.getAll()).map(a => a.name))).some(n => n.startsWith('watch:')));
   for (let k = 0; k < 2; k++) {
@@ -154,16 +173,16 @@ try {
     await page.waitForFunction(n => document.querySelectorAll('.b-row .b-watch').length === n, 1 - k);
   }
   assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 0);
-  step('watch a task: the sheet with presets, two watchers at once with their alarms, and Stop');
+  step('watch a tab from its row in the card: the sheet for that tab, two watchers shown on that tab’s row with their alarms, and Stop');
 
   // A watcher whose goal settles stops checking and shows its color; Watch again starts it again.
   await page.evaluate(async () => {
     const W = await import('./lib/watch.js');
     const [t] = await chrome.tabs.query({ url: '*://127.0.0.1/*' });
     const quiet = { notifyFn: async () => {} };
-    const a = await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: W.DEFAULT_PRESETS[0].guide, every: 60, giveUp: 3600 });
-    const b = await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: W.DEFAULT_PRESETS[1].guide, every: 60, giveUp: 3600 });
-    await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: 'The rollback finished.', every: 60, giveUp: 3600 });
+    const a = await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: W.DEFAULT_PRESETS[0].guide, every: 60, giveUp: 3600 });
+    const b = await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: W.DEFAULT_PRESETS[1].guide, every: 60, giveUp: 3600 });
+    await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: 'The rollback finished.', every: 60, giveUp: 3600 });
     await W.runCheck(a.id, { ...quiet, check: async () => ({ state: 'needs_you', reason: 'Claude asks whether to run the migration.', sig: 'n' }) });
     await W.runCheck(b.id, { ...quiet, check: async () => ({ state: 'met', reason: 'All 14 checks passed.', sig: 'm' }) });
   });
@@ -194,7 +213,7 @@ try {
   await page.click('[data-m=ok]');
   await page.waitForSelector('#modal', { state: 'hidden' });
   if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
-  await page.click('.b-detail [data-act=b-watch]');
+  await page.click(`${brow('Incident 4821')} .b-act.watch`);
   await page.waitForSelector('.w-sheet');
   const chipNames = await page.$$eval('#wPresets .w-chip', ns => ns.map(n => n.textContent));
   assert.ok(chipNames.includes('PR approved') && !chipNames.includes('Agent finishes'), chipNames.join(', '));
@@ -214,7 +233,8 @@ try {
   const wp = await ctx.newPage(); // a new Tab Desk tab opens on this address
   await wp.goto(`chrome-extension://${extId}/dashboard.html#watch=${logsId}`);
   await wp.waitForSelector('.w-sheet');
-  assert.match(await wp.textContent('.dialog-head h2'), /Incident 4821/);
+  assert.match(await wp.textContent('.dialog-head h2'), /Page \/logs/);
+  assert.match(await wp.textContent('.dialog-head p'), /A tab in Incident 4821/);
   assert.deepEqual(await wp.$$eval('.w-tabs [data-tid]:checked', ns => ns.map(n => +n.dataset.tid)), [logsId], 'only the right-clicked tab is picked');
   await wp.close();
   await page.bringToFront();

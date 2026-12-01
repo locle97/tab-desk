@@ -1,11 +1,12 @@
-// Watchers: keep checking a task's tabs and notify you when what you asked for happens ("Claude
-// finished", "CI passed", "the deploy is live"). Each watcher has your words, the tabs to read, how often
-// to check and when to give up. A Chrome alarm wakes the service worker for every check; the AI is only
+// Watchers: keep checking one tab and notify you when what you asked for happens ("Claude finished",
+// "CI passed", "the deploy is live"). Each watcher watches exactly one tab: it has your words, that tab,
+// how often to check and when to give up. A tab can have several watchers; a task (tab group) shows each
+// one on its tab's row. A Chrome alarm wakes the service worker for every check; the AI is only
 // asked when a watched page changed. When the on-device model can't run in the service worker, an open
 // Tab Desk page runs the check instead (see background.js and board-ui.js).
 //
 // Stored in chrome.storage.local:
-//   watchers:      [{ id, group, groupId, tabIds, urls, guide, kind: 'custom'|'stage', stage, every, until,
+//   watchers:      [{ id, group, groupId, tabId, url, guide, kind: 'custom'|'stage', stage, every, until,
 //                     giveUp, notify, askStage, move, state, reason, lastCheck, lastSig, checks, errors,
 //                     notified, seen, created, since }]
 //   watchPresets:  [{ label, guide }]  your quick prompts for the Watch sheet (Settings › Stages)
@@ -64,6 +65,39 @@ function edit(fn) {
   return run;
 }
 export async function listWatchers() { return (await chrome.storage.local.get(WATCH_KEY))[WATCH_KEY] || []; }
+
+/** True when watcher `w` watches tab `t` (by id, or by address once Chrome gave the tab a new id after a restart). */
+export const watchesTab = (w, t) => !!t && (w.tabId === t.id || (!!w.url && w.url === (t.url || t.pendingUrl)));
+
+/**
+ * Watchers saved before one watcher watched one tab had `tabIds` and `urls` lists. Each becomes one
+ * watcher per tab, with the same words and settings; the first keeps its id (and its alarm). Returns
+ * { list, added } where added are the new watchers that are still running (they need alarms).
+ */
+export function splitWatchers(list) {
+  const out = [], added = [];
+  for (const w of list || []) {
+    if (!w || typeof w !== 'object') continue;
+    if (!Array.isArray(w.tabIds) && !Array.isArray(w.urls)) { out.push(w); continue; }
+    const { tabIds = [], urls = [], ...rest } = w;
+    const n = Math.max(1, tabIds.length, urls.length);
+    for (let i = 0; i < n; i++) {
+      const one = { ...rest, id: i ? `${w.id}-${i}` : w.id, tabId: tabIds[i] ?? null, url: urls[i] || '' };
+      if (i) { one.lastSig = ''; if (one.state === 'on') added.push(one); }
+      out.push(one);
+    }
+  }
+  return { list: out, added };
+}
+
+/** Split watchers saved by older versions (see splitWatchers), once. */
+export async function migrateWatchers() {
+  let added = [];
+  const list = await listWatchers();
+  if (!list.some(w => Array.isArray(w?.tabIds) || Array.isArray(w?.urls))) return;
+  await edit(cur => { const r = splitWatchers(cur); added = r.added; return r.list; });
+  for (const w of added) await schedule(w);
+}
 export const updateWatcher = (id, patch) => edit(list => list.map(w => (w.id === id ? { ...w, ...(typeof patch === 'function' ? patch(w) : patch) } : w)));
 
 /** Write a stage verdict for a task (stage checks and watchers both do). */
@@ -80,20 +114,21 @@ export function writeVerdict(name, v) {
   return run;
 }
 
-/** Start watching. w: { group, groupId, tabIds, urls, guide, kind, stage, every, giveUp, notify, askStage, move }. */
+/** Start watching one tab. w: { group, groupId, tabId, url, guide, kind, stage, every, giveUp, notify, askStage, move }. */
 export async function startWatcher(w) {
   const now = Date.now();
   const id = `${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const rec = {
-    id, group: w.group, groupId: w.groupId ?? null, tabIds: w.tabIds || [], urls: w.urls || [], guide: String(w.guide || '').trim().slice(0, 600),
+    id, group: w.group, groupId: w.groupId ?? null, tabId: w.tabId ?? null, url: String(w.url || ''), guide: String(w.guide || '').trim().slice(0, 600),
     kind: w.kind === 'stage' ? 'stage' : 'custom', stage: w.stage || null, every: EVERY.includes(w.every) ? w.every : 60,
     until: w.giveUp ? now + w.giveUp * 1000 : 0, giveUp: GIVE_UP.includes(w.giveUp) ? w.giveUp : (w.giveUp ? Math.round(w.giveUp) : 0), notify: w.notify !== false, askStage: !!w.askStage, move: !!w.move,
     state: 'on', reason: '', lastCheck: 0, lastSig: '', checks: 0, errors: 0, notified: '', created: now, since: now,
   };
-  // A task can have several watchers. A new one replaces one that asks the same thing (the same words,
-  // or a second "ready for the next stage" watcher), running or settled, and a task keeps at most
-  // MAX_PER_TASK running.
-  const same = x => x.group === rec.group && (rec.kind === 'stage' ? x.kind === 'stage' : x.kind === 'custom' && x.guide === rec.guide);
+  // A tab can have several watchers. A new one replaces one on the same tab that asks the same thing
+  // (the same words, or a second "ready for the next stage" watcher), running or settled, and a task
+  // keeps at most MAX_PER_TASK running across its tabs.
+  const sameTab = x => (rec.tabId != null && x.tabId === rec.tabId) || (!!rec.url && x.url === rec.url);
+  const same = x => x.group === rec.group && sameTab(x) && (rec.kind === 'stage' ? x.kind === 'stage' : x.kind === 'custom' && x.guide === rec.guide);
   const dropped = [];
   await edit(list => {
     let out = list.filter(x => (same(x) ? (dropped.push(x.id), false) : true));
@@ -134,6 +169,7 @@ async function schedule(w) {
 }
 /** Make sure every running watcher has its alarm (alarms don't always survive a browser restart). */
 export async function ensureAlarms() {
+  await migrateWatchers();
   const alarms = new Set((await chrome.alarms.getAll()).map(a => a.name));
   for (const w of await listWatchers()) {
     if (w.state === 'on' && !alarms.has(alarmName(w.id))) await schedule(w);
@@ -141,12 +177,10 @@ export async function ensureAlarms() {
   }
 }
 
-/** The watcher's tabs as they are now: by id, else by address, within its group when it still exists. */
-async function watchedTabs(w) {
+/** The watcher's tab as it is now: by id, else by address (Chrome gives tabs new ids after a restart). Null when it's closed. */
+async function watchedTab(w) {
   const all = await chrome.tabs.query({});
-  const byId = all.filter(t => w.tabIds.includes(t.id));
-  if (byId.length) return byId;
-  return all.filter(t => w.urls.includes(t.url || t.pendingUrl));
+  return all.find(t => t.id === w.tabId) || (w.url ? all.find(t => (t.url || t.pendingUrl) === w.url) : null) || null;
 }
 
 /** Claim a check so two Tab Desk pages don't both run it. */
@@ -174,7 +208,8 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
     if (w.notify) await notifyFn(w, `${w.group}: stopped watching`, reason);
     return updateWatcher(id, { state: 'stopped', reason });
   }
-  const tabs = await watchedTabs(w);
+  const tab = await watchedTab(w);
+  const tabs = tab ? [tab] : [];
   const guide = w.kind === 'stage' ? `It is ready to move on to the next stage. The rule: ${w.guide}` : w.guide;
   let r;
   try {
@@ -189,10 +224,10 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
     }
     return updateWatcher(id, { errors, lastCheck: now, error: e?.message || String(e) });
   }
-  const tabIds = tabs.map(t => t.id);
-  const urls = tabs.map(t => t.url || t.pendingUrl || '');
-  if (r.unchanged) return updateWatcher(id, { lastCheck: now, checks: w.checks + 1, errors: 0, error: r.note || '', tabIds, urls });
-  const patch = { lastCheck: now, checks: w.checks + 1, errors: 0, error: '', lastSig: r.sig, reason: r.reason || w.reason, last: r.state, tabIds, urls };
+  // Follow the tab: its id after a restart, its address when it navigates.
+  const at = tab ? { tabId: tab.id, url: tab.url || tab.pendingUrl || w.url } : {};
+  if (r.unchanged) return updateWatcher(id, { lastCheck: now, checks: w.checks + 1, errors: 0, error: r.note || '', ...at });
+  const patch = { lastCheck: now, checks: w.checks + 1, errors: 0, error: '', lastSig: r.sig, reason: r.reason || w.reason, last: r.state, ...at };
   const toVerdict = { met: 'ready', needs_you: 'needs_you' }[r.state];
   if (toVerdict && w.stage && (w.kind === 'stage' || w.askStage)) {
     await writeVerdict(w.group, { stage: w.stage, verdict: toVerdict, reason: r.reason, at: now, by: 'watch', ...(toVerdict === 'ready' && w.move ? { move: true } : {}) });
@@ -203,7 +238,7 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
     const mins = Math.max(1, Math.round((now - (w.since || w.created)) / 60000));
     const title = { met: `${w.group}: done`, failed: `${w.group}: it failed`, needs_you: `${w.group}: needs you` }[r.state];
     const body = r.state === 'needs_you' ? `${r.reason || 'It is waiting for you.'} Watching is paused.` : `${r.reason || ''} Watched for ${mins} min, ${w.checks + 1} checks.`;
-    if (w.notify) await notifyFn({ ...w, tabIds, state: r.state }, title, body.trim());
+    if (w.notify) await notifyFn({ ...w, ...at, tabId: tab ? tab.id : null, state: r.state }, title, body.trim());
     return updateWatcher(id, { ...patch, state: r.state, notified: r.reason || '', seen: false });
   }
   return updateWatcher(id, patch);
@@ -214,7 +249,7 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
  * in its id (o = open the tab, r = keep watching), so a click knows what each one does.
  */
 export async function notify(w, title, message) {
-  const btns = `${w.tabIds?.length ? 'o' : ''}${w.state === 'needs_you' ? 'r' : ''}`;
+  const btns = `${w.tabId != null ? 'o' : ''}${w.state === 'needs_you' ? 'r' : ''}`;
   try {
     await chrome.notifications.create(`watch:${w.id}:${Date.now()}:${btns}`, {
       type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: String(title).slice(0, 120), message: String(message || '').slice(0, 300),
@@ -229,12 +264,11 @@ export function buttonOf(notificationId, index) {
 }
 export const idOfNotification = notificationId => String(notificationId).split(':')[1];
 
-/** Switch to a watcher's first tab (from a notification click). */
+/** Switch to a watcher's tab (from a notification click). */
 export async function openWatched(notificationId) {
   const id = idOfNotification(notificationId);
   const w = (await listWatchers()).find(x => x.id === id);
-  const tabs = w ? await watchedTabs(w) : [];
-  const t = tabs[0];
+  const t = w ? await watchedTab(w) : null;
   if (!t) return;
   await chrome.tabs.update(t.id, { active: true });
   await chrome.windows.update(t.windowId, { focused: true });

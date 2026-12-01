@@ -20,9 +20,9 @@ const W = await import('../src/lib/watch.js');
 
 beforeEach(() => { for (const k of Object.keys(store)) delete store[k]; alarms.clear(); tabs = [{ id: 1, url: 'https://claude.ai/code/1', title: 'Claude' }]; });
 
-const start = extra => W.startWatcher({ group: 'Pay', tabIds: [1], urls: ['https://claude.ai/code/1'], guide: 'Claude finished', every: 60, giveUp: 3600, ...extra });
+const start = extra => W.startWatcher({ group: 'Pay', tabId: 1, url: 'https://claude.ai/code/1', guide: 'Claude finished', every: 60, giveUp: 3600, ...extra });
 
-test('a task can have several watchers; the same question replaces the older one', async () => {
+test('a tab can have several watchers; the same question on the same tab replaces the older one', async () => {
   const a = await start();
   const b = await start({ guide: 'CI passed' });
   assert.deepEqual((await W.listWatchers()).map(w => w.id), [a.id, b.id], 'different words: both run');
@@ -36,6 +36,10 @@ test('a task can have several watchers; the same question replaces the older one
   assert.ok(!alarms.has(`watch:${s1.id}`));
   const other = await start({ group: 'Docs', guide: 'CI passed' });
   assert.equal((await W.listWatchers()).length, 4, 'other tasks are separate');
+  const tab2 = await start({ tabId: 2, url: 'https://github.com/a/b/pull/1', guide: 'CI passed' });
+  assert.equal((await W.listWatchers()).length, 5, 'the same words on another tab of the task is another watcher');
+  assert.deepEqual([tab2.tabId, tab2.url], [2, 'https://github.com/a/b/pull/1']);
+  assert.equal(tab2.tabIds, undefined, 'one watcher, one tab');
   for (let i = 0; i < 8; i++) await start({ guide: `thing ${i}` });
   assert.equal((await W.listWatchers()).filter(w => w.group === 'Pay').length, W.MAX_PER_TASK, 'at most MAX_PER_TASK per task, oldest dropped');
   assert.ok((await W.listWatchers()).some(w => w.id === other.id));
@@ -123,4 +127,56 @@ test('errors are counted and stop the watcher after a few in a row; the on-devic
 test('a check claimed by one page is not run by another for a while', async () => {
   assert.equal(await W.claim('x'), true);
   assert.equal(await W.claim('x'), false);
+});
+
+test('a watcher follows its one tab: a new id after a restart, a new address when it navigates; a closed tab fails it', async () => {
+  const w = await start();
+  tabs = [{ id: 9, url: 'https://claude.ai/code/1' }]; // after a restart: same page, new id
+  let seen = null;
+  await W.runCheck(w.id, { notifyFn: async () => {}, check: async ({ tabs: t }) => { seen = t; return { state: 'not_yet', reason: 'Running', sig: 's' }; } });
+  assert.deepEqual(seen.map(t => t.id), [9], 'found by address after Chrome gave it a new id');
+  let cur = (await W.listWatchers())[0];
+  assert.deepEqual([cur.tabId, cur.url], [9, 'https://claude.ai/code/1']);
+  tabs = [{ id: 9, url: 'https://claude.ai/code/1/done' }];
+  await W.runCheck(w.id, { notifyFn: async () => {}, check: async ({ tabs: t }) => { seen = t; return { state: 'not_yet', reason: 'Still', sig: 's2' }; } });
+  cur = (await W.listWatchers())[0];
+  assert.equal(cur.url, 'https://claude.ai/code/1/done', 'its address follows the tab');
+  tabs = [{ id: 5, url: 'https://claude.ai/code/1' }];
+  await W.runCheck(w.id, { notifyFn: async () => {}, check: async ({ tabs: t }) => { seen = t; return { state: 'failed', reason: 'The tab you were watching was closed.', sig: '' }; } });
+  assert.deepEqual(seen, [], 'only its own tab is read, never another tab');
+  assert.equal((await W.listWatchers())[0].state, 'failed');
+});
+
+test('older watchers on several tabs become one watcher per tab, with the same words', async () => {
+  const old = { id: 'w1', group: 'Pay', tabIds: [1, 2], urls: ['https://a/', 'https://b/'], guide: 'CI passed', kind: 'custom', every: 60, state: 'on', lastSig: 'sig', checks: 3, created: 1 };
+  const settled = { id: 'w2', group: 'Pay', tabIds: [3, 4], urls: ['https://c/', 'https://d/'], guide: 'Deploy', state: 'met' };
+  const single = { id: 'w3', group: 'Docs', tabIds: [7], urls: ['https://e/'], guide: 'x', state: 'on' };
+  const fresh = { id: 'w4', group: 'Docs', tabId: 8, url: 'https://f/', guide: 'y', state: 'on' };
+  const r = W.splitWatchers([old, settled, single, fresh, null]);
+  assert.deepEqual(r.list.map(w => [w.id, w.tabId, w.url, w.guide, w.state]), [
+    ['w1', 1, 'https://a/', 'CI passed', 'on'], ['w1-1', 2, 'https://b/', 'CI passed', 'on'],
+    ['w2', 3, 'https://c/', 'Deploy', 'met'], ['w2-1', 4, 'https://d/', 'Deploy', 'met'],
+    ['w3', 7, 'https://e/', 'x', 'on'], ['w4', 8, 'https://f/', 'y', 'on'],
+  ]);
+  assert.ok(r.list.every(w => !('tabIds' in w) && !('urls' in w)));
+  assert.equal(r.list[0].lastSig, 'sig', 'the first keeps its page signature');
+  assert.equal(r.list[1].lastSig, '', 'a split-off watcher checks its tab fresh');
+  assert.deepEqual(r.added.map(w => w.id), ['w1-1'], 'only running split-offs need an alarm');
+
+  store[W.WATCH_KEY] = [old, settled];
+  await W.ensureAlarms();
+  assert.deepEqual((await W.listWatchers()).map(w => w.id), ['w1', 'w1-1', 'w2', 'w2-1']);
+  assert.ok(alarms.has('watch:w1') && alarms.has('watch:w1-1'));
+  assert.ok(!alarms.has('watch:w2-1'), 'a settled watcher gets no alarm');
+  await W.migrateWatchers();
+  assert.equal((await W.listWatchers()).length, 4, 'migrating twice changes nothing');
+});
+
+test('watchesTab: by id, or by address', () => {
+  const w = { tabId: 1, url: 'https://a/' };
+  assert.equal(W.watchesTab(w, { id: 1, url: 'https://x/' }), true);
+  assert.equal(W.watchesTab(w, { id: 2, url: 'https://a/' }), true);
+  assert.equal(W.watchesTab(w, { id: 2, url: 'https://b/' }), false);
+  assert.equal(W.watchesTab({ tabId: null, url: '' }, { id: 2, url: '' }), false);
+  assert.equal(W.watchesTab(w, null), false);
 });

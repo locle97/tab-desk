@@ -954,7 +954,7 @@ export async function stageCheck(group, { stage, next, history = '', signal } = 
  * (no AI call was made then), or { state: 'failed', reason } when no watched tab is left.
  */
 export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '', signal } = {}) {
-  if (!tabs.length) return { state: 'failed', reason: 'The tabs you were watching were closed.', sig: '' };
+  if (!tabs.length) return { state: 'failed', reason: 'The tab you were watching was closed.', sig: '' };
   const access = await hasPageAccess();
   if (!access) throw new AiError('Watching needs page access. Allow it in Settings › General › Privacy.', 'access');
   const st = await engineState();
