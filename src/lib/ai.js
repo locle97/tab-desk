@@ -2,7 +2,8 @@
 // the on-device engines (Chrome's built-in Prompt API, falling back to the Summarizer API; both Gemini Nano)
 // and the optional cloud engine (Gemini API or Claude API with the user's own key, or Claude Code on this
 // computer through a native messaging helper).
-// Runs in the Tab Desk page only: the built-in AI APIs aren't available in service workers.
+// Runs in the Tab Desk pages, and in the service worker for watchers (cloud engines there; the on-device
+// model only where Chrome offers it, else watch.js hands the check to an open Tab Desk page).
 
 import {
   DEFAULT_SETTINGS, normalizeSettings, instructionsFor, chooseEngine, cleanText, langCode,
@@ -15,6 +16,7 @@ import {
   cloudReady, CLAUDE_CODE_HOST, claudeCodeRequest, claudeCodeError, addUsage,
 } from './ai-core.js';
 import { fieldPlanFor, decideStatus, foundAny, factsLine, fieldsBlock } from './fields.js';
+import { stagePrompt, watchPrompt, parseVerdict, STAGE_SCHEMA, WATCH_SCHEMA, VERDICTS, WATCH_STATES } from './stage-ai.js';
 
 const SETTINGS_KEY = 'aiSettings';
 const API_KEY = 'aiGeminiKey';
@@ -369,7 +371,7 @@ function dropSessions() {
   for (const s of sumPool.values()) s.then(x => x.destroy?.()).catch(() => {});
   sumPool.clear();
 }
-addEventListener('pagehide', dropSessions);
+if (typeof window !== 'undefined') addEventListener('pagehide', dropSessions);
 
 function getBaseSession(onProgress) {
   touchIdle();
@@ -902,6 +904,84 @@ export async function summarizeGroup(group, opts = {}) {
   scheduleSave();
   emit();
   return groupInsights[groupKey(group.name)];
+}
+
+/* ---------- stage check and watch check ---------- */
+
+/** Whether the on-device model can run in this context (it can't in some service workers). */
+export const localHere = () => 'LanguageModel' in self;
+
+/** One JSON question to whichever engine the settings pick. Returns the raw reply text. */
+async function askJson({ kind, system, user, schema, group, signal, engine, st }) {
+  if (engine === 'cloud') {
+    return logged({ kind, engine: 'cloud', cloud: st.settings.cloud, model: cloudModel(st.settings), group, system, user },
+      meter => streamCloud(st.settings, { system, user, signal, meter }));
+  }
+  if (!localHere() || st.localApi !== 'prompt') throw new AiError('The on-device model can’t answer this here. Add a cloud key or Claude Code in Settings, or keep a Tab Desk page open.', 'no-local');
+  return logged({ kind, engine: 'local', api: 'prompt', group, system, user }, async () => {
+    const s = await self.LanguageModel.create({ ...lmIO(), initialPrompts: [{ role: 'system', content: system }] }).catch(e => { throw gestureError(e); });
+    try { return await s.prompt(user, { responseConstraint: schema, signal }); } finally { s.destroy?.(); }
+  });
+}
+
+/** The pages of some tabs for a stage or watch prompt. Page text only when it may be read and sent. */
+async function promptPages(tabs, { withText, access }) {
+  await loadInsights();
+  const out = [];
+  for (const t of tabs) {
+    const url = t.url || t.pendingUrl || '';
+    const ins = tabInsight(url);
+    const st = normalizeStatus(ins?.manual) || normalizeStatus(ins?.status);
+    const p = { title: t.title || '', url, summary: ins?.summary || '', status: st ? STATUSES[st].label : '' };
+    if (withText && access) {
+      const page = await extractTab(t, { access });
+      if (page.readable) { p.text = page.text; p.states = page.states || ''; p.sig = contentSig(page); }
+      else p.unreadable = page.reason || 'unreadable';
+    }
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * Ask whether a task is ready for its next stage.
+ * stage: { label, who, exit }; next: label of the next stage. Returns { verdict, reason, at, engine }.
+ */
+export async function stageCheck(group, { stage, next, history = '', signal } = {}) {
+  const st = await engineState();
+  const engine = pickEngine('group', st.settings, st.local, st.hasKey);
+  const access = await hasPageAccess();
+  const withText = engine === 'local' || !!cloudConsent(st.settings);
+  const tabs = [...group.tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0)).slice(0, MAX_GROUP_TABS);
+  const pages = await promptPages(tabs, { withText, access });
+  const { system, user } = stagePrompt({ name: group.name, stage, next, pages, history, lang: uiLang(), budget: engine === 'local' ? 6000 : 60000 });
+  const text = await askJson({ kind: 'stage', system, user, schema: STAGE_SCHEMA, group: group.name, signal, engine, st });
+  const r = parseVerdict(text, 'verdict', VERDICTS);
+  if (!r) throw new AiError('The AI’s answer wasn’t one of ready, not yet or needs you.', 'empty');
+  return { ...r, at: Date.now(), engine };
+}
+
+/**
+ * One watch check: read the tabs and ask whether what you asked for happened.
+ * Returns { state, reason, sig, unchanged } where unchanged means the pages didn't change since `lastSig`
+ * (no AI call was made then), or { state: 'failed', reason } when no watched tab is left.
+ */
+export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '', signal } = {}) {
+  if (!tabs.length) return { state: 'failed', reason: 'The tabs you were watching were closed.', sig: '' };
+  const access = await hasPageAccess();
+  if (!access) throw new AiError('Watching needs page access. Allow it in Settings › General › Privacy.', 'access');
+  const pages = await promptPages(tabs, { withText: true, access });
+  const sig = fnv(JSON.stringify(pages.map(p => [p.url, p.sig || p.unreadable || ''])));
+  if (lastSig && sig === lastSig) return { unchanged: true, sig };
+  if (pages.every(p => p.unreadable)) return { unchanged: true, sig, note: 'Chrome has the watched tabs asleep or unreadable.' };
+  const st = await engineState();
+  const engine = pickEngine('tab', st.settings, st.local, st.hasKey);
+  if (engine === 'cloud' && !cloudConsent(st.settings)) throw new AiError(`Watching sends page text to ${CLOUDS[st.settings.cloud].name}. Summarize a tab once to agree, or use the on-device model.`, 'consent');
+  const { system, user } = watchPrompt({ name, guide, pages, previous, lang: uiLang(), budget: engine === 'local' ? 6000 : 60000 });
+  const text = await askJson({ kind: 'watch', system, user, schema: WATCH_SCHEMA, group: name, signal, engine, st });
+  const r = parseVerdict(text, 'state', WATCH_STATES);
+  if (!r) throw new AiError('The AI’s answer wasn’t one of met, not yet, needs you or failed.', 'empty');
+  return { ...r, sig, engine };
 }
 
 /** Start the on-device model download. Call from a click. */

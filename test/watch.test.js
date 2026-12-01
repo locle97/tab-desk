@@ -1,0 +1,80 @@
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+
+// A small stand-in for the chrome APIs watch.js uses.
+const store = {};
+const alarms = new Map();
+let tabs = [];
+globalThis.chrome = {
+  storage: { local: {
+    get: async k => (typeof k === 'string' ? { [k]: store[k] } : Object.fromEntries((k || []).map(x => [x, store[x]]))),
+    set: async o => { Object.assign(store, JSON.parse(JSON.stringify(o))); },
+    remove: async k => { delete store[k]; },
+  }, onChanged: { addListener() {} } },
+  alarms: { create: async (n, o) => { alarms.set(n, o); }, clear: async n => alarms.delete(n), getAll: async () => [...alarms].map(([name]) => ({ name })) },
+  tabs: { query: async () => tabs },
+  runtime: { getURL: p => p },
+  permissions: { contains: async () => true },
+};
+const W = await import('../src/lib/watch.js');
+
+beforeEach(() => { for (const k of Object.keys(store)) delete store[k]; alarms.clear(); tabs = [{ id: 1, url: 'https://claude.ai/code/1', title: 'Claude' }]; });
+
+const start = extra => W.startWatcher({ group: 'Pay', tabIds: [1], urls: ['https://claude.ai/code/1'], guide: 'Claude finished', every: 60, giveUp: 3600, ...extra });
+
+test('starting a watcher schedules an alarm and replaces an older one for the same task', async () => {
+  const a = await start();
+  const b = await start({ guide: 'CI passed' });
+  const list = await W.listWatchers();
+  assert.deepEqual(list.map(w => w.id), [b.id]);
+  assert.equal(alarms.get(`watch:${b.id}`).periodInMinutes, 1);
+  assert.ok(a.id !== b.id);
+});
+
+test('an unchanged page costs no AI call; met notifies, stops the alarm and marks the stage ready', async () => {
+  const w = await start({ stage: 'build', askStage: true, move: true });
+  const notes = [];
+  let calls = 0;
+  await W.runCheck(w.id, { notifyFn: async (_, t, m) => notes.push([t, m]), check: async () => { calls++; return { state: 'not_yet', reason: 'Running', sig: 's1' }; } });
+  await W.runCheck(w.id, { notifyFn: async () => {}, check: async ({ lastSig }) => (lastSig === 's1' ? { unchanged: true, sig: 's1' } : assert.fail()) });
+  let cur = (await W.listWatchers())[0];
+  assert.deepEqual([cur.state, cur.checks, cur.reason, calls], ['on', 2, 'Running', 1]);
+  await W.runCheck(w.id, { notifyFn: async (_, t, m) => notes.push([t, m]), check: async () => ({ state: 'met', reason: 'PR #212 opened.', sig: 's2' }) });
+  cur = (await W.listWatchers())[0];
+  assert.equal(cur.state, 'met');
+  assert.equal(alarms.has(`watch:${w.id}`), false);
+  assert.equal(notes[0][0], 'Pay: done');
+  assert.match(notes[0][1], /^PR #212 opened\. Watched for 1 min, 3 checks\.$/);
+  const v = store[W.VERDICT_KEY].Pay;
+  assert.deepEqual([v.stage, v.verdict, v.by, v.move], ['build', 'ready', 'watch', true]);
+});
+
+test('needs you notifies once per new reason and keeps watching; closed tabs and timeouts stop it', async () => {
+  const w = await start();
+  const notes = [];
+  const n = async (_, t) => notes.push(t);
+  await W.runCheck(w.id, { notifyFn: n, check: async () => ({ state: 'needs_you', reason: 'Asks to approve', sig: 'a' }) });
+  await W.runCheck(w.id, { notifyFn: n, check: async () => ({ state: 'needs_you', reason: 'Asks to approve', sig: 'b' }) });
+  assert.deepEqual(notes, ['Pay: needs you']);
+  assert.equal((await W.listWatchers())[0].state, 'on');
+  await W.updateWatcher(w.id, { until: Date.now() - 1 });
+  await W.runCheck(w.id, { notifyFn: n, check: async () => assert.fail('no check after giving up') });
+  assert.equal((await W.listWatchers())[0].state, 'stopped');
+  assert.equal(notes.at(-1), 'Pay: stopped watching');
+});
+
+test('errors are counted and stop the watcher after a few in a row; the on-device case is handed over', async () => {
+  const w = await start();
+  const fail = async () => { throw Object.assign(new Error('Gemini is busy'), { code: 'rate' }); };
+  for (let i = 0; i < W.MAX_ERRORS - 1; i++) await W.runCheck(w.id, { notifyFn: async () => {}, check: fail });
+  assert.equal((await W.listWatchers())[0].state, 'on');
+  await assert.rejects(W.runCheck(w.id, { notifyFn: async () => {}, check: async () => { throw Object.assign(new Error('x'), { code: 'no-local' }); } }), e => e.code === 'no-local');
+  await W.runCheck(w.id, { notifyFn: async () => {}, check: fail });
+  const cur = (await W.listWatchers())[0];
+  assert.deepEqual([cur.state, cur.reason], ['stopped', 'Gemini is busy']);
+});
+
+test('a check claimed by one page is not run by another for a while', async () => {
+  assert.equal(await W.claim('x'), true);
+  assert.equal(await W.claim('x'), false);
+});

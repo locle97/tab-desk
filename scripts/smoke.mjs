@@ -63,77 +63,114 @@ try {
   assert.match(await page.textContent('#dupBtn'), /1 duplicate tab/);
   step('duplicate counter');
 
-  // Board: the default view, one row per group in the lane of what it needs.
+  // Board: the default view. Every group is a task on the line of stages, new ones in the first stage.
   assert.equal(await page.getAttribute('[data-nav=dashboard]', 'aria-current'), 'true');
   await page.waitForFunction(() => document.querySelectorAll('.b-row').length === 2);
-  assert.deepEqual(await page.$$eval('.b-lane', ls => ls.map(l => l.dataset.lane)), ['action', 'review', 'test', 'working', 'idle']);
-  assert.deepEqual((await page.$$eval('.b-lane[data-lane=idle] .b-row .nm', ns => ns.map(n => n.textContent))).sort(), ['Checkout redesign', 'Incident 4821']);
-  assert.match(await page.textContent('.b-lane[data-lane=action] .b-empty'), /Nothing is blocked on you/);
+  assert.deepEqual(await page.$$eval('.b-lane', ls => ls.map(l => l.dataset.lane)), ['plan', 'build', 'review', 'test', 'ship']);
+  assert.deepEqual((await page.$$eval('.b-lane[data-lane=plan] .b-row .nm', ns => ns.map(n => n.textContent))).sort(), ['Checkout redesign', 'Incident 4821']);
+  assert.equal(await page.textContent('.b-row:has-text("Incident 4821") .b-act'), 'Move to Build');
+  assert.match(await page.textContent('.b-lane[data-lane=review] .b-exit'), /^Next when: The pull request is approved/);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board.png') });
-  step('board shows a row per group, in its lane');
+  step('board shows every group as a task in the first stage, with the stage rules');
 
-  // Resume card: a note is kept on this device.
-  await page.click('.b-row:has-text("Incident 4821") .b-main');
+  // Resume card: a note is kept on this device; a new task can be placed in any stage once.
+  const brow = n => `.b-row:has-text("${n}")`;
+  await page.click(`${brow('Incident 4821')} .b-main`);
   await page.waitForSelector('.b-detail textarea');
   await page.fill('.b-detail textarea', 'Check the 5xx spike after the deploy');
   await page.waitForTimeout(900);
+  await page.selectOption('.b-detail [data-bplace]', 'review');
+  await page.waitForSelector(`.b-lane[data-lane=review] ${brow('Incident 4821')}`);
+  await page.waitForTimeout(700);
   await page.reload();
-  await page.waitForSelector('.b-row:has-text("Incident 4821") .b-noted');
-  step('a row opens its resume card; the note is saved');
+  await page.waitForSelector(`.b-lane[data-lane=review] ${brow('Incident 4821')} .b-noted`);
+  step('a row opens its resume card; the note is saved; a new task is placed in a stage');
 
-  // Drag a group to another lane: it stays there (set by you) and the toast can undo it.
-  await page.dragAndDrop('.b-row:has-text("Incident 4821")', '.b-lane[data-lane=action]');
-  await page.waitForSelector('.b-lane[data-lane=action] .b-row:has-text("Incident 4821") .b-manual');
-  assert.equal(await page.textContent('.b-lane[data-lane=action] .b-row:has-text("Incident 4821") .b-act'), 'Open');
+  // One stage at a time: the button moves to the next stage; a drag can't skip ahead but can go back.
+  await page.click(`${brow('Incident 4821')} .b-act`);
+  await page.waitForSelector(`.b-lane[data-lane=test] ${brow('Incident 4821')}`);
+  await page.dragAndDrop(brow('Incident 4821'), '.b-done');
+  await page.waitForTimeout(300);
+  assert.ok(await page.isVisible(`.b-lane[data-lane=test] ${brow('Incident 4821')}`), 'Test can’t jump to Done');
+  await page.dragAndDrop(brow('Incident 4821'), '.b-lane[data-lane=build]');
+  await page.waitForSelector(`.b-lane[data-lane=build] ${brow('Incident 4821')}`);
   await page.click('.toast button');
-  await page.waitForSelector('.b-lane[data-lane=idle] .b-row:has-text("Incident 4821")');
-  step('drag a row to another lane, and undo it');
+  await page.waitForSelector(`.b-lane[data-lane=test] ${brow('Incident 4821')}`);
+  step('move one stage forward with the button; a drag can’t skip ahead, sends back, and undoes');
 
-  // Columns: the five lanes side by side.
+  // The AI's answer shows on the row: Ready lights the move button, Needs you flags it until acknowledged.
+  const verdict = v => page.evaluate(v => chrome.storage.local.set({ stageVerdicts: { 'Incident 4821': v } }), v);
+  await verdict({ stage: 'test', verdict: 'ready', reason: 'The preview is live and works.', at: Date.now(), by: 'ai' });
+  await page.waitForSelector(`${brow('Incident 4821')}.ready .b-act.go`);
+  assert.equal(await page.textContent(`${brow('Incident 4821')} .b-act.go`), 'Move to Ship →');
+  assert.match(await page.textContent('.dash-count'), /1 ready to move on/);
+  await verdict({ stage: 'test', verdict: 'needs_you', reason: 'Vercel asks you to approve the deploy?', at: Date.now(), by: 'ai' });
+  await page.waitForSelector(`${brow('Incident 4821')}.needs`);
+  assert.equal(await page.textContent(`${brow('Incident 4821')} .b-act`), 'Answer');
+  assert.match(await page.textContent('.dash-count'), /1 needs you/);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-verdicts.png') });
+  await page.click(`${brow('Incident 4821')} .b-ack`);
+  await page.waitForSelector(`${brow('Incident 4821')}:not(.needs)`);
+  assert.equal(await page.textContent(`${brow('Incident 4821')} .b-act`), 'Move to Ship');
+  step('verdicts: Ready lights the move, Needs you flags the row until acknowledged');
+
+  // Watch a task: the sheet, then a running watcher on the row with its alarm.
+  await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.click('.b-detail [data-act=b-watch]');
+  await page.waitForSelector('.w-sheet');
+  await page.click('.w-chip[data-p=ci]');
+  assert.match(await page.inputValue('#wGuide'), /Every check or pipeline run has finished/);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet.png') });
+  await page.click('[data-m=cancel]');
+  await page.evaluate(async () => {
+    const W = await import('./lib/watch.js');
+    const [t] = await chrome.tabs.query({ url: '*://127.0.0.1/*' });
+    await W.startWatcher({ group: 'Incident 4821', tabIds: [t.id], urls: [t.url], guide: 'CI is green', stage: 'test', every: 60, giveUp: 3600 });
+  });
+  await page.waitForSelector(`${brow('Incident 4821')} .b-watch`);
+  assert.ok((await sw.evaluate(async () => (await chrome.alarms.getAll()).map(a => a.name))).some(n => n.startsWith('watch:')));
+  await page.click(`${brow('Incident 4821')} .b-watch`);
+  await page.click('[data-m=wstop]');
+  await page.waitForFunction(n => !document.querySelector(`.b-row[data-bgid] .b-watch`), 'x');
+  assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 0);
+  step('watch a task: the sheet with presets, a running watcher with its alarm, and Stop');
+
+  // Columns: the five stages side by side.
   await page.click('[data-act=view][data-v=columns]');
   await page.waitForFunction(() => { const n = document.querySelector('.board.cols'); return n && getComputedStyle(n).gridTemplateColumns.split(' ').length === 5; });
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-columns.png') });
   // Keyboard: J selects the first row, Space opens it.
   await page.click('.dash-count');
+  if (await page.isVisible('.b-detail')) await page.keyboard.press('Escape');
   await page.keyboard.press('j');
   await page.keyboard.press(' ');
   await page.waitForSelector('.b-detail');
   await page.keyboard.press('Escape');
   step('columns layout and keyboard (J, Space, Esc)');
 
-  // Settings › Board: your own lanes. Load a preset, add a lane with a second button, save.
+  // Settings › Stages: load a preset, add a stage, save.
   await page.click('[data-act=view][data-v=board]');
   await page.click('#settingsBtn');
   await page.click('#setTab-board');
   await page.selectOption('#lnPreset', 'simple');
-  await page.waitForFunction(() => document.querySelectorAll('.ln-item[data-i]').length === 3);
+  await page.waitForFunction(() => document.querySelectorAll('.ln-item[data-i]').length === 2);
   await page.click('#lnAdd');
-  await page.fill('#lnName', 'Waiting on design');
-  await page.click('.ln-seg [data-who=agent]');
-  await page.fill('#lnHint', 'Blocked until the designer replies.');
-  await page.click('.ln-box [data-add=buttons]');
-  await page.selectOption('.ln-act[data-kind=buttons][data-i="1"] [data-f=action]', 'link');
-  await page.fill('.ln-act[data-kind=buttons][data-i="1"] [data-f=label]', 'Figma');
-  await page.fill('.ln-act[data-kind=buttons][data-i="1"] [data-f=arg]', 'https://example.com/search?q={group}');
-  assert.equal(await page.$$eval('.ln-pv-lane', n => n.length), 4);
+  await page.fill('#lnName', 'Ship it');
+  await page.fill('#lnExit', 'It is deployed to production.');
+  await page.check('#lnAuto');
+  assert.equal(await page.$$eval('.ln-pv-lane', n => n.length), 3);
   await page.evaluate(() => { document.querySelector('.settings-panels').scrollTop = 0; });
-  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-board.png') });
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-stages.png') });
   await page.click('[data-m=ok]');
-  await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('new lanes'));
-  await page.waitForFunction(() => document.querySelectorAll('.b-lane').length === 4);
-  assert.deepEqual(await page.$$eval('.b-lane', ns => ns.map(n => n.dataset.lane)), ['needs-me', 'running', 'waiting-on-design', 'finished']);
-  // Idle is gone, so groups whose tabs were Idle park in Finished until they are read again.
-  assert.deepEqual((await page.$$eval('.b-lane[data-lane=finished] .b-row .nm', ns => ns.map(n => n.textContent))).sort(), ['Checkout redesign', 'Incident 4821']);
-  await page.dragAndDrop('.b-row:has-text("Incident 4821")', '.b-lane[data-lane=waiting-on-design]');
-  await page.waitForSelector('.b-lane[data-lane=waiting-on-design] .b-row:has-text("Incident 4821") .b-act2');
-  assert.deepEqual(await page.$$eval('.b-row:has-text("Incident 4821") .b-act', ns => ns.map(n => n.textContent)), ['Figma', 'Open']);
-  const prompt = await page.evaluate(async () => (await import('./lib/ai-core.js')).baseTabPrompt('en'));
-  assert.match(prompt, /"waiting-on-design" \(Waiting on design\): Blocked until the designer replies\./);
-  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-custom.png') });
-  await page.evaluate(() => chrome.storage.local.remove(['boardLanes', 'boardGroups']));
-  await page.waitForSelector('.b-lane[data-lane=idle]');
+  await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('new stages'));
+  await page.waitForFunction(() => document.querySelectorAll('.b-lane').length === 3);
+  assert.deepEqual(await page.$$eval('.b-lane', ns => ns.map(n => n.dataset.lane)), ['doing', 'check', 'ship-it']);
+  // Test is gone, so the task in it goes back to the first stage.
+  assert.deepEqual((await page.$$eval('.b-lane[data-lane=doing] .b-row .nm', ns => ns.map(n => n.textContent))).sort(), ['Checkout redesign', 'Incident 4821']);
+  await page.evaluate(() => chrome.storage.local.remove(['boardLanes', 'boardGroups', 'stageVerdicts', 'watchers']));
+  await page.waitForSelector('.b-lane[data-lane=plan]');
   await page.click('.toast button').catch(() => {});
-  step('Settings › Board: a preset plus your own lane, with a second button, drives the board and the prompt');
+  step('Settings › Stages: a preset plus your own stage drives the board');
 
   // Cards: the previous dashboard, one card per open group plus the Inbox.
   await page.click('[data-act=view][data-v=grid]');
