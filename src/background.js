@@ -6,6 +6,7 @@ import { getTabStrip, groupsToCollapse } from './lib/tab-strip.js';
 import { runCheck, stopWatchersForTab, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher, loadPresets, startWatcher, PRESETS_KEY } from './lib/watch.js';
 import { getSettings, PAGE_ORIGINS } from './lib/ai.js';
 import { UNTITLED } from './lib/model.js';
+import { migrateQuietly } from './lib/keys.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
 
@@ -131,6 +132,11 @@ chrome.alarms.onAlarm.addListener(async alarm => {
 chrome.tabs.onRemoved.addListener((tabId, info) => { stopWatchersForTab(tabId, info).catch(e => console.error(e)); });
 chrome.runtime.onStartup.addListener(() => { ensureAlarms().catch(e => console.error(e)); });
 chrome.runtime.onInstalled.addListener(() => { ensureAlarms().catch(e => console.error(e)); });
+
+// API keys older versions stored as plain text move to the OS keychain (through the helper) as soon as
+// Tab Desk may talk to it; until then Settings asks you to choose where they go.
+chrome.runtime.onStartup.addListener(() => { migrateQuietly(); });
+chrome.runtime.onInstalled.addListener(() => { migrateQuietly(); });
 chrome.notifications.onClicked.addListener(id => { if (id.startsWith('watch:')) openWatched(id).catch(() => {}); chrome.notifications.clear(id); });
 chrome.notifications.onButtonClicked.addListener((id, index) => {
   if (id.startsWith('watch:')) {

@@ -33,6 +33,40 @@ const server = createServer((req, res) => {
 const port = server.address().port;
 const U = p => `http://localhost:${port}${p}`;
 
+// The AI APIs as the helper sees them (it adds keys from the keychain and calls these instead, through
+// TABDESK_API_ORIGIN). Same answers as the in-page fakes below.
+const apiSeen = [];
+const apiServer = createServer((req, res) => {
+  let raw = '';
+  req.on('data', d => raw += d).on('end', () => {
+    const body = raw ? JSON.parse(raw) : null;
+    apiSeen.push({ url: req.url, headers: req.headers, body });
+    if (req.url.startsWith('/v1/systemone')) {
+      if (req.headers.authorization !== 'Bearer jev-test-key') { res.writeHead(401); res.end('{"detail":"Invalid API key"}'); return; }
+      const st = String(body?.state || '');
+      const q = Object.keys(body?.questions || { state: 1 })[0];
+      const done = q === 'verdict' ? 'ready' : 'met';
+      const [choice, confidence] = /JEV-DONE/.test(st) ? [done, 0.95] : /JEV-UNSURE/.test(st) ? [done, 0.4] : ['not_yet', 0.9];
+      res.end(JSON.stringify({ model: 'jev-1.14.0', answers: { [q]: { type: 'choice', choice, confidence, probabilities: { [choice]: confidence } } }, usage: { input_tokens: 1000, output_tokens: 5 } }));
+      return;
+    }
+    if (req.url.startsWith('/v1beta/')) {
+      if (req.headers['x-goog-api-key'] !== 'good-key') { res.writeHead(400); res.end('{"error":{"message":"API key not valid."}}'); return; }
+      if (req.url.includes('/models?')) { res.end('{"models":[]}'); return; }
+      const ev = t => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: t }] } }] })}\n\n`;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(body.generationConfig?.responseMimeType === 'application/json' ? ev('{"facts": "", ') : ev('This group is about **keychain** testing. '));
+      setTimeout(() => res.end(body.generationConfig?.responseMimeType === 'application/json' ? ev('"summary": "A tab sentence through the keychain. Extra."}') : ev('Extra sentence.')), 30);
+      return;
+    }
+    res.writeHead(404); res.end('{}');
+  });
+}).listen(0);
+const keychainFile = join(mkdtempSync(join(tmpdir(), 'tabdesk-kc-')), 'keychain.json');
+const keychain = () => { try { return JSON.parse(readFileSync(keychainFile, 'utf8')); } catch { return {}; } };
+/** Everything Tab Desk stored, as one string: no API key may appear in it. */
+const storedText = page => page.evaluate(async () => JSON.stringify([await chrome.storage.local.get(null), await chrome.storage.sync.get(null)]));
+
 // Injected into every page before its scripts run. Only acts on the extension page.
 function fakes() {
   if (location.protocol !== 'chrome-extension:') return;
@@ -156,7 +190,7 @@ process.exit(1);
 `);
   chmodSync(gh, 0o755);
   const wrapper = join(dir, 'host');
-  writeFileSync(wrapper, `#!/bin/sh\nTABDESK_GH=${JSON.stringify(gh)} TABDESK_CLAUDE=${JSON.stringify(fake)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(SRC, '..', 'native-host', 'tab-desk-claude-host.mjs'))} "$@"\n`);
+  writeFileSync(wrapper, `#!/bin/sh\nTABDESK_KEYCHAIN_FILE=${JSON.stringify(keychainFile)} TABDESK_API_ORIGIN=http://127.0.0.1:${apiServer.address().port} TABDESK_GH=${JSON.stringify(gh)} TABDESK_CLAUDE=${JSON.stringify(fake)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(SRC, '..', 'native-host', 'tab-desk-claude-host.mjs'))} "$@"\n`);
   chmodSync(wrapper, 0o755);
   const hosts = join(userDir, 'NativeMessagingHosts');
   mkdirSync(hosts, { recursive: true });
@@ -515,7 +549,8 @@ try {
   await panel.close();
   step('a long group name truncates and leaves Summarize and More clickable, in the panel and the dashboard');
 
-  // Gemini key, consent, and cloud summaries.
+  // Gemini key, consent, and cloud summaries. An older version left a key as plain text.
+  await page.evaluate(() => chrome.storage.local.set({ aiGeminiKey: 'legacy-plain-key' }));
   await page.click('#settingsBtn');
   // Remembers the last tab (Summary instructions); arrow keys move between tabs.
   await page.waitForSelector('[role=tab][data-tab=instructions][aria-selected=true]');
@@ -527,9 +562,33 @@ try {
   await page.fill('#aiKey-gemini', 'bad');
   await page.click('[data-cloud=gemini] [data-keytest]');
   await page.waitForSelector('[data-cloud=gemini] .ai-key-msg .ai-bad');
+  assert.match(await page.textContent('#keyStore .ai-warn'), /Your Gemini key is stored as plain text/);
+  assert.match(await page.textContent('[data-cloud=gemini] .ai-key-where'), /Saved as plain text/);
+  assert.equal(await page.getAttribute('#aiKey-gemini', 'placeholder'), 'Saved. Paste a new key to replace it', 'a saved key is never shown again');
   await page.fill('#aiKey-gemini', 'good-key');
   await page.click('[data-m=ok]');
+  await page.waitForFunction(() => /set a passphrase/.test(document.querySelector('.toast')?.textContent || ''));
+  assert.ok(await page.isVisible('#vaultPass'), 'no helper and no passphrase: Save asks where keys should go');
+  step('a plain-text key from an older version is flagged, and a new key isn’t saved until there’s somewhere safe for it');
+  await page.fill('#vaultPass', 'correct horse');
+  await page.fill('#vaultPass2', 'correct horsf');
+  await page.click('#vaultSet');
+  await page.waitForFunction(() => /don’t match/.test(document.querySelector('#vaultMsg')?.textContent || ''));
+  await page.fill('#vaultPass2', 'correct horse');
+  await page.click('#vaultSet');
+  await page.waitForFunction(() => /Passphrase set\..*Moved your Gemini key/.test(document.querySelector('#vaultMsg')?.textContent || ''));
+  assert.equal(await page.locator('#keyStore .ai-warn').count(), 0);
+  assert.match(await page.textContent('[data-cloud=gemini] .ai-key-where'), /encrypted with your passphrase/);
+  assert.doesNotMatch(await storedText(page), /legacy-plain-key/, 'the plain copy is wiped');
+  if (SHOTS) { await page.locator('#keyStore').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'settings-keys-passphrase.png') }); }
+  await page.click('[data-m=ok]');
   await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Settings saved'));
+  let stored = await page.evaluate(() => chrome.storage.local.get(['aiKeyWhere', 'aiKeyVault', 'aiGeminiKey']));
+  assert.deepEqual(stored.aiKeyWhere, { gemini: 'vault' });
+  assert.equal(stored.aiGeminiKey, undefined);
+  assert.ok(stored.aiKeyVault.items.gemini.ct);
+  assert.doesNotMatch(await storedText(page), /good-key|correct horse/, 'neither the key nor the passphrase is stored as text');
+  step('with a passphrase, the old key moves into the encrypted vault and the new one is saved there; nothing readable is left');
   await page.click('.card:has-text("Research") [data-act=card-more]');
   await page.click('.menu button:has-text("Summarize group and tabs")');
   await page.waitForSelector('#modal:not([hidden]) :text("Send page content to Google Gemini?")');
@@ -570,8 +629,9 @@ try {
   if (SHOTS) { await page.locator('#aiKey-claude').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'ai-settings-claude.png') }); }
   await page.click('[data-m=ok]');
   await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Settings saved'));
-  const keys = await page.evaluate(() => chrome.storage.local.get(['aiGeminiKey', 'aiClaudeKey']));
-  assert.deepEqual(keys, { aiGeminiKey: 'good-key', aiClaudeKey: 'claude-key' }, 'each cloud keeps its own key');
+  stored = await page.evaluate(() => chrome.storage.local.get(['aiKeyWhere', 'aiKeyVault']));
+  assert.deepEqual(stored.aiKeyWhere, { gemini: 'vault', claude: 'vault' }, 'each cloud keeps its own key');
+  assert.doesNotMatch(await storedText(page), /good-key|claude-key/);
   await page.hover('.tab:has-text("/alpha")');
   await page.click('.tab:has-text("/alpha") [data-act=ai-tab]');
   await page.waitForSelector('#modal:not([hidden]) :text("Send page content to Anthropic Claude?")');
@@ -595,6 +655,27 @@ try {
   assert.ok(saved.claudeConsentAt > 0 && saved.cloudConsentAt > 0);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'ai-claude.png') });
   step('Claude Haiku as the cloud: own key and consent, tab summary and group sentence from the Claude API');
+  // Locked (as after a browser restart): calls fail plainly until you unlock with the passphrase.
+  const lockedErr = await page.evaluate(async () => {
+    const KEYS = await import('./lib/keys.js');
+    await KEYS.lockVault();
+    return KEYS.authFetch('claude', 'https://api.anthropic.com/v1/models').then(() => null, e => ({ code: e.code, message: e.message }));
+  });
+  assert.equal(lockedErr.code, 'locked');
+  assert.match(lockedErr.message, /locked\. Unlock them with your passphrase/);
+  await page.click('#settingsBtn');
+  await page.waitForSelector('#vaultUnlock', { state: 'visible' });
+  assert.match(await page.textContent('[data-cloud=claude] .ai-key-where'), /locked/);
+  await page.fill('#vaultPass', 'wrong passphrase');
+  await page.click('#vaultUnlock');
+  await page.waitForFunction(() => /isn’t right/.test(document.querySelector('#vaultMsg')?.textContent || ''));
+  await page.fill('#vaultPass', 'correct horse');
+  await page.press('#vaultPass', 'Enter');
+  await page.waitForFunction(() => /Unlocked until Chrome closes/.test(document.querySelector('#vaultMsg')?.textContent || ''));
+  await page.click('[data-cloud=claude] [data-keytest]');
+  await page.waitForFunction(() => /Your saved key works/.test(document.querySelector('[data-cloud=claude] .ai-key-msg')?.textContent || ''));
+  await page.click('[data-m=cancel]');
+  step('a locked passphrase stops calls with a clear message; the wrong passphrase is refused, the right one unlocks and the saved key tests fine');
   // Claude Code (local): no key, a native messaging helper runs `claude -p`. The real helper, a fake claude.
   await page.click('#settingsBtn');
   await page.check('input[name=aiCloud][value=claudecode]');
@@ -810,11 +891,14 @@ try {
   await page.waitForFunction(() => /The key works\. jev-1\.14\.0 answered/.test(document.querySelector('#jevMsg')?.textContent || ''));
   if (SHOTS) { await page.locator('#aiKey-jev').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'ai-settings-jev.png') }); }
   await page.click('[data-m=ok]');
-  await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Settings saved'));
-  const sj = (await page.evaluate(() => chrome.storage.local.get(['aiSettings', 'aiJevKey'])));
+  await page.waitForSelector('#modal[hidden]', { state: 'attached' }).catch(async () => { throw new Error(`Settings didn’t save: ${await page.textContent('.toast').catch(() => '')}`); });
+  const sj = (await page.evaluate(() => chrome.storage.local.get(['aiSettings', 'aiJevKey', 'aiKeyWhere'])));
   assert.equal(sj.aiSettings.watchJudge, 'jev');
   assert.equal(sj.aiSettings.jevConfidence, 50);
-  assert.equal(sj.aiJevKey, 'jev-test-key');
+  assert.equal(sj.aiJevKey, undefined);
+  assert.equal(sj.aiKeyWhere.jev, 'keychain', 'with the helper installed, a new key goes in the system keychain');
+  assert.equal(keychain().jev, 'jev-test-key');
+  assert.doesNotMatch(await storedText(page), /jev-test-key/);
   const jevPages = [];
   for (const p of ['/jev/waiting', '/jev/JEV-DONE', '/jev/JEV-UNSURE']) { const pg = await ctx.newPage(); await pg.goto(U(p)); jevPages.push(pg); }
   await page.bringToFront();
@@ -828,9 +912,9 @@ try {
   let jr = await jevWatch(U('/jev/waiting'));
   assert.deepEqual([jr.r.state, jr.r.engine, jr.r.reason], ['not_yet', 'jev', 'Not yet (Jev, 90% sure).']);
   assert.deepEqual(jr.kinds, ['watch-jev'], '“not yet” costs no AI call');
-  let jf = await page.evaluate(() => window.__ai.fetches.findLast(f => f.url.startsWith('https://api.typesafe.ai/')));
-  assert.equal(jf.url, 'https://api.typesafe.ai/v1/systemone');
-  assert.equal(jf.headers.authorization, 'Bearer jev-test-key');
+  assert.equal(await page.evaluate(() => window.__ai.fetches.filter(f => f.url.startsWith('https://api.typesafe.ai/') && /\/jev\//.test(f.body?.state || '')).length), 0, 'the page never calls Jev itself');
+  let jf = apiSeen.findLast(f => f.url === '/v1/systemone');
+  assert.equal(jf.headers.authorization, 'Bearer jev-test-key', 'the helper added the key from the keychain');
   assert.equal(jf.body.model, 'jev-latest');
   assert.deepEqual(Object.keys(jf.body.questions.state.criteria), ['met', 'not_yet', 'needs_you', 'failed']);
   assert.match(jf.body.questions.state.instructions, /The deploy is live\./);
@@ -855,7 +939,7 @@ try {
   let js = await jevStage(U('/jev/waiting'));
   assert.deepEqual([js.r.verdict, js.r.engine, js.r.reason], ['not_yet', 'jev', 'Not yet (Jev, 90% sure).']);
   assert.deepEqual(js.kinds, ['stage-jev'], 'a stage check Jev calls “not yet” costs no AI call');
-  jf = await page.evaluate(() => window.__ai.fetches.findLast(f => f.url.startsWith('https://api.typesafe.ai/')));
+  jf = apiSeen.findLast(f => f.url === '/v1/systemone');
   assert.deepEqual(Object.keys(jf.body.questions.verdict.criteria), ['ready', 'not_yet', 'needs_you']);
   assert.match(jf.body.questions.verdict.instructions, /stage "Build".*"Review" when: The deploy is live\./);
   const again = await jevStage(U('/jev/waiting'), js.r);
@@ -872,7 +956,26 @@ try {
   assert.match(await page.textContent('.usage-table tr[data-provider=jev]'), /^Jev \(TypeSafe\)/);
   await page.click('[role=tab][data-tab=general]');
   await page.check('input[name=aiJudge][value=ai]');
+  // The helper is installed now: move the passphrase-protected keys into the keychain.
+  assert.match(await page.textContent('#kcUse'), /Move keys to keychain/);
+  await page.click('#kcUse');
+  await page.waitForFunction(() => /Keys are kept in a test keychain file\..*Moved your Gemini and Claude keys/.test(document.querySelector('#kcMsg')?.textContent || ''), null, { timeout: 20000 });
+  assert.match(await page.textContent('[data-cloud=gemini] .ai-key-where'), /Saved in a test keychain file/);
+  if (SHOTS) { await page.locator('#keyStore').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'settings-keys-keychain.png') }); }
   await page.click('[data-m=ok]');
+  await page.waitForSelector('#modal[hidden]', { state: 'attached' });
+  stored = await page.evaluate(() => chrome.storage.local.get(['aiKeyWhere', 'aiKeyVault']));
+  assert.deepEqual(stored.aiKeyWhere, { gemini: 'keychain', claude: 'keychain', jev: 'keychain' });
+  assert.equal(stored.aiKeyVault, undefined, 'the emptied vault is gone');
+  assert.deepEqual(keychain(), { gemini: 'good-key', claude: 'claude-key', jev: 'jev-test-key' });
+  assert.doesNotMatch(await storedText(page), /good-key|claude-key|jev-test-key/);
+  const pageCalls = await page.evaluate(() => window.__ai.fetches.length);
+  await page.click('[data-nav=group]:has-text("Deep research")');
+  await page.click('[data-act=ai-group]');
+  await page.waitForFunction(() => /^This group is about keychain testing\.$/.test(document.querySelector('[data-sum^="group:"] .ai-gtext')?.textContent || ''));
+  assert.equal(await page.evaluate(() => window.__ai.fetches.length), pageCalls, 'the page made no API call itself');
+  assert.equal(apiSeen.findLast(f => f.url.startsWith('/v1beta/')).headers['x-goog-api-key'], 'good-key', 'the helper streamed the Gemini answer with the keychain key');
+  step('“Move keys to keychain” moves the vault’s keys into the system keychain and drops the vault; Gemini then streams through the helper');
   step('Jev classifies watch and stage checks (an unchanged task makes no call): “not yet” costs no AI call, a decided state gets its reason from the AI, an unsure one goes to the AI; Test and Usage');
 
   // Turning AI off hides lines and buttons.
@@ -890,4 +993,5 @@ try {
 } finally {
   await ctx.close();
   server.close();
+  apiServer.close();
 }

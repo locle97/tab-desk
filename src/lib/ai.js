@@ -18,20 +18,18 @@ import {
 import { fieldPlanFor, foundAny, factsLine, fieldsBlock } from './fields.js';
 import { ghTarget, ghRequest, ghBlock } from './gh.js';
 import { JEV_URL, JEV_ORIGINS, jevThreshold, JEV_BUDGET, JEV_USD_PER_TOKEN, jevRequest, jevStageRequest, JEV_STAGE_VERDICTS, parseJev, jevError, reasonPrompt, stageReasonPrompt, reasonOf, notYetLine } from './jev.js';
+import { AiError } from './errors.js';
+import { hasNativeAccess, requestNativeAccess, askHelper } from './helper.js';
+import { hasKey, saveKey, removeKey, authFetch, authHeaders, KEY_STORAGE, SESSION_KEY } from './keys.js';
 import { pageBlocks, stagePrompt, watchPrompt, parseVerdict, STAGE_SCHEMA, WATCH_SCHEMA, VERDICTS, WATCH_STATES } from './stage-ai.js';
 
 const SETTINGS_KEY = 'aiSettings';
-const API_KEY = 'aiGeminiKey';
-const CLAUDE_KEY = 'aiClaudeKey';
-const keyName = cloud => (cloud === 'claude' ? CLAUDE_KEY : API_KEY);
 const CACHE_KEY = 'aiCache';
 const INSIGHTS_KEY = 'aiTabInsights';
 const GROUP_INSIGHTS_KEY = 'aiGroupInsights';
 export const PAGE_ORIGINS = ['<all_urls>'];
 
-export class AiError extends Error {
-  constructor(message, code = 'other') { super(message); this.code = code; }
-}
+export { AiError, hasNativeAccess, requestNativeAccess };
 
 /* ---------- settings + key ---------- */
 
@@ -48,39 +46,34 @@ export async function saveSettings(patch) {
 }
 
 /**
- * API keys (cloud: 'gemini' | 'claude') are kept in storage.local only, never storage.sync, so they stay
- * on this device.
+ * API keys (cloud: 'gemini' | 'claude', and 'jev') live in the OS keychain through the helper, or
+ * encrypted with your passphrase (keys.js). Tab Desk asks only whether one is there; calls go through
+ * authFetch, which adds it.
  */
-export async function getApiKey(cloud = 'gemini') {
-  const k = keyName(cloud);
-  const r = await chrome.storage.local.get(k);
-  return typeof r[k] === 'string' ? r[k] : '';
+export const hasApiKey = (cloud = 'gemini') => hasKey(cloud === 'claude' ? 'claude' : 'gemini');
+
+/** Save a key (target: from keys.saveTarget, optional). An empty key removes it and resets that cloud's consent. */
+export async function setApiKey(key, cloud = 'gemini', target) {
+  key = String(key || '').trim();
+  if (key) return saveKey(cloud, key, target);
+  await removeKey(cloud);
+  await saveSettings({ [consentKey(cloud)]: 0 });
+  return null;
 }
 
-export async function setApiKey(key, cloud = 'gemini') {
-  key = String(key || '').trim();
-  if (key) await chrome.storage.local.set({ [keyName(cloud)]: key });
-  else {
-    await chrome.storage.local.remove(keyName(cloud));
-    await saveSettings({ [consentKey(cloud)]: 0 });
-  }
-}
-
-/** The Jev (TypeSafe) API key, kept like the other keys: this device only. */
-const JEV_KEY = 'aiJevKey';
-export async function getJevKey() { const r = await chrome.storage.local.get(JEV_KEY); return typeof r[JEV_KEY] === 'string' ? r[JEV_KEY] : ''; }
-export async function setJevKey(key) {
-  key = String(key || '').trim();
-  if (key) await chrome.storage.local.set({ [JEV_KEY]: key });
-  else await chrome.storage.local.remove(JEV_KEY);
-}
+export const hasJevKey = () => hasKey('jev');
+export const setJevKey = (key, target) => (String(key || '').trim() ? saveKey('jev', key, target) : removeKey('jev'));
 export { JEV_ORIGINS };
 
 export function onSettingsChanged(cb) {
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && (changes[SETTINGS_KEY] || changes[API_KEY] || changes[CLAUDE_KEY])) cb();
+    if (area === 'local' && (changes[SETTINGS_KEY] || KEY_STORAGE.some(k => k in changes))) cb();
+    if (area === 'session' && SESSION_KEY in changes) cb();
   });
 }
+
+/** fetch() errors as AiErrors: our own (locked, no key, helper) pass through, stopping stays a stop. */
+const netError = (e, who) => (e?.name === 'AbortError' || e instanceof AiError ? e : new AiError(`Couldn’t reach ${who}. Check your connection.`, 'network'));
 
 export { DEFAULT_SETTINGS, instructionsFor, pickInstructions, baseTabPrompt, INSTRUCTION_TEMPLATE, DEFAULT_TAB_INSTRUCTIONS };
 
@@ -516,25 +509,19 @@ async function localGroupSentence(name, lines, instructions, { api, signal, onPr
 
 /* ---------- cloud engine ---------- */
 
-async function streamGemini({ key, model, system, user, signal, onChunk, json = false, meter }, retried = false) {
+async function streamGemini({ model, system, user, signal, onChunk, json = false, meter }, retried = false) {
   const { url, body } = geminiRequest({ model, system, user, json });
   let res;
   try {
-    res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify(body),
-      signal,
-    });
+    res = await authFetch('gemini', url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
   } catch (e) {
-    if (e?.name === 'AbortError') throw e;
-    throw new AiError('Couldn’t reach Gemini. Check your connection.', 'network');
+    throw netError(e, 'Gemini');
   }
   if (!res.ok) {
     const err = geminiError(res.status, await res.text().catch(() => ''));
     if (err.code === 'rate' && !retried && err.retry > 0 && err.retry <= 10) {
       await new Promise(r => setTimeout(r, err.retry * 1000));
-      return streamGemini({ key, model, system, user, signal, onChunk, json, meter }, true);
+      return streamGemini({ model, system, user, signal, onChunk, json, meter }, true);
     }
     throw new AiError(err.message, err.code);
   }
@@ -555,20 +542,19 @@ async function streamGemini({ key, model, system, user, signal, onChunk, json = 
   return acc;
 }
 
-async function streamClaude({ key, model, system, user, signal, onChunk, json = false, meter }, retried = false) {
+async function streamClaude({ model, system, user, signal, onChunk, json = false, meter }, retried = false) {
   const { url, body } = claudeRequest({ model, system, user, json });
   let res;
   try {
-    res = await fetch(url, { method: 'POST', headers: claudeHeaders(key), body: JSON.stringify(body), signal });
+    res = await authFetch('claude', url, { method: 'POST', headers: claudeHeaders(), body: JSON.stringify(body), signal });
   } catch (e) {
-    if (e?.name === 'AbortError') throw e;
-    throw new AiError('Couldn’t reach Claude. Check your connection.', 'network');
+    throw netError(e, 'Claude');
   }
   if (!res.ok) {
     const err = claudeError(res.status, await res.text().catch(() => ''), res.headers.get('retry-after'));
     if ((err.code === 'rate' || res.status === 529) && !retried && err.retry <= 10) {
       await new Promise(r => setTimeout(r, Math.max(1, err.retry) * 1000));
-      return streamClaude({ key, model, system, user, signal, onChunk, json, meter }, true);
+      return streamClaude({ model, system, user, signal, onChunk, json, meter }, true);
     }
     throw new AiError(err.message, err.code);
   }
@@ -595,47 +581,6 @@ async function streamClaude({ key, model, system, user, signal, onChunk, json = 
 // Tab Desk can't start programs itself. A small helper (native-host/ in the repo), registered with
 // Chrome as a native messaging host, runs `claude -p` with the user's own Claude Code sign-in and
 // sends the answer back. The helper never touches Claude Code's credentials.
-
-const NATIVE = { permissions: ['nativeMessaging'] };
-export const hasNativeAccess = () => chrome.permissions.contains(NATIVE).catch(() => false);
-/** Ask for the native messaging permission. Call first thing in a click handler, before any other await. */
-export const requestNativeAccess = () => chrome.permissions.request(NATIVE).catch(() => false);
-
-/** Send one message to the helper and wait for its reply. Stopping (signal) disconnects, which ends `claude`. */
-function askHelper(msg, { signal, timeout = 150000 } = {}) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) { reject(new DOMException('Stopped', 'AbortError')); return; }
-    if (typeof chrome.runtime.connectNative !== 'function') {
-      reject(new AiError('Tab Desk needs your permission to talk to the Claude Code helper. Press “Test connection” in Settings › General › Cloud.', 'host'));
-      return;
-    }
-    let port, settled = false;
-    const finish = (fn, v) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-      try { port?.disconnect(); } catch {}
-      fn(v);
-    };
-    const onAbort = () => finish(reject, new DOMException('Stopped', 'AbortError'));
-    const timer = setTimeout(() => finish(reject, new AiError('The Claude Code helper didn’t answer in time.', 'timeout')), timeout);
-    signal?.addEventListener('abort', onAbort);
-    try {
-      port = chrome.runtime.connectNative(CLAUDE_CODE_HOST);
-    } catch (e) {
-      const err = claudeCodeError({ chromeError: e });
-      finish(reject, new AiError(err.message, err.code));
-      return;
-    }
-    port.onMessage.addListener(reply => finish(resolve, reply));
-    port.onDisconnect.addListener(() => {
-      const err = claudeCodeError({ chromeError: chrome.runtime.lastError?.message || 'Native host has exited.' });
-      finish(reject, new AiError(err.message, err.code));
-    });
-    port.postMessage(msg);
-  });
-}
 
 async function runClaudeCode({ model, system, user, signal, onChunk, meter }) {
   const reply = await askHelper(claudeCodeRequest({ model, system, user }), { signal });
@@ -669,19 +614,20 @@ export async function testClaudeCode(model) {
 async function streamCloud(settings, opts) {
   const model = cloudModel(settings);
   if (settings.cloud === 'claudecode') return runClaudeCode({ model, ...opts });
-  const key = await getApiKey(settings.cloud);
-  return settings.cloud === 'claude' ? streamClaude({ key, model, ...opts }) : streamGemini({ key, model, ...opts });
+  return settings.cloud === 'claude' ? streamClaude({ model, ...opts }) : streamGemini({ model, ...opts });
 }
 
+/** Test a key: the one just typed (key), or with no key the saved one (through the helper when it keeps it). */
 export async function testApiKey(key, cloud = 'gemini') {
   const who = CLOUDS[cloud]?.name || 'Gemini';
+  const name = cloud === 'claude' ? 'claude' : 'gemini';
+  const url = name === 'claude' ? 'https://api.anthropic.com/v1/models?limit=1' : 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1';
+  const headers = name === 'claude' ? claudeHeaders() : {};
   let res;
   try {
-    res = cloud === 'claude'
-      ? await fetch('https://api.anthropic.com/v1/models?limit=1', { headers: claudeHeaders(key) })
-      : await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', { headers: { 'x-goog-api-key': key } });
-  } catch {
-    throw new AiError(`Couldn’t reach ${who}. Check your connection.`, 'network');
+    res = key ? await fetch(url, { headers: { ...headers, ...authHeaders(name, key) } }) : await authFetch(name, url, { headers });
+  } catch (e) {
+    throw netError(e, who);
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '');
@@ -695,7 +641,7 @@ export async function testApiKey(key, cloud = 'gemini') {
 /** What each engine can do right now. */
 export async function engineState() {
   const settings = await getSettings();
-  const [key, local] = await Promise.all([getApiKey(settings.cloud), localAvailability()]);
+  const [key, local] = await Promise.all([CLOUDS[settings.cloud]?.keyless ? false : hasApiKey(settings.cloud), localAvailability()]);
   return { settings, hasKey: cloudReady(settings.cloud, key), local: local.state, localApi: local.api };
 }
 
@@ -888,14 +834,16 @@ async function askText({ kind, system, user, group, signal, engine, st }) {
 /* ---------- Jev: classify a watch check ---------- */
 
 /** One call to Jev. Returns parseJev's answer; throws AiError. */
+/** With key, that key (a test of one just typed); without, the saved one. */
 async function askJev({ key, body, group, signal, kind = 'watch-jev', question = 'state', allowed }) {
   const user = typeof body.state === 'string' ? body.state : JSON.stringify(body.state);
   return logged({ kind, engine: 'jev', model: body.model, group, system: body.questions[question].instructions, user }, async meter => {
     let res;
     try {
-      res = await fetch(JEV_URL, { method: 'POST', signal, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const init = { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
+      res = key ? await fetch(JEV_URL, { ...init, headers: { ...init.headers, ...authHeaders('jev', key) } }) : await authFetch('jev', JEV_URL, init);
     } catch (e) {
-      if (e?.name === 'AbortError') throw e;
+      if (e?.name === 'AbortError' || e instanceof AiError) throw e;
       throw new AiError('Couldn’t reach Jev (api.typesafe.ai). Check your connection, and that Tab Desk may reach it (Settings › General › Watch and stage checks).', 'network');
     }
     const text = await res.text().catch(() => '');
@@ -907,7 +855,7 @@ async function askJev({ key, body, group, signal, kind = 'watch-jev', question =
   });
 }
 
-/** Test a Jev key with a tiny request. Returns { model } or throws AiError. */
+/** Test a Jev key (or, with none, the saved one) with a tiny request. Returns { model } or throws AiError. */
 export async function testJev(key) {
   const body = jevRequest({ name: 'Test', guide: 'The build passed.', state: 'Build #12: all checks passed.' });
   const r = await askJev({ key, body, group: 'Test' });
@@ -992,7 +940,7 @@ export async function stageCheck(group, { stage, next, history = '', lastSig = '
   const engine = pickEngine('group', st.settings, st.local, st.hasKey);
   const access = await hasPageAccess();
   const consent = engine === 'local' || !!cloudConsent(st.settings);
-  const jevKey = st.settings.watchJudge === 'jev' && access ? await getJevKey() : '';
+  const jevKey = st.settings.watchJudge === 'jev' && access ? await hasJevKey() : false;
   const tabs = [...group.tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0)).slice(0, MAX_GROUP_TABS);
   // Jev reads the page text (you agreed to that when you turned it on); your engine gets it only with its own consent.
   const read = await promptPages(tabs, { withText: consent || !!jevKey, access, settings: st.settings });
@@ -1004,7 +952,7 @@ export async function stageCheck(group, { stage, next, history = '', lastSig = '
   if (jevKey) {
     let j = null;
     try {
-      j = await askJev({ key: jevKey, body: jevStageRequest({ name: group.name, stage, next, history, state: pageBlocks(read, JEV_BUDGET) }), group: group.name, signal, kind: 'stage-jev', question: 'verdict', allowed: JEV_STAGE_VERDICTS });
+      j = await askJev({ body: jevStageRequest({ name: group.name, stage, next, history, state: pageBlocks(read, JEV_BUDGET) }), group: group.name, signal, kind: 'stage-jev', question: 'verdict', allowed: JEV_STAGE_VERDICTS });
     } catch (e) {
       if (e?.name === 'AbortError') throw e;
       console.warn('Jev failed; the AI decides this stage check', e);
@@ -1046,11 +994,10 @@ export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '
   // Jev first: it decides the state cheaply. "Not yet" ends the check with no AI call; a decided state
   // gets its one-sentence reason from your engine. When Jev isn't sure (or fails), the full AI check runs.
   if (st.settings.watchJudge === 'jev') {
-    const key = await getJevKey();
-    if (key) {
+    if (await hasJevKey()) {
       let j = null;
       try {
-        j = await askJev({ key, body: jevRequest({ name, guide, state: pageBlocks(pages, JEV_BUDGET) }), group: name, signal });
+        j = await askJev({ body: jevRequest({ name, guide, state: pageBlocks(pages, JEV_BUDGET) }), group: name, signal });
       } catch (e) {
         if (e?.name === 'AbortError') throw e;
         console.warn('Jev failed; the AI decides this check', e);

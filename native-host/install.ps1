@@ -1,5 +1,6 @@
 # Installs Tab Desk's Claude Code helper (a Chrome native messaging host) for the current user on
-# Windows. It lets Tab Desk run `claude -p` with your existing Claude Code sign-in.
+# Windows. It lets Tab Desk run `claude -p` with your existing Claude Code sign-in, read GitHub with `gh`,
+# and keep your API keys in Windows Credential Manager.
 #
 #   powershell -ExecutionPolicy Bypass -File native-host\install.ps1 -ExtensionId <extension-id>
 #   powershell -ExecutionPolicy Bypass -File native-host\install.ps1 -Uninstall
@@ -75,7 +76,7 @@ $bat = Join-Path $Dest 'tab-desk-claude-host.bat'
 
 $manifest = [ordered]@{
   name            = $Name
-  description     = 'Tab Desk: runs Claude Code (claude -p) for AI summaries'
+  description     = 'Tab Desk helper: runs Claude Code and gh, keeps API keys in the system keychain'
   path            = $bat
   type            = 'stdio'
   allowed_origins = @($ExtensionId | ForEach-Object { "chrome-extension://$_/" })
@@ -94,4 +95,4 @@ Write-Host "  Node:     $nodePath"
 Write-Host "  Claude:   $(if ($claude) { $claude } else { 'not found' })"
 Write-Host "  gh:       $(if ($gh) { $gh } else { 'not found (optional: watching GitHub pull requests and runs reads the page instead)' })"
 Write-Host "  Manifest: $manifestPath"
-Write-Host 'Now press "Test connection" in Tab Desk''s Settings.'
+Write-Host 'Now press "Test connection" in Tab Desk''s Settings, and "Check keychain" under API keys.'
