@@ -131,8 +131,22 @@ process.stdin.on('data', d => input += d).on('end', () => {
 });
 `);
   chmodSync(fake, 0o755);
+  // A fake GitHub CLI: one pull request with a failing codecov status and a running e2e check.
+  const gh = join(dir, 'gh');
+  writeFileSync(gh, `#!${process.execPath}
+const a = process.argv.slice(2);
+if (a[0] === '--version') { console.log('gh version 9.9.9'); process.exit(0); }
+if (a[0] === 'pr') {
+  console.log(JSON.stringify({ number: +a[2], title: 'Fix login from gh', state: 'OPEN', isDraft: false, author: { login: 'alice' }, reviewDecision: 'APPROVED',
+    mergeable: 'MERGEABLE', mergeStateStatus: 'UNSTABLE', updatedAt: '2026-12-01T10:05:00Z',
+    statusCheckRollup: [{ __typename: 'CheckRun', name: 'e2e', status: 'IN_PROGRESS' }, { __typename: 'StatusContext', context: 'codecov/patch', state: 'FAILURE' }] }));
+  process.exit(0);
+}
+process.exit(1);
+`);
+  chmodSync(gh, 0o755);
   const wrapper = join(dir, 'host');
-  writeFileSync(wrapper, `#!/bin/sh\nTABDESK_CLAUDE=${JSON.stringify(fake)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(SRC, '..', 'native-host', 'tab-desk-claude-host.mjs'))} "$@"\n`);
+  writeFileSync(wrapper, `#!/bin/sh\nTABDESK_GH=${JSON.stringify(gh)} TABDESK_CLAUDE=${JSON.stringify(fake)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(SRC, '..', 'native-host', 'tab-desk-claude-host.mjs'))} "$@"\n`);
   chmodSync(wrapper, 0o755);
   const hosts = join(userDir, 'NativeMessagingHosts');
   mkdirSync(hosts, { recursive: true });
@@ -739,6 +753,37 @@ try {
   assert.match(wText, /\(not read: your rule says to use only the page fields above\)/);
   assert.doesNotMatch(wText, /Long discussion/, 'the page text is left out');
   step('a watcher follows the page rule: its watch words, fresh page fields, and only the fields when the rule says so');
+
+  // A GitHub pull request tab is read with gh (through the helper) instead of the page.
+  await ctx.route('https://github.com/**', r => r.fulfill({ contentType: 'text/html', body: '<title>Fix login · Pull Request #42</title><p>FAKE-GH-PAGE text from the page</p>' }));
+  const prPage = await ctx.newPage();
+  await prPage.goto('https://github.com/acme/web/pull/42');
+  await page.bringToFront();
+  await page.click('#settingsBtn');
+  await page.click('[role=tab][data-tab=general]');
+  assert.equal(await page.isChecked('#aiGhCli'), true, 'gh is on by default');
+  await page.click('#ghTest');
+  await page.waitForFunction(() => /Ready\. gh version 9\.9\.9/.test(document.querySelector('#ghMsg')?.textContent || ''), null, { timeout: 20000 });
+  if (SHOTS) { await page.locator('#ghTest').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'ai-settings-gh.png') }); }
+  await page.click('[data-m=cancel]');
+  const ghWatch = () => page.evaluate(async () => {
+    const AI = await import('./lib/ai.js');
+    const [t] = await chrome.tabs.query({ url: 'https://github.com/acme/web/pull/42' });
+    await AI.watchCheck({ name: 'Login', guide: 'All checks pass.', tabs: [t] }).catch(() => {});
+    return (await window.tabDeskAiLog()).findLast(e => e.kind === 'watch')?.user || '';
+  });
+  let ghText = await ghWatch();
+  assert.match(ghText, /Read from GitHub with the gh CLI[^\n]*\n<github>\nPull request #42 "Fix login from gh" by alice: open, ready for review/);
+  assert.match(ghText, /Checks: 2 in all, 0 passed, 1 failed, 1 running or waiting/);
+  assert.match(ghText, /- codecov\/patch: failed\n- e2e: running/);
+  assert.doesNotMatch(ghText, /FAKE-GH-PAGE/, 'gh replaces the page text');
+  await page.evaluate(async () => { const AI = await import('./lib/ai.js'); await AI.saveSettings({ ghCli: false }); });
+  ghText = await ghWatch();
+  assert.match(ghText, /FAKE-GH-PAGE/, 'with gh off, the watcher reads the page');
+  assert.doesNotMatch(ghText, /<github>/);
+  await page.evaluate(async () => { const AI = await import('./lib/ai.js'); await AI.saveSettings({ ghCli: true }); });
+  await prPage.close();
+  step('a watched GitHub pull request is read with the gh CLI through the helper (Test gh in Settings), or from the page when gh is off');
 
   // Turning AI off hides lines and buttons.
   await page.click('#settingsBtn');

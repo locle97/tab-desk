@@ -65,7 +65,10 @@ if (-not $claude) {
 $utf8 = New-Object System.Text.UTF8Encoding $false   # Chrome wants JSON without a byte order mark
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 Copy-Item -Force (Join-Path $Here 'tab-desk-claude-host.mjs') (Join-Path $Dest 'tab-desk-claude-host.mjs')
-[IO.File]::WriteAllText((Join-Path $Dest 'config.json'), (@{ claude = $claude } | ConvertTo-Json), $utf8)
+# Optional: the GitHub CLI, so watchers can read pull requests and Actions runs exactly.
+$gh = (Get-Command 'gh.exe' -ErrorAction SilentlyContinue).Source
+if (-not $gh -and (Test-Path "$env:ProgramFiles\GitHub CLI\gh.exe")) { $gh = "$env:ProgramFiles\GitHub CLI\gh.exe" }
+[IO.File]::WriteAllText((Join-Path $Dest 'config.json'), (@{ claude = $claude; gh = $gh } | ConvertTo-Json), $utf8)
 # Chrome can only start an .exe or .bat on Windows, so a small .bat starts node with the full path.
 $bat = Join-Path $Dest 'tab-desk-claude-host.bat'
 [IO.File]::WriteAllText($bat, "@echo off`r`n`"$nodePath`" `"%~dp0tab-desk-claude-host.mjs`" %*`r`n", $utf8)
@@ -89,5 +92,6 @@ Write-Host "Installed Tab Desk's Claude Code helper."
 Write-Host "  Helper:   $Dest"
 Write-Host "  Node:     $nodePath"
 Write-Host "  Claude:   $(if ($claude) { $claude } else { 'not found' })"
+Write-Host "  gh:       $(if ($gh) { $gh } else { 'not found (optional: watching GitHub pull requests and runs reads the page instead)' })"
 Write-Host "  Manifest: $manifestPath"
 Write-Host 'Now press "Test connection" in Tab Desk''s Settings.'

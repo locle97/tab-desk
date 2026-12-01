@@ -8,10 +8,14 @@
 //
 // Requests:  { id, type: 'ping' }
 //            { id, type: 'prompt', model, system, user }
-// Responses: { id, ok: true, version, claude: { path, version } }        (ping)
+//            { id, type: 'gh', kind: 'pr', repo: 'owner/name', number }   (a pull request, through the GitHub CLI)
+//            { id, type: 'gh', kind: 'run', repo: 'owner/name', run }     (an Actions run, with the failed log's tail)
+// Responses: { id, ok: true, version, claude: { path, version }, gh: { path, version } | null }  (ping)
+//            { id, ok: true, data }                                        (gh: what `gh … --json` printed, trimmed)
 //            { id, ok: true, text, model, usage }                          (prompt)
 //              usage: { input, output, cacheRead, cacheWrite, costUsd, ms } as Claude Code reports them
 //            { id, ok: false, code, message }   code: no-cli | auth | model | rate | timeout | bad-request | other
+//                                               gh: no-gh | gh-auth | gh-not-found
 //
 // No dependencies beyond Node.js 18+.
 
@@ -22,7 +26,7 @@ import { join, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -41,8 +45,17 @@ const isFile = p => { try { return statSync(p).isFile(); } catch { return false;
 
 /** Where `claude` is: $TABDESK_CLAUDE, then the path the installer saved, then PATH and the usual install folders. */
 export function findClaude(env = process.env, config = readConfig()) {
-  for (const p of [env.TABDESK_CLAUDE, config.claude]) if (p && isFile(p)) return p;
-  const names = WIN ? ['claude.exe', 'claude.cmd', 'claude.bat'] : ['claude'];
+  return findCommand('claude', [env.TABDESK_CLAUDE, config.claude], env);
+}
+
+/** Where `gh` (the GitHub CLI) is: $TABDESK_GH, then the path the installer saved, then PATH and the usual folders. */
+export function findGh(env = process.env, config = readConfig()) {
+  return findCommand('gh', [env.TABDESK_GH, config.gh], env);
+}
+
+function findCommand(name, first, env) {
+  for (const p of first) if (p && isFile(p)) return p;
+  const names = WIN ? [`${name}.exe`, `${name}.cmd`, `${name}.bat`] : [name];
   for (const dir of searchDirs(env)) for (const n of names) { const p = join(dir, n); if (isFile(p)) return p; }
   return null;
 }
@@ -51,7 +64,8 @@ export function findClaude(env = process.env, config = readConfig()) {
 function searchDirs(env) {
   const home = homedir();
   const extra = WIN
-    ? [join(home, '.local', 'bin'), join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm'), join(home, '.claude', 'local')]
+    ? [join(home, '.local', 'bin'), join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm'), join(home, '.claude', 'local'),
+      join(env.ProgramFiles || 'C:\\Program Files', 'GitHub CLI')]
     : [join(home, '.local', 'bin'), join(home, '.claude', 'local'), join(home, '.npm-global', 'bin'), join(home, '.volta', 'bin'),
       join(home, '.bun', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'];
   return [...String(env.PATH || env.Path || '').split(delimiter).filter(Boolean), ...extra];
@@ -131,12 +145,99 @@ const NO_CLI = { code: 'no-cli', message: 'The helper can’t find Claude Code (
 
 async function ping() {
   const claude = findClaude();
-  if (!claude) return { ok: false, ...NO_CLI };
+  const gh = await ghVersion();
+  if (!claude) return { ok: false, ...NO_CLI, gh };
   const r = await run(claude, ['--version'], { timeout: 30000, cwd: workDir() });
-  if (r.error) return { ok: false, ...NO_CLI, message: `${NO_CLI.message} (${r.error.code || r.error.message})` };
-  if (r.timedOut) return { ok: false, code: 'timeout', message: 'Claude Code didn’t answer `claude --version` in time.' };
-  if (r.code !== 0) return { ok: false, ...classify(r.err || r.out) };
-  return { ok: true, version: VERSION, claude: { path: claude, version: r.out.trim().split('\n')[0] } };
+  if (r.error) return { ok: false, ...NO_CLI, message: `${NO_CLI.message} (${r.error.code || r.error.message})`, gh };
+  if (r.timedOut) return { ok: false, code: 'timeout', message: 'Claude Code didn’t answer `claude --version` in time.', gh };
+  if (r.code !== 0) return { ok: false, ...classify(r.err || r.out), gh };
+  return { ok: true, version: VERSION, claude: { path: claude, version: r.out.trim().split('\n')[0] }, gh };
+}
+
+/* ---------- GitHub CLI ---------- */
+// Only these fixed, read-only commands run, with a checked repository name and number: never arguments
+// from the request as they are.
+
+const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+const GH_TIMEOUT_MS = 40000;
+export const PR_FIELDS = ['number', 'title', 'url', 'state', 'isDraft', 'author', 'baseRefName', 'headRefName', 'mergeable', 'mergeStateStatus',
+  'reviewDecision', 'reviewRequests', 'latestReviews', 'statusCheckRollup', 'comments', 'labels', 'mergedAt', 'mergedBy', 'closedAt', 'updatedAt',
+  'autoMergeRequest', 'additions', 'deletions', 'changedFiles'];
+export const RUN_FIELDS = ['databaseId', 'number', 'attempt', 'name', 'workflowName', 'displayTitle', 'event', 'headBranch', 'headSha', 'status',
+  'conclusion', 'createdAt', 'updatedAt', 'url', 'jobs'];
+const NO_GH = { code: 'no-gh', message: 'The helper can’t find the GitHub CLI (the `gh` command). Install it from cli.github.com and run `gh auth login`.' };
+
+/** The gh arguments for one request, or null when the request isn't one we run. */
+export function ghArgs(msg) {
+  const repo = String(msg?.repo || '');
+  if (!REPO_RE.test(repo) || repo.includes('..')) return null;
+  if (msg.kind === 'pr' && /^\d{1,10}$/.test(String(msg.number))) return ['pr', 'view', String(msg.number), '-R', repo, '--json', PR_FIELDS.join(',')];
+  if (msg.kind === 'run' && /^\d{1,20}$/.test(String(msg.run))) return ['run', 'view', String(msg.run), '-R', repo, '--json', RUN_FIELDS.join(',')];
+  return null;
+}
+
+/** Turn what gh printed on failure into a short, plain error. */
+export function classifyGh(text) {
+  const t = String(text || '');
+  if (/gh auth login|not logged in|authentication|HTTP 401|bad credentials/i.test(t)) return { code: 'gh-auth', message: 'The GitHub CLI isn’t signed in on this computer. Run `gh auth login` in a terminal.' };
+  if (/could not resolve|not found|HTTP 404|no pull requests? found|could not find/i.test(t)) return { code: 'gh-not-found', message: 'GitHub says that pull request or run doesn’t exist, or your gh account can’t see it.' };
+  if (/rate limit|HTTP 403|HTTP 429/i.test(t)) return { code: 'rate', message: 'GitHub refused or rate limited the request. Try again later.' };
+  const line = t.replace(/\s+/g, ' ').trim().slice(0, 300);
+  return { code: 'other', message: line ? `gh: ${line}` : 'gh failed without saying why.' };
+}
+
+const cut = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
+
+/** Keep what a check needs, so the reply stays well under Chrome's 1 MB message limit. */
+export function trimGh(kind, d) {
+  if (!d || typeof d !== 'object') return {};
+  if (kind === 'pr') {
+    return {
+      ...d,
+      comments: (d.comments || []).slice(-10).map(c => ({ author: c.author, createdAt: c.createdAt, body: cut(c.body, 1000) })),
+      latestReviews: (d.latestReviews || []).slice(0, 20).map(r => ({ author: r.author, state: r.state, submittedAt: r.submittedAt, body: cut(r.body, 1000) })),
+      statusCheckRollup: (d.statusCheckRollup || []).slice(0, 150).map(c => ({ __typename: c.__typename, name: c.name, workflowName: c.workflowName, status: c.status, conclusion: c.conclusion, context: c.context, state: c.state })),
+    };
+  }
+  return {
+    ...d,
+    jobs: (d.jobs || []).slice(0, 60).map(j => ({ databaseId: j.databaseId, name: j.name, status: j.status, conclusion: j.conclusion,
+      steps: (j.steps || []).map(x => ({ name: x.name, status: x.status, conclusion: x.conclusion })) })),
+  };
+}
+
+/** The last lines of `gh run view --log-failed`, without the job/step/timestamp columns. */
+export function logTail(text, lines = 80) {
+  return String(text || '').split(/\r?\n/).filter(Boolean).slice(-lines)
+    .map(l => l.replace(/^[^\t]*\t[^\t]*\t/, '').replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, '').replace(/\x1b\[[0-9;]*m/g, ''))
+    .join('\n').slice(-6000);
+}
+
+async function ghVersion() {
+  const gh = findGh();
+  if (!gh) return null;
+  const r = await run(gh, ['--version'], { timeout: 15000, cwd: workDir() });
+  return r.code === 0 ? { path: gh, version: r.out.trim().split('\n')[0] } : null;
+}
+
+async function ghRead(msg) {
+  const args = ghArgs(msg);
+  if (!args) return { ok: false, code: 'bad-request', message: 'That isn’t a pull request or an Actions run.' };
+  const gh = findGh();
+  if (!gh) return { ok: false, ...NO_GH };
+  const cwd = workDir();
+  const r = await run(gh, args, { timeout: GH_TIMEOUT_MS, cwd });
+  if (r.error) return { ok: false, ...NO_GH, message: `${NO_GH.message} (${r.error.code || r.error.message})` };
+  if (r.timedOut) return { ok: false, code: 'timeout', message: 'gh didn’t answer in time.' };
+  if (r.code !== 0) return { ok: false, ...classifyGh(r.err || r.out) };
+  let d;
+  try { d = JSON.parse(r.out); } catch { return { ok: false, code: 'other', message: 'gh printed something that isn’t JSON.' }; }
+  const data = trimGh(msg.kind, d);
+  if (msg.kind === 'run' && /failure|timed_out/i.test(String(d.conclusion || ''))) {
+    const log = await run(gh, ['run', 'view', String(msg.run), '-R', String(msg.repo), '--log-failed'], { timeout: GH_TIMEOUT_MS, cwd });
+    if (log.code === 0) data.failedLog = logTail(log.out);
+  }
+  return { ok: true, data };
 }
 
 async function prompt(msg) {
@@ -191,6 +292,7 @@ export async function handle(msg) {
     if (!msg || typeof msg !== 'object') res = { ok: false, code: 'bad-request', message: 'Bad request.' };
     else if (msg.type === 'ping') res = await ping();
     else if (msg.type === 'prompt') res = await prompt(msg);
+    else if (msg.type === 'gh') res = await ghRead(msg);
     else res = { ok: false, code: 'bad-request', message: `Unknown request “${String(msg.type).slice(0, 40)}”.` };
   } catch (e) {
     res = { ok: false, code: 'other', message: `The helper failed: ${e?.message || e}` };

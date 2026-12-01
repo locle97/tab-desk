@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,7 @@ import {
   normalizeSettings, cloudModel, consentKey, cloudConsent, cloudReady, CLOUDS, cloudOf, chooseEngine,
   claudeCodeRequest, claudeCodeError, claudeCodeInstallCommand, CLAUDE_CODE_HOST, DEFAULT_CLAUDE_CODE_MODEL,
 } from '../src/lib/ai-core.js';
-import { encode, decode, classify, claudeArgs, usageOf } from '../native-host/tab-desk-claude-host.mjs';
+import { encode, decode, classify, claudeArgs, usageOf, ghArgs, classifyGh, logTail, trimGh, PR_FIELDS } from '../native-host/tab-desk-claude-host.mjs';
 
 const HOST = join(dirname(fileURLToPath(import.meta.url)), '..', 'native-host', 'tab-desk-claude-host.mjs');
 
@@ -127,8 +127,8 @@ process.stdin.on('data', d => input += d).on('end', () => {
     { id: 2, type: 'prompt', model: 'haiku', system: 'Reply with JSON only.', user: 'Title: Page\npurple-otter' },
     { id: 3, type: 'prompt', model: 'bad name!', user: 'x' },
     { id: 4, type: 'bogus' },
-  ], { TABDESK_CLAUDE: fake });
-  assert.deepEqual(res[0], { id: 1, ok: true, version: '1.0.0', claude: { path: fake, version: '9.9.9 (Claude Code)' } });
+  ], { TABDESK_CLAUDE: fake, TABDESK_GH: join(dir, 'no-gh') });
+  assert.deepEqual({ ...res[0], gh: undefined }, { id: 1, ok: true, version: '1.1.0', claude: { path: fake, version: '9.9.9 (Claude Code)' }, gh: undefined });
   assert.deepEqual(res[1], { id: 2, ok: true, text: '{"summary":"Fake answer."}', model: 'claude-haiku-5-5',
     usage: { input: 5, output: 40, cacheRead: 600, cacheWrite: 2700, costUsd: 0.0006, ms: 3100 } });
   assert.equal(res[2].code, 'model');
@@ -155,4 +155,65 @@ test('host: usageOf reads tokens, cost and time from claude -p JSON, and tolerat
   assert.deepEqual(usageOf({}), { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, ms: 0 });
   assert.deepEqual(usageOf({ usage: { input_tokens: 2, output_tokens: 9 }, total_cost_usd: 0.001, duration_ms: 1200.4 }),
     { input: 2, output: 9, cacheRead: 0, cacheWrite: 0, costUsd: 0.001, ms: 1200 });
+});
+
+test('host gh: only fixed read-only commands, with a checked repository and number', () => {
+  assert.deepEqual(ghArgs({ kind: 'pr', repo: 'acme/web', number: 12 }), ['pr', 'view', '12', '-R', 'acme/web', '--json', PR_FIELDS.join(',')]);
+  assert.deepEqual(ghArgs({ kind: 'run', repo: 'acme/web', run: '987' }).slice(0, 5), ['run', 'view', '987', '-R', 'acme/web']);
+  for (const bad of [
+    { kind: 'pr', repo: 'acme/web', number: '12; rm -rf ~' },
+    { kind: 'pr', repo: 'acme', number: 1 },
+    { kind: 'pr', repo: '../x', number: 1 },
+    { kind: 'pr', repo: 'a/b --web', number: 1 },
+    { kind: 'run', repo: 'acme/web', run: '--log' },
+    { kind: 'api', repo: 'acme/web', number: 1 },
+  ]) assert.equal(ghArgs(bad), null, JSON.stringify(bad));
+  assert.equal(classifyGh('To get started with GitHub CLI, please run:  gh auth login').code, 'gh-auth');
+  assert.equal(classifyGh('GraphQL: Could not resolve to a PullRequest with the number of 99.').code, 'gh-not-found');
+  assert.equal(classifyGh('boom').code, 'other');
+  assert.equal(logTail('build\tRun tests\t2026-12-01T10:00:00.1234567Z \x1b[31mFAIL\x1b[0m src/a.test.js\nbuild\tRun tests\t2026-12-01T10:00:01Z exit 1'), 'FAIL src/a.test.js\nexit 1');
+  const t = trimGh('pr', { title: 'x', comments: Array.from({ length: 30 }, (_, i) => ({ author: { login: 'a' }, body: 'y'.repeat(5000), id: i })) });
+  assert.equal(t.comments.length, 10);
+  assert.ok(t.comments[0].body.length < 1100);
+});
+
+test('host end to end with a fake gh: pull request, failed run with its log, sign-in error, no gh', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tabdesk-gh-'));
+  const fake = join(dir, 'gh');
+  const seen = join(dir, 'seen.txt');
+  writeFileSync(fake, `#!${process.execPath}
+const fs = require('fs');
+const a = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(seen)}, a.join(' ') + '\\n');
+if (a[0] === '--version') { console.log('gh version 9.9.9'); process.exit(0); }
+if (a.includes('private/repo')) { console.error('To get started with GitHub CLI, please run:  gh auth login'); process.exit(4); }
+if (a[0] === 'pr') { console.log(JSON.stringify({ number: +a[2], title: 'Fix login', state: 'OPEN', statusCheckRollup: [{ __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'FAILURE' }] })); process.exit(0); }
+if (a.includes('--log-failed')) { console.log('build\\tTest\\t2026-12-01T10:00:00Z expected 2 got 3'); process.exit(0); }
+if (a[0] === 'run') { console.log(JSON.stringify({ databaseId: +a[2], status: 'completed', conclusion: 'failure', jobs: [] })); process.exit(0); }
+process.exit(1);
+`);
+  chmodSync(fake, 0o755);
+  const res = await talk([
+    { id: 1, type: 'gh', kind: 'pr', repo: 'acme/web', number: 7 },
+    { id: 2, type: 'gh', kind: 'run', repo: 'acme/web', run: '55' },
+    { id: 3, type: 'gh', kind: 'pr', repo: 'private/repo', number: 1 },
+    { id: 4, type: 'gh', kind: 'pr', repo: 'acme/web', number: 'x' },
+    { id: 5, type: 'ping' },
+  ], { TABDESK_GH: fake, TABDESK_CLAUDE: join(dir, 'no-claude') });
+  assert.equal(res[0].ok, true);
+  assert.equal(res[0].data.title, 'Fix login');
+  assert.equal(res[0].data.statusCheckRollup[0].conclusion, 'FAILURE');
+  assert.equal(res[1].ok, true);
+  assert.equal(res[1].data.failedLog, 'expected 2 got 3', 'a failed run comes with its failed log');
+  assert.equal(res[2].code, 'gh-auth');
+  assert.equal(res[3].code, 'bad-request');
+  assert.deepEqual(res[4].gh, { path: fake, version: 'gh version 9.9.9' }, 'ping says where gh is, even without claude');
+  const calls = readFileSync(seen, 'utf8');
+  assert.match(calls, /^pr view 7 -R acme\/web --json /m);
+  assert.match(calls, /^run view 55 -R acme\/web --log-failed$/m);
+
+  const [none] = await talk([{ id: 1, type: 'gh', kind: 'pr', repo: 'acme/web', number: 1 }], { TABDESK_GH: join(dir, 'nope'), PATH: dir + '-empty', HOME: dir + '-empty' });
+  // The host also looks in /usr/local/bin, /usr/bin and /opt/homebrew/bin; skip when this machine has gh there.
+  if (['/usr/local/bin/gh', '/usr/bin/gh', '/opt/homebrew/bin/gh'].some(p => existsSync(p))) return;
+  assert.equal(none.code, 'no-gh');
 });
