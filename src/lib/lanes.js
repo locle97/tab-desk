@@ -2,8 +2,6 @@
 // Each stage has a name, a color, who works in it, the rule for moving on ("ready for the next stage
 // when…"), whether a ready task moves on by itself, an optional watcher for every task in it, and up
 // to two extra row buttons. Done is always the end of the line.
-// Tab statuses (Need action, Working, Idle…) stay the built-in ones below: they describe a page; the
-// stage describes the task.
 // Pure data and checks only (no Chrome), so they can be tested; board-ui.js loads and applies it.
 
 export const LANES_KEY = 'boardLanes';
@@ -23,18 +21,8 @@ export const ACTIONS = {
   copy: 'Copy text…',
   summarize: 'Read the tabs again',
 };
-/** Words a stage id can't be: tab statuses and board commands. */
+/** Words a stage id can't be: board commands and words the AI answers with. */
 const RESERVED = new Set(['info', 'unknown', 'done', 'auto', 'snooze', 'ack', 'none', 'ai', 'reference', 'next', 'back']);
-
-/* ---------- the built-in tab statuses (what the AI says about one page) ---------- */
-const status = (id, label, who, hint) => ({ id, label, who, hint });
-export const DEFAULT_LANES = [
-  status('action', 'Need action', 'you', 'Blocked on you: answer a question, approve, reply, fix a failure or decide.'),
-  status('review', 'Need review', 'you', 'Finished work for you to check: a pull request or diff waiting for your review, an agent’s finished result, a draft.'),
-  status('test', 'Need test', 'you', 'Built or deployed, waiting for you to try it: a preview, a staging deploy, a change to verify by hand.'),
-  status('working', 'Agent working', 'agent', 'Running or being worked on: a task in progress, a build, an agent, a draft, or waiting on others.'),
-  status('idle', 'Idle', 'nobody', 'Nothing running: finished, merged, closed or sent, and waiting for you to give it a next task.'),
-];
 
 /* ---------- stages ---------- */
 const stage = (id, label, color, who, exit, extra = {}) => ({ id, label, color, who, exit, auto: false, watch: '', buttons: [], ...extra });

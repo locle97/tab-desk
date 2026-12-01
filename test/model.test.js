@@ -174,23 +174,16 @@ test('lastUsed is the most recent tab access in a group', () => {
   assert.equal(lastUsed([]), 0);
 });
 
-/* ---------- dashboard ordering and grouping ---------- */
-import { sortGroups, sortTabsBy } from '../src/lib/model.js';
+/* ---------- dashboard ordering ---------- */
+import { sortGroups } from '../src/lib/model.js';
 
-const dg = (id, st, last) => ({ id, st, tabs: [{ lastAccessed: last }] });
-const dgs = [dg(1, 'done', 30), dg(2, 'action', 10), dg(3, null, 50), dg(4, 'action', 20)];
-const rank = s => ({ action: 0, working: 1, waiting: 2, done: 3, info: 4 }[s] ?? 2.5);
+const dg = (id, last) => ({ id, tabs: [{ lastAccessed: last }] });
+const dgs = [dg(1, 30), dg(2, 10), dg(3, 50), dg(4, 20)];
 
-test('sortGroups: urgent by rank then strip order, recent by last use, manual keeps order', () => {
-  assert.deepEqual(sortGroups(dgs, 'urgent', g => rank(g.st)).map(g => g.id), [2, 4, 3, 1]);
+test('sortGroups: recent by last use, manual keeps order', () => {
   assert.deepEqual(sortGroups(dgs, 'recent').map(g => g.id), [3, 1, 4, 2]);
   assert.deepEqual(sortGroups(dgs, 'manual').map(g => g.id), [1, 2, 3, 4]);
   assert.notEqual(sortGroups(dgs, 'manual'), dgs, 'returns a new array');
-});
-
-test('sortTabsBy is stable', () => {
-  const tabs = [{ id: 1, s: 'done' }, { id: 2, s: 'action' }, { id: 3, s: 'done' }, { id: 4, s: 'action' }];
-  assert.deepEqual(sortTabsBy(tabs, t => rank(t.s)).map(t => t.id), [2, 4, 1, 3]);
 });
 
 test('tabMoveIndex: final index for a tab dropped before or after another tab', () => {

@@ -75,11 +75,10 @@ test('custom stages drive the board', () => {
   assert.equal(stageOf({ stage: 'build' }), 'draft', 'a stage from the old setup falls back to the first');
 });
 
-test('the lead tab is the most recent tab that needs action, else the most recent tab', () => {
+test('the lead tab is the most recently used tab', () => {
   const tabs = [tab('a', 5), tab('b', 9), tab('c', 7)];
-  assert.equal(leadTab(tabs, t => ({ a: 'action', c: 'action' })[t.url] || null).url, 'c');
-  assert.equal(leadTab(tabs, () => 'working').url, 'b');
-  assert.equal(leadTab([], () => null), null);
+  assert.equal(leadTab(tabs).url, 'b');
+  assert.equal(leadTab([]), null);
 });
 
 test('the AI gets your recent moves and note as context', () => {

@@ -6,16 +6,16 @@
 // model only where Chrome offers it, else watch.js hands the check to an open Tab Desk page).
 
 import {
-  DEFAULT_SETTINGS, normalizeSettings, instructionsFor, chooseEngine, cleanText, langCode,
+  DEFAULT_SETTINGS, normalizeSettings, instructionsFor, watchRuleFor, chooseEngine, cleanText, langCode,
   isReadableUrl, notLoaded, tabPrompt, groupPrompt, localContext, geminiRequest, parseSse, geminiError,
   baseTabPrompt, tabInstructionBlock, draftPrompt, cleanDraft, pickInstructions, INSTRUCTION_TEMPLATE, DEFAULT_TAB_INSTRUCTIONS,
   cacheKey, fnv, pruneCache, mergeRemote, ON_DEVICE_LANGS, MAX_GROUP_TABS, INSIGHT_SCHEMA, parseInsight, oneSentence,
-  insightKey, groupKey, normalizeStatus, migrateInsightStatuses, INSIGHT_TTL, INSIGHT_MAX, headTail, PROMPT_VERSION, contentSig,
-  sentencePrompt, SENTENCE_SCHEMA, templateSentence, STATUSES, previousBlock, tabUserText, STATUS_SIG,
+  insightKey, groupKey, INSIGHT_TTL, INSIGHT_MAX, headTail, PROMPT_VERSION, contentSig,
+  previousBlock, tabUserText,
   CLOUDS, cloudModel, cloudConsent, consentKey, claudeRequest, claudeHeaders, parseClaudeSse, claudeError,
   cloudReady, CLAUDE_CODE_HOST, claudeCodeRequest, claudeCodeError, addUsage,
 } from './ai-core.js';
-import { fieldPlanFor, decideStatus, foundAny, factsLine, fieldsBlock } from './fields.js';
+import { fieldPlanFor, foundAny, factsLine, fieldsBlock } from './fields.js';
 import { stagePrompt, watchPrompt, parseVerdict, STAGE_SCHEMA, WATCH_SCHEMA, VERDICTS, WATCH_STATES } from './stage-ai.js';
 
 const SETTINGS_KEY = 'aiSettings';
@@ -247,8 +247,6 @@ export async function loadInsights() {
     const r = await chrome.storage.local.get([INSIGHTS_KEY, GROUP_INSIGHTS_KEY]);
     insights = r[INSIGHTS_KEY] || {};
     groupInsights = r[GROUP_INSIGHTS_KEY] || {};
-    // Done became Idle and Waiting became Working: rewrite statuses saved before that, once.
-    if (migrateInsightStatuses(insights)) chrome.storage.local.set({ [INSIGHTS_KEY]: insights }).catch(() => {});
     chrome.storage.onChanged.addListener(onStorageChanged);
   }
   return { insights, groupInsights };
@@ -256,7 +254,7 @@ export async function loadInsights() {
 export const tabInsight = url => insights?.[insightKey(url)] || null;
 export const groupInsight = name => groupInsights?.[groupKey(name)] || null;
 
-// Another Tab Desk page (the full page, or a side panel) saved summaries or statuses: show them here.
+// Another Tab Desk page (the full page, or a side panel) saved summaries: show them here.
 function onStorageChanged(changes, area) {
   if (area !== 'local' || !insights) return;
   let resave = false, changed = false;
@@ -299,17 +297,6 @@ function putInsight(url, data, { written = true } = {}) {
   emit();
   return insights[k];
 }
-/** Set (or clear, with null) the status of a page by hand. A hand-set status wins over the AI's. */
-export async function setManualStatus(url, status) {
-  await loadInsights();
-  const k = insightKey(url);
-  const prev = insights[k] || { at: Date.now() };
-  insights[k] = { ...prev, manual: normalizeStatus(status) || undefined };
-  if (!insights[k].manual) delete insights[k].manual;
-  dirtyTabs.add(k);
-  scheduleSave();
-  emit();
-}
 export async function clearGroupInsight(name) {
   await loadInsights();
   delete groupInsights[groupKey(name)];
@@ -348,7 +335,7 @@ async function sumAvailability() {
 }
 const RANK = { available: 0, downloading: 1, downloadable: 2, unavailable: 3 };
 
-/** Best on-device option. Prefers the Prompt API, which can also judge a status. */
+/** Best on-device option. Prefers the Prompt API, which follows the reply format best. */
 export async function localAvailability() {
   const [lm, sum] = await Promise.all([lmAvailability(), sumAvailability()]);
   const api = lm !== 'unavailable' && RANK[lm] <= RANK[sum] ? 'prompt' : sum !== 'unavailable' ? 'summarizer' : lm !== 'unavailable' ? 'prompt' : null;
@@ -488,7 +475,7 @@ async function localInsight(page, instructions, { api, signal, onProgress, previ
   const input = text || `${page.title}\n${page.url}`;
   const out = await logged({ kind: 'tab', engine: 'local', api: 'summarizer', title: page.title, url: page.url, system: `${sharedContext}\nContext: Page title: ${page.title}`, user: input },
     () => sum.summarize(input, { context: `Page title: ${page.title}`, signal }));
-  return { summary: oneSentence(out), status: null };
+  return { summary: oneSentence(out) };
 }
 
 async function localGroupSentence(name, lines, instructions, { api, signal, onProgress, onChunk }) {
@@ -725,8 +712,8 @@ const notReady = (tab, page) => page.reason === 'sleeping' || (!page.readable &&
 async function prepareTab(tab, opts) {
   await loadInsights();
   const st = await engineState();
-  // Page fields and status rules (fields.js): when a rule or preset has them, read those values from the
-  // page and let the status rules decide the status in code. The AI then only writes the sentence.
+  // Page fields (fields.js): when a rule or preset has them, read those values from the page by code and
+  // give them to the AI first, as facts it can trust.
   const plan = opts.access ? fieldPlanFor(st.settings, tab.url || tab.pendingUrl || '') : null;
   let engine = null, engineErr = null;
   try { engine = opts.engine || pickEngine('tab', st.settings, st.local, st.hasKey); } catch (e) { engineErr = e; }
@@ -734,24 +721,18 @@ async function prepareTab(tab, opts) {
   const instructions = instructionsFor(st.settings, opts.groupName, page.url);
   let fieldInfo = null;
   if (plan && page.fields && foundAny(plan.fields, page.fields)) {
-    const values = { title: page.title, url: page.url, ...page.fields };
-    const decided = decideStatus(plan.rules, values);
-    fieldInfo = {
-      values: page.fields, facts: factsLine(plan.fields, page.fields), pattern: plan.pattern, source: plan.source,
-      status: decided && decided.status !== 'unknown' ? decided.status : null, ruleIndex: decided ? decided.index : -1,
-    };
+    fieldInfo = { values: page.fields, facts: factsLine(plan.fields, page.fields), pattern: plan.pattern, source: plan.source };
   }
   const model = engine === 'cloud' ? `${st.settings.cloud}:${cloudModel(st.settings)}` : st.localApi;
   // cfg: everything about how the summary is made. csig: what the page says, without numbers, times and
-  // unread counts. fsig: its page fields, which decide the status.
-  // Your lane setup is part of the prompt (left out for the default lanes, so their summaries stay valid).
-  const cfg = cacheKey([PROMPT_VERSION, engine, model, instructions, fieldInfo ? [fieldInfo.pattern, plan.rules] : null, ...(STATUS_SIG ? [STATUS_SIG] : [])]);
+  // unread counts. fsig: its page fields.
+  const cfg = cacheKey([PROMPT_VERSION, engine, model, instructions, fieldInfo ? fieldInfo.pattern : null]);
   const csig = contentSig(page);
   const fsig = fnv(JSON.stringify(fieldInfo?.values ?? null));
   const prev = tabInsight(page.url);
   // Summaries saved before cfg/csig existed carry one exact signature: honour it once, then move over.
   const legacy = !!prev && !prev.cfg && prev.sig === cacheKey([PROMPT_VERSION, engine, model, instructions, fnv(page.text), page.title,
-    fieldInfo ? [fieldInfo.values, fieldInfo.pattern, plan.rules] : null]);
+    fieldInfo ? [fieldInfo.values, fieldInfo.pattern] : null]);
   const exact = fnv(page.text + (fieldInfo ? JSON.stringify(fieldInfo.values) : ''));
   const sameContent = legacy || (prev?.csig ? prev.csig === csig && prev.fsig === fsig : !!prev?.textSig && prev.textSig === exact);
   return { st, plan, engine, engineErr, page, instructions, fieldInfo, cfg, csig, fsig, prev, sameCfg: prev?.cfg === cfg || legacy, sameContent };
@@ -768,11 +749,11 @@ export async function checkTab(tab, opts = {}) {
 }
 
 /**
- * Summarize one tab in one sentence and judge its status. The result is saved by URL.
+ * Summarize one tab in one sentence, following the instructions that apply to it. The result is saved by URL.
  * opts: { groupName, history, force, reuse, signal, onProgress(fraction), access, engine? }
  * Skips the model when the page hasn't changed in a way that matters since the last summary (same
  * settings, same text and title once numbers and times are taken out, same page fields).
- * Returns the saved insight: { summary, status, manual?, engine, at, checkedAt, stale?, reason, readable },
+ * Returns the saved insight: { summary, facts, engine, at, checkedAt, stale?, reason, readable },
  * or the saved one unchanged (null if none) when the tab isn't loaded: see notReady.
  */
 export async function summarizeTab(tab, opts = {}) {
@@ -780,81 +761,36 @@ export async function summarizeTab(tab, opts = {}) {
   // The page isn't loaded, so there is nothing to read. Summarizing the title alone would replace a good
   // summary with "page text unreadable": keep what is saved, and summarize once the tab loads.
   if (notReady(tab, page)) return prev?.summary ? prev : null;
-  if (!engine && !fieldInfo?.status) throw engineErr;
+  if (!engine) throw engineErr;
   if (!opts.force && prev?.summary && sameCfg && sameContent) return putInsight(page.url, { cfg, csig, fsig, stale: undefined }, { written: false });
   // reuse: the page is open in several groups; keep its summary while the page is the same, even if this
   // group's instructions differ from those it was written with.
   if (!opts.force && opts.reuse && prev?.summary && sameContent) return putInsight(page.url, { stale: undefined }, { written: false });
-  // The last status and summary, so the model sees where the tab stood and keeps or changes it on purpose.
+  // The last summary, so the model sees where the tab stood and keeps or changes it on purpose.
   // Plus what the person decided about this work on the board (their moves and note), so a request
   // they already handled isn't raised again: see historyContext in board.js.
   const previous = [previousBlock(prev), String(opts.history || '').trim()].filter(Boolean).join('\n\n');
+  // The fields the page gave are put first, as facts read by code.
+  const ai = fieldInfo ? { ...page, text: `Page fields (read from the page by code, trust these):\n${fieldsBlock(plan.fields, fieldInfo.values)}\n\n${page.text}` } : page;
   let r;
-  if (fieldInfo?.status) {
-    r = await fieldSentence(page, fieldInfo, instructions, engine, st, { ...opts, previous });
-    r.status = fieldInfo.status;
-    r.facts = fieldInfo.facts;
+  if (engine === 'cloud') {
+    const { system, user } = tabPrompt({ ...ai, instructions, previous, lang: uiLang() });
+    r = parseInsight(await logged({ kind: 'tab', engine: 'cloud', cloud: st.settings.cloud, model: cloudModel(st.settings), title: page.title, url: page.url, system, user },
+      meter => streamCloud(st.settings, { system, user, json: true, signal: opts.signal, meter })));
   } else {
-    // No status from the fields: the AI decides as before, with the fields it could read put first.
-    const ai = fieldInfo ? { ...page, text: `Page fields (read from the page by code, trust these):\n${fieldsBlock(plan.fields, fieldInfo.values)}\n\n${page.text}` } : page;
-    if (engine === 'cloud') {
-      const { system, user } = tabPrompt({ ...ai, instructions, previous, lang: uiLang() });
-      r = parseInsight(await logged({ kind: 'tab', engine: 'cloud', cloud: st.settings.cloud, model: cloudModel(st.settings), title: page.title, url: page.url, system, user },
-        meter => streamCloud(st.settings, { system, user, json: true, signal: opts.signal, meter })));
-    } else {
-      r = await localInsight(ai, instructions, { api: st.localApi, signal: opts.signal, onProgress: opts.onProgress, previous });
-    }
+    r = await localInsight(ai, instructions, { api: st.localApi, signal: opts.signal, onProgress: opts.onProgress, previous });
   }
   if (!r.summary) throw new AiError('The AI returned an empty summary.', 'empty');
-  // A status set by hand was about the page as it was. The page has changed, so the new analysis wins:
-  // otherwise a stale "Need action" sits next to a summary that says the PR is merged.
-  const changed = !!prev?.summary && !sameContent && !!(prev.csig || prev.textSig);
   return putInsight(page.url, {
-    summary: r.summary, status: r.status, facts: r.facts || '', engine: r.engine || engine, cfg, csig, fsig, stale: undefined, sig: undefined, textSig: undefined,
+    summary: r.summary, facts: r.facts || fieldInfo?.facts || '', engine: r.engine || engine, cfg, csig, fsig, stale: undefined, sig: undefined, textSig: undefined,
     cloud: (r.engine || engine) === 'cloud' ? st.settings.cloud : undefined,
     reason: page.reason, readable: page.readable, title: page.title,
-    statusFrom: fieldInfo?.status ? 'fields' : 'ai',
     fieldRule: fieldInfo ? (plan.preset || plan.pattern) : undefined,
-    ...(changed || opts.force ? { manual: undefined } : {}),
+    // Statuses are gone (the board's stages replaced them): drop what older versions saved.
+    status: undefined, manual: undefined, statusFrom: undefined,
   });
 }
 
-/** The sentence for a tab whose status the page fields decided. Falls back to a template without a model. */
-async function fieldSentence(page, info, instructions, engine, st, opts) {
-  const excerpt = page.text || '';
-  const facts = info.facts;
-  const status = info.status;
-  const meta = { kind: 'tab', title: page.title, url: page.url, fields: info.values, status, statusFrom: 'fields' };
-  try {
-    if (engine === 'cloud') {
-      const { system, user } = sentencePrompt({ ...page, facts, status, excerpt, instructions, previous: opts.previous, lang: uiLang(), max: 3000 });
-      return parseInsight(await logged({ ...meta, engine: 'cloud', cloud: st.settings.cloud, model: cloudModel(st.settings), system, user },
-        meter => streamCloud(st.settings, { system, user, json: 'sentence', signal: opts.signal, meter })));
-    }
-    if (engine === 'local' && st.localApi === 'prompt') {
-      const { system, user } = sentencePrompt({ ...page, facts, status, excerpt, instructions, previous: opts.previous, lang: localOut() });
-      const s = await self.LanguageModel.create({ ...lmIO(), initialPrompts: [{ role: 'system', content: system }],
-        monitor(m) { m.addEventListener('downloadprogress', e => opts.onProgress?.(e.total ? e.loaded / e.total : e.loaded)); } }).catch(e => { throw gestureError(e); });
-      try {
-        return parseInsight(await logged({ ...meta, engine: 'local', api: 'prompt', system, user },
-          () => s.prompt(user, { responseConstraint: SENTENCE_SCHEMA, signal: opts.signal })));
-      } finally { s.destroy?.(); }
-    }
-    if (engine === 'local') {
-      const sharedContext = localContext('tab', { instructions });
-      const sum = await getSummarizer(sumOptions({ lang: page.lang, sharedContext }), opts.onProgress);
-      const input = `State: ${facts}\n\n${headTail(excerpt, 3000)}`;
-      const out = await logged({ ...meta, engine: 'local', api: 'summarizer', system: sharedContext, user: input },
-        () => sum.summarize(input, { context: `Page title: ${page.title}`, signal: opts.signal }));
-      return { summary: oneSentence(out) };
-    }
-  } catch (e) {
-    if (e?.name === 'AbortError') throw e;
-    // The status is known; don't lose it because the sentence failed. Use the template instead.
-    return { summary: templateSentence({ title: page.title, facts }), engine: 'none' };
-  }
-  return { summary: templateSentence({ title: page.title, facts }), engine: 'none' };
-}
 
 /**
  * One sentence about what a group is about. Uses the saved tab summaries where there are any.
@@ -925,17 +861,30 @@ async function askJson({ kind, system, user, schema, group, signal, engine, st }
 }
 
 /** The pages of some tabs for a stage or watch prompt. Page text only when it may be read and sent. */
-async function promptPages(tabs, { withText, access }) {
+/**
+ * The tabs as the watch and stage prompts see them. Each page follows your most specific matching page
+ * rule: its instructions and watch words go along, its page fields (or a built-in preset's) are read
+ * fresh, and a rule set to read the fields only leaves the page
+ * text out. Then the signature is the fields alone, so a watcher wakes the AI only when they change.
+ */
+async function promptPages(tabs, { withText, access, settings = null }) {
   await loadInsights();
   const out = [];
   for (const t of tabs) {
     const url = t.url || t.pendingUrl || '';
     const ins = tabInsight(url);
-    const st = normalizeStatus(ins?.manual) || normalizeStatus(ins?.status);
-    const p = { title: t.title || '', url, summary: ins?.summary || '', status: st ? STATUSES[st].label : '' };
+    const p = { title: t.title || '', url, summary: ins?.summary || '' };
+    const rule = settings ? watchRuleFor(settings, url) : null;
+    if (rule && (rule.instructions || rule.watch)) p.rule = { pattern: rule.pattern, instructions: rule.instructions, watch: rule.watch };
     if (withText && access) {
-      const page = await extractTab(t, { access });
-      if (page.readable) { p.text = page.text; p.states = page.states || ''; p.sig = contentSig(page); }
+      const plan = settings ? fieldPlanFor(settings, url) : null;
+      const page = await extractTab(t, { access, fields: plan?.fields });
+      const found = !!(plan && page.fields && foundAny(plan.fields, page.fields));
+      if (found) p.fields = fieldsBlock(plan.fields, page.fields);
+      if (found && rule?.fieldsOnly && plan.source === 'rule') {
+        p.fieldsOnly = true;
+        p.sig = fnv(JSON.stringify(page.fields));
+      } else if (page.readable) { p.text = page.text; p.states = page.states || ''; p.sig = contentSig(page) + (found ? fnv(JSON.stringify(page.fields)) : ''); }
       else p.unreadable = page.reason || 'unreadable';
     }
     out.push(p);
@@ -953,7 +902,7 @@ export async function stageCheck(group, { stage, next, history = '', signal } = 
   const access = await hasPageAccess();
   const withText = engine === 'local' || !!cloudConsent(st.settings);
   const tabs = [...group.tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0)).slice(0, MAX_GROUP_TABS);
-  const pages = await promptPages(tabs, { withText, access });
+  const pages = await promptPages(tabs, { withText, access, settings: st.settings });
   const { system, user } = stagePrompt({ name: group.name, stage, next, pages, history, lang: uiLang(), budget: engine === 'local' ? 6000 : 60000 });
   const text = await askJson({ kind: 'stage', system, user, schema: STAGE_SCHEMA, group: group.name, signal, engine, st });
   const r = parseVerdict(text, 'verdict', VERDICTS);
@@ -970,11 +919,11 @@ export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '
   if (!tabs.length) return { state: 'failed', reason: 'The tabs you were watching were closed.', sig: '' };
   const access = await hasPageAccess();
   if (!access) throw new AiError('Watching needs page access. Allow it in Settings › General › Privacy.', 'access');
-  const pages = await promptPages(tabs, { withText: true, access });
+  const st = await engineState();
+  const pages = await promptPages(tabs, { withText: true, access, settings: st.settings });
   const sig = fnv(JSON.stringify(pages.map(p => [p.url, p.sig || p.unreadable || ''])));
   if (lastSig && sig === lastSig) return { unchanged: true, sig };
   if (pages.every(p => p.unreadable)) return { unchanged: true, sig, note: 'Chrome has the watched tabs asleep or unreadable.' };
-  const st = await engineState();
   const engine = pickEngine('tab', st.settings, st.local, st.hasKey);
   if (engine === 'cloud' && !cloudConsent(st.settings)) throw new AiError(`Watching sends page text to ${CLOUDS[st.settings.cloud].name}. Summarize a tab once to agree, or use the on-device model.`, 'consent');
   const { system, user } = watchPrompt({ name, guide, pages, previous, lang: uiLang(), budget: engine === 'local' ? 6000 : 60000 });

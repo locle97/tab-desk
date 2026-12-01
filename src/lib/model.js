@@ -257,21 +257,11 @@ export function lastUsed(tabs) {
   return tabs.reduce((m, t) => Math.max(m, t.lastAccessed || 0), 0);
 }
 
-/* ---------- dashboard ordering and grouping ----------
-   These take a status *function*, so they don't care how a status is worked out. */
+/* ---------- dashboard ordering ---------- */
 
-/**
- * Order dashboard cards. 'urgent': by `rankOf` (lowest first), then tab strip order.
- * 'recent': most recently used first. 'manual' (or anything else): tab strip order.
- */
-export function sortGroups(groups, mode, rankOf = () => 0) {
+/** Order dashboard cards. 'recent': most recently used first. 'manual' (or anything else): tab strip order. */
+export function sortGroups(groups, mode) {
   const list = groups.map((g, i) => ({ g, i }));
-  if (mode === 'urgent') list.sort((a, b) => rankOf(a.g) - rankOf(b.g) || a.i - b.i);
-  else if (mode === 'recent') list.sort((a, b) => lastUsed(b.g.tabs) - lastUsed(a.g.tabs) || a.i - b.i);
+  if (mode === 'recent') list.sort((a, b) => lastUsed(b.g.tabs) - lastUsed(a.g.tabs) || a.i - b.i);
   return list.map(x => x.g);
-}
-
-/** Tabs in urgency order (stable): the ones a collapsed card shows first. */
-export function sortTabsBy(tabs, rankOf) {
-  return tabs.map((t, i) => ({ t, i })).sort((a, b) => rankOf(a.t) - rankOf(b.t) || a.i - b.i).map(x => x.t);
 }

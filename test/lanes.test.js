@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_STAGES, PRESETS, cleanLanes, slug, fillTemplate, safeLink } from '../src/lib/lanes.js';
-import { STATUS_ORDER, STATUS_SIG } from '../src/lib/ai-core.js';
 import { stagePrompt, watchPrompt, parseVerdict, VERDICTS, WATCH_STATES } from '../src/lib/stage-ai.js';
 
 test('every preset is a valid stage setup', () => {
@@ -28,22 +27,18 @@ test('cleanLanes keeps what is valid; a lanes setup from the last version become
   assert.equal(cleanLanes('nope'), DEFAULT_STAGES);
 });
 
-test('tab statuses stay the built-in ones whatever the stages are', () => {
-  assert.deepEqual(STATUS_ORDER, ['action', 'review', 'test', 'working', 'idle', 'info']);
-  assert.equal(STATUS_SIG, '');
-});
-
 test('the stage check asks one question with the stage rule and your history', () => {
   const { system, user } = stagePrompt({
     name: 'Payments', stage: { label: 'Build', who: 'agent', exit: 'The agent opened a pull request.' }, next: 'Review',
-    pages: [{ title: 'Claude', url: 'https://claude.ai/code/1', summary: 'Writing retries', status: 'Agent working', text: 'Done. Opened PR #212.' }],
+    pages: [{ title: 'Claude', url: 'https://claude.ai/code/1', summary: 'Writing retries', text: 'Done. Opened PR #212.' }],
     history: 'The person’s own decisions on this task: sent back',
   });
   assert.match(system, /This task is in stage "Build" \(an agent or someone else works on it\)/);
   assert.match(system, /It may move on to "Review" when: The agent opened a pull request\./);
   assert.match(system, /"needs_you" when it is blocked on the person/);
   assert.match(user, /^The person’s own decisions/);
-  assert.match(user, /Status: Agent working\nSummary: Writing retries\n<page>\nDone\. Opened PR #212\.\n<\/page>/);
+  assert.match(user, /Summary: Writing retries\n<page>\nDone\. Opened PR #212\.\n<\/page>/);
+  assert.doesNotMatch(user, /Status:/);
 });
 
 test('the watch check uses your words', () => {
@@ -67,4 +62,16 @@ test('button links and text fill in tab values', () => {
   assert.equal(fillTemplate('https://s.dev/?q={title}&g={group}', vars, { link: true }), 'https://s.dev/?q=Fix%20a%20%26%20b&g=Pay');
   assert.equal(fillTemplate('{group}: {url} {nope}', vars), 'Pay: https://github.com/o/r/pull/4 {nope}');
   assert.equal(safeLink('javascript:alert(1)'), null);
+});
+
+test('a tab’s page rule goes along with the watch and stage prompts, outside the page block', () => {
+  const pages = [{ title: 'PR', url: 'https://github.com/a/b/pull/5', text: 'codecov failed. build passed.',
+    rule: { pattern: 'github.com/*/*/pull/*', instructions: 'Read the merge box.', watch: 'Ignore the codecov check.' }, fields: 'state: Open\nci: success' }];
+  const { system, user } = watchPrompt({ name: 'Pay', guide: 'CI is green', pages });
+  assert.match(system, /follow it, for example what to ignore/);
+  assert.match(user, /Your page rule for this tab \(github\.com\/\*\/\*\/pull\/\*\), follow it:\n<rule>\nRead the merge box\.\n<\/rule>\nWhen watching or checking this page: Ignore the codecov check\./);
+  assert.match(user, /Page fields \(read from the page by code, trust these\):\nstate: Open\nci: success/);
+  assert.ok(user.indexOf('Ignore the codecov') < user.indexOf('<page>'), 'the rule sits outside the untrusted page block');
+  const only = stagePrompt({ name: 'Pay', stage: { label: 'Build', who: 'agent', exit: 'Green' }, next: 'Review', pages: [{ ...pages[0], text: '', fieldsOnly: true }] }).user;
+  assert.match(only, /<page>\n\(not read: your rule says to use only the page fields above\)\n<\/page>/);
 });

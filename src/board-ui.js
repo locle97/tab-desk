@@ -16,7 +16,7 @@ import {
   LANES, LANE_LABEL, LANE_WHO, LANE_COLOR, STAGE, setLanes, stageOf, nextOf, isPlaced, canMove, moveKind, recordMove, verdictFor,
   trackVerdict, historyContext, leadTab, rowButtons, sortRows, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel,
 } from './lib/board.js';
-import { LANES_KEY, DEFAULT_LANES, fillTemplate, safeLink } from './lib/lanes.js';
+import { LANES_KEY, fillTemplate, safeLink } from './lib/lanes.js';
 import * as W from './lib/watch.js';
 import * as AI from './lib/ai.js';
 
@@ -128,7 +128,6 @@ export function noteActiveTab(t, group) {
 
 /* ---------- rows ---------- */
 
-const statusOf = t => ctx.AIUI.tabStatusOf(t);
 /** Your note and recent moves on a task, for the AI. */
 export const contextFor = name => historyContext(entries[name]);
 const hhmm = at => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -162,7 +161,7 @@ function buildRows() {
     if (changed) setEntry(g.name, e);
     else if (now - (e.seen || 0) > 60 * 60 * 1000) setEntry(g.name, { ...e, seen: now });
     maybeStageWatch(g, e, stage);
-    const lead = leadTab(g.tabs, statusOf);
+    const lead = leadTab(g.tabs);
     const summary = lead ? ctx.AIUI.tabSummary(lead) : '';
     const text = (v && !(v.verdict === 'needs_you' && v.ack) ? v.reason : '') || summary || (lead ? ctx.titleOf(lead) : 'No tabs');
     out.push({ g, name: g.name, stage, v, lead, text, since: e.since || now, placed: isPlaced(e), watchers: watchersOf(g.name),
@@ -280,8 +279,6 @@ export function renderBoard({ columns = false } = {}) {
   return h + '</div>';
 }
 
-const STATUS_LABEL = Object.fromEntries(DEFAULT_LANES.map(l => [l.id, l.label]));
-const STATUS_RANK = Object.fromEntries(DEFAULT_LANES.map((l, i) => [l.id, i]));
 
 /** The task's card: what's going on, its tabs to jump to, its watchers, your note. */
 function detail(r) {
@@ -299,16 +296,15 @@ function detail(r) {
   const said = v && !(v.verdict === 'needs_you' && v.ack) ? v.reason : r.text;
   const when = v?.at ? ` <span class="b-dim">Checked ${agoText(v.at)}.</span>` : '';
   const stageLine = r.stage === 'done' ? 'Done.' : `In <b>${esc(s.label)}</b> for ${ageLabel(now - r.since)}. Next when: ${esc(s.exit)}`;
-  // Tabs, most urgent first; click one to switch to it.
-  const tabs = [...r.g.tabs].sort((a, b) => (STATUS_RANK[statusOf(a)] ?? 9) - (STATUS_RANK[statusOf(b)] ?? 9));
+  // Tabs, most recently used first; click one to switch to it.
+  const tabs = [...r.g.tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
   const tabLi = t => {
-    const st = statusOf(t);
     const sum = ai ? ctx.AIUI.tabSummary(t) : '';
     const url = urlOf(t);
     let host = ''; try { host = new URL(url).hostname.replace(/^www\./, ''); } catch {}
     return `<li><button class="b-tab" data-act="b-tab" data-tid="${t.id}" type="button" title="Switch to this tab\n${esc(url)}">
       ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span>${sum ? `<span class="b-tab-sum">${esc(sum)}</span>` : ''}</span>
-      ${st ? `<span class="b-tab-st st-${esc(st)}"><i></i>${esc(STATUS_LABEL[st] || st)}</span>` : ''}${t.active ? '<span class="live" title="The visible tab in its window"></span>' : ''}</button></li>`;
+      ${t.active ? '<span class="live" title="The visible tab in its window"></span>' : ''}</button></li>`;
   };
   const wl = r.watchers.map(w => `<li class="st-${esc(w.state)}" data-wid="${esc(w.id)}">${watchMark(w)}<span class="b-w-text"><b>${esc(watchWhat(w))}</b><span class="b-dim">${w.state === 'on' ? '' : `${esc(W_STATE[w.state])}, no more checks. `}${w.checks} ${w.checks === 1 ? 'check' : 'checks'}${w.lastCheck ? `, last ${agoText(w.lastCheck)}` : ''}${w.reason ? `: ${esc(w.reason)}` : ''}${w.error && w.state === 'on' ? ` · ${esc(w.error)}` : ''}</span></span>
     ${w.state === 'on' ? `<button class="link" data-act="b-watch" data-wid="${esc(w.id)}" type="button">Change</button><button class="link" data-act="b-wstop" type="button">Stop</button>`
@@ -500,8 +496,19 @@ function saveNote(name, text) {
 
 /* ---------- watch a task ---------- */
 
+/** The Watch sheet for the task holding tab `tabId`, with that tab picked. Returns false when no task holds it. */
+export function openWatchForTab(tabId) {
+  if (!ctx.AIUI.aiEnabled()) return false;
+  if (!rows.length) rows = buildRows();
+  const r = rows.find(x => x.g.tabs.some(t => t.id === tabId));
+  if (!r) return false;
+  selId = r.g.id;
+  openWatch(r, null, { tabIds: [tabId] });
+  return true;
+}
+
 /** The Watch sheet: your words, which tabs, how often, when to give up, what to do when it happens. */
-function openWatch(r, w = null) {
+function openWatch(r, w = null, { tabIds = null } = {}) {
   const esc = ctx.esc;
   const s = STAGE[r.stage];
   const next = LANE_LABEL[nextOf(r.stage)];
@@ -519,7 +526,7 @@ function openWatch(r, w = null) {
   const guide = w ? w.guide : chips[curKey]?.guide || '';
   const every = w?.every || 60;
   const giveUp = w ? W.giveUpOf(w) : 4 * 3600;
-  const tabSel = new Set(w ? w.tabIds : r.g.tabs.filter(t => t === r.lead || r.g.tabs.length <= 3).map(t => t.id));
+  const tabSel = new Set(w ? w.tabIds : tabIds || r.g.tabs.filter(t => t === r.lead || r.g.tabs.length <= 3).map(t => t.id));
   const fmt = sec => (sec >= 3600 ? `${sec / 3600} hour${sec === 3600 ? '' : 's'}` : sec >= 60 ? `${sec / 60} min` : `${sec} s`);
   const others = r.watchers.filter(x => x !== w && x.state === 'on');
   const title = !w ? 'Watch' : settled ? 'Watch again:' : 'Change a watcher on';
