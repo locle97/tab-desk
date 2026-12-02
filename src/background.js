@@ -3,7 +3,7 @@
 // tab when there is one.
 
 import { getTabStrip, groupsToCollapse } from './lib/tab-strip.js';
-import { runCheck, stopWatchersForTab, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher, loadPresets, startWatcher, PRESETS_KEY } from './lib/watch.js';
+import { runCheck, stopWatchersForTab, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher, loadPresets, loadLastEvery, startWatcher, PRESETS_KEY } from './lib/watch.js';
 import { getSettings, PAGE_ORIGINS } from './lib/ai.js';
 import { UNTITLED } from './lib/model.js';
 
@@ -79,7 +79,9 @@ async function watchFromMenu(info, tab) {
   const g = tab.groupId != null && tab.groupId >= 0 ? await chrome.tabGroups.get(tab.groupId).catch(() => null) : null;
   const group = g ? (g.title || UNTITLED) : (tab.title || tab.url || 'This tab').slice(0, 80);
   const url = tab.url || tab.pendingUrl || '';
-  await startWatcher({ group, groupId: g?.id ?? null, tabId: tab.id, url, guide, kind: 'custom', every: 60, giveUp: 4 * 3600, notify: true });
+  // Checks as often as you last picked in the Watch sheet (1 minute until you pick one).
+  const every = await loadLastEvery().catch(() => 60);
+  await startWatcher({ group, groupId: g?.id ?? null, tabId: tab.id, url, guide, kind: 'custom', every, giveUp: 4 * 3600, notify: true });
   note(`Watching ${group}`, `${label}. You’ll get a notification when it happens, then it stops.`);
 }
 

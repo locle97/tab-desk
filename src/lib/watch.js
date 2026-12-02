@@ -10,6 +10,7 @@
 //                     giveUp, notify, askStage, move, state, reason, lastCheck, lastSig, checks, errors,
 //                     notified, seen, created, since }]
 //   watchPresets:  [{ label, guide }]  your quick prompts for the Watch sheet (Settings › Stages)
+//   watchEvery:    seconds, the "Check every" you last picked (the default for the Watch sheet and the right-click watch)
 //
 // A watcher is 'on' (checking, shown blue) until its goal settles: 'met' (green), 'failed' (red),
 // 'needs_you' (orange) or 'stopped' (gave up, too many errors, or you stopped it). A settled watcher
@@ -28,6 +29,8 @@ export const MAX_PER_TASK = 6;
 export const SETTLED = ['met', 'failed', 'needs_you', 'stopped'];
 export const PRESETS_KEY = 'watchPresets';
 export const MAX_PRESETS = 10;
+export const EVERY_KEY = 'watchEvery';
+export const EVERY_DEFAULT = 60;
 export const DEFAULT_PRESETS = [
   { label: 'Agent finishes', guide: 'The agent (Claude Code or another assistant) has finished its task and is no longer running. Also tell me if it stops to ask me something.' },
   { label: 'CI passes or fails', guide: 'Every check or pipeline run has finished. Tell me whether they passed, or which one failed.' },
@@ -45,6 +48,11 @@ export function cleanPresets(raw) {
 }
 export async function loadPresets() { return cleanPresets((await chrome.storage.local.get(PRESETS_KEY))[PRESETS_KEY]); }
 export async function savePresets(list) { const out = cleanPresets(list); await chrome.storage.local.set({ [PRESETS_KEY]: out }); return out; }
+
+/** The "Check every" you last picked, in seconds. Nothing saved yet (or a value no longer offered) gives 1 minute. */
+export const cleanEvery = raw => (EVERY.includes(+raw) ? +raw : EVERY_DEFAULT);
+export async function loadLastEvery() { return cleanEvery((await chrome.storage.local.get(EVERY_KEY))[EVERY_KEY]); }
+export async function saveLastEvery(sec) { const v = cleanEvery(sec); await chrome.storage.local.set({ [EVERY_KEY]: v }); return v; }
 
 /** How long a watcher keeps trying before it gives up, in seconds (0 = never). */
 export const giveUpOf = w => w.giveUp ?? (w.until ? Math.round((w.until - w.created) / 1000) : 0);
@@ -120,7 +128,7 @@ export async function startWatcher(w) {
   const id = `${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const rec = {
     id, group: w.group, groupId: w.groupId ?? null, tabId: w.tabId ?? null, url: String(w.url || ''), guide: String(w.guide || '').trim().slice(0, 600),
-    kind: w.kind === 'stage' ? 'stage' : 'custom', stage: w.stage || null, every: EVERY.includes(w.every) ? w.every : 60,
+    kind: w.kind === 'stage' ? 'stage' : 'custom', stage: w.stage || null, every: cleanEvery(w.every),
     until: w.giveUp ? now + w.giveUp * 1000 : 0, giveUp: GIVE_UP.includes(w.giveUp) ? w.giveUp : (w.giveUp ? Math.round(w.giveUp) : 0), notify: w.notify !== false, askStage: !!w.askStage, move: !!w.move,
     state: 'on', reason: '', lastCheck: 0, lastSig: '', checks: 0, errors: 0, notified: '', created: now, since: now,
   };
