@@ -29,6 +29,7 @@ let meta = {};
 let verdicts = {};
 let watchers = [];
 let presets = W.cleanPresets(null); // your quick prompts for the Watch sheet (Settings › Stages)
+let lastEvery = W.EVERY_DEFAULT;     // the "Check every" you last picked, the default for a new watcher
 let access = false;
 let rows = [];               // last drawn rows: { g, name, stage, v, lead, text, since, busy, watchers, placed }
 let openId = null;           // group id whose resume card is open
@@ -60,12 +61,13 @@ function applyLanes(raw) {
 export async function initBoard(c) {
   ctx = c;
   try {
-    const got = await chrome.storage.local.get([GROUPS_KEY, META_KEY, W.VERDICT_KEY, W.WATCH_KEY, W.PRESETS_KEY]);
+    const got = await chrome.storage.local.get([GROUPS_KEY, META_KEY, W.VERDICT_KEY, W.WATCH_KEY, W.PRESETS_KEY, W.EVERY_KEY]);
     entries = forgetOld(got[GROUPS_KEY] || {});
     meta = got[META_KEY] || {};
     verdicts = got[W.VERDICT_KEY] || {};
     watchers = got[W.WATCH_KEY] || [];
     presets = W.cleanPresets(got[W.PRESETS_KEY]);
+    lastEvery = W.cleanEvery(got[W.EVERY_KEY]);
     access = await AI.hasPageAccess().catch(() => false);
   } catch (e) { console.error('Board storage failed to load', e); }
   // Watchers saved by older versions watched several tabs: split them, one per tab (redrawn on the change).
@@ -80,6 +82,7 @@ export async function initBoard(c) {
     if (ch[W.VERDICT_KEY]) verdicts = ch[W.VERDICT_KEY].newValue || {};
     if (ch[W.WATCH_KEY]) watchers = ch[W.WATCH_KEY].newValue || [];
     if (ch[W.PRESETS_KEY]) presets = W.cleanPresets(ch[W.PRESETS_KEY].newValue);
+    if (ch[W.EVERY_KEY]) lastEvery = W.cleanEvery(ch[W.EVERY_KEY].newValue);
     if ((ch[GROUPS_KEY] || ch[W.VERDICT_KEY] || ch[W.WATCH_KEY]) && !editing()) ctx.renderBoardIfShown();
   });
   chrome.permissions?.onAdded?.addListener(() => { AI.hasPageAccess().then(a => { access = a; }); });
@@ -543,7 +546,7 @@ function openWatch(r, w = null, { tabId = null } = {}) {
   const taken = new Set(r.watchers.filter(x => x.state === 'on' && W.watchesTab(x, tab)).map(keyOf));
   const curKey = w ? (keyOf(w) || 'custom') : (list.map(([k]) => k).find(k => !taken.has(k)) || 'custom');
   const guide = w ? w.guide : chips[curKey]?.guide || '';
-  const every = w?.every || 60;
+  const every = w?.every || lastEvery;
   const giveUp = w ? W.giveUpOf(w) : 4 * 3600;
   const fmt = sec => (sec >= 3600 ? `${sec / 3600} hour${sec === 3600 ? '' : 's'}` : sec >= 60 ? `${sec / 60} min` : `${sec} s`);
   const others = r.watchers.filter(x => x !== w && x.state === 'on' && W.watchesTab(x, tab));
@@ -620,10 +623,13 @@ function openWatch(r, w = null, { tabId = null } = {}) {
         if (!ok) { ctx.toast('Watching needs page access to read the tab.'); return; }
         access = true;
       }
+      const every = W.cleanEvery($b('#wEvery [aria-pressed=true]')?.dataset.v);
+      // Remember it: the next Watch sheet and the right-click watch start from it.
+      if (every !== lastEvery) { lastEvery = every; W.saveLastEvery(every).catch(e => console.error('Saving the check interval failed', e)); }
       if (w) await W.removeWatcher(w.id);
       await W.startWatcher({
         group: r.name, groupId: r.g.id, tabId: t.id, url: urlOf(t), guide: key === 'ready' ? (s?.exit || text) : text, kind: key === 'ready' ? 'stage' : 'custom',
-        stage: r.stage === 'done' ? null : r.stage, every: +($b('#wEvery [aria-pressed=true]')?.dataset.v || 60), giveUp: +$b('#wGiveUp').value,
+        stage: r.stage === 'done' ? null : r.stage, every, giveUp: +$b('#wGiveUp').value,
         notify: $b('#wNotify').checked, askStage: !!$b('#wAsk')?.checked, move: !!$b('#wMove')?.checked,
       });
       ctx.closeModal();

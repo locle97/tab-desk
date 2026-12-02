@@ -179,6 +179,30 @@ try {
   assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 0);
   step('watch a tab from its row in the card: the sheet for that tab, two watchers shown on that tab’s row with their alarms, and Stop');
 
+  // The Watch sheet remembers the "Check every" you last picked (1 minute until you pick one).
+  const everyPressed = () => page.textContent('#wEvery [aria-pressed=true]').then(t => t.trim());
+  await page.hover('.b-detail .b-tabrow:first-child');
+  await page.click('.b-detail .b-tabrow:first-child [data-act=b-watch]');
+  await page.waitForSelector('.w-sheet');
+  assert.equal(await everyPressed(), '1 min', 'nothing picked yet: 1 minute');
+  await page.click('#wEvery button:has-text("5 min")');
+  // Headless Chromium can't answer the page access prompt: say yes for it.
+  const realRequest = await page.evaluateHandle(() => { const r = chrome.permissions.request; chrome.permissions.request = async () => true; return r; });
+  await page.click('[data-m=ok]');
+  await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 1);
+  assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchEvery')).watchEvery), 300);
+  assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1).every), 300);
+  await page.hover('.b-detail .b-tabrow:nth-child(2)');
+  await page.click('.b-detail .b-tabrow:nth-child(2) [data-act=b-watch]');
+  await page.waitForSelector('.w-sheet');
+  assert.equal(await everyPressed(), '5 min', 'a new watcher starts from the 5 minutes you picked last');
+  await page.click('[data-m=cancel]');
+  await page.evaluate(r => { chrome.permissions.request = r; }, realRequest);
+  await page.click(`${brow('Incident 4821')} .b-watch`);
+  await page.click('[data-m=wstop]');
+  await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 0);
+  step('the Watch sheet remembers the check interval you picked last');
+
   // A watcher whose goal settles stops checking and shows its color; Watch again starts it again.
   await page.evaluate(async () => {
     const W = await import('./lib/watch.js');

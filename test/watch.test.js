@@ -195,3 +195,16 @@ test('closing a watcher’s tab stops it at once; a closing window doesn’t; a 
   assert.deepEqual([cur.state, cur.reason], ['stopped', W.TAB_CLOSED]);
   assert.ok(!alarms.has(`watch:${b.id}`));
 });
+
+test('the last picked check interval is remembered; 1 minute until one is saved', async () => {
+  assert.equal(await W.loadLastEvery(), 60, 'nothing saved: 1 minute');
+  assert.equal(await W.saveLastEvery(300), 300);
+  assert.equal(await W.loadLastEvery(), 300, 'the saved 5 minutes comes back');
+  assert.equal(store[W.EVERY_KEY], 300);
+  await W.saveLastEvery(900);
+  assert.equal(await W.loadLastEvery(), 900, 'the newest pick wins');
+  store[W.EVERY_KEY] = 42;
+  assert.equal(await W.loadLastEvery(), 60, 'a value no longer offered falls back to 1 minute');
+  assert.equal(W.cleanEvery('300'), 300);
+  assert.equal(W.cleanEvery(undefined), 60);
+});
