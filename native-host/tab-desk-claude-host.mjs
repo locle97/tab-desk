@@ -10,6 +10,7 @@
 //            { id, type: 'prompt', model, system, user }
 //            { id, type: 'gh', kind: 'pr', repo: 'owner/name', number }   (a pull request, through the GitHub CLI)
 //            { id, type: 'gh', kind: 'run', repo: 'owner/name', run }     (an Actions run, with the failed log's tail)
+//            { id, type: 'gh', kind: 'badge', repo: 'owner/name', number } (a PR's checks, Sonar and review threads, for its badge)
 // Responses: { id, ok: true, version, claude: { path, version }, gh: { path, version } | null }  (ping)
 //            { id, ok: true, data }                                        (gh: what `gh … --json` printed, trimmed)
 //            { id, ok: true, text, model, usage }                          (prompt)
@@ -26,7 +27,7 @@ import { join, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -165,6 +166,18 @@ export const PR_FIELDS = ['number', 'title', 'url', 'state', 'isDraft', 'author'
   'autoMergeRequest', 'additions', 'deletions', 'changedFiles'];
 export const RUN_FIELDS = ['databaseId', 'number', 'attempt', 'name', 'workflowName', 'displayTitle', 'event', 'headBranch', 'headSha', 'status',
   'conclusion', 'createdAt', 'updatedAt', 'url', 'jobs'];
+// One GraphQL call for a PR's badge: its checks (with each check run's summary, where Sonar writes its
+// numbers), its review threads (only GraphQL knows which are resolved) and its last comments (Sonar's bot).
+// One line with no double quotes, so it passes through cmd.exe quoting unchanged.
+export const PR_BADGE_QUERY = [
+  'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){',
+  'number title url state isDraft headRefName baseRefName reviewDecision author{login}',
+  ' reviewThreads(first:100){totalCount nodes{isResolved isOutdated path line originalLine comments(first:1){nodes{author{login} body url createdAt}}}}',
+  ' comments(last:30){nodes{author{login} body url}}',
+  ' commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100){nodes{__typename',
+  ' ... on CheckRun{name status conclusion detailsUrl title summary checkSuite{app{slug} workflowRun{workflow{name}}}}',
+  ' ... on StatusContext{context state targetUrl description}}}}}}}}}}',
+].join('');
 const NO_GH = { code: 'no-gh', message: 'The helper can’t find the GitHub CLI (the `gh` command). Install it from cli.github.com and run `gh auth login`.' };
 
 /** The gh arguments for one request, or null when the request isn't one we run. */
@@ -172,6 +185,10 @@ export function ghArgs(msg) {
   const repo = String(msg?.repo || '');
   if (!REPO_RE.test(repo) || repo.includes('..')) return null;
   if (msg.kind === 'pr' && /^\d{1,10}$/.test(String(msg.number))) return ['pr', 'view', String(msg.number), '-R', repo, '--json', PR_FIELDS.join(',')];
+  if (msg.kind === 'badge' && /^\d{1,10}$/.test(String(msg.number))) {
+    const [owner, name] = repo.split('/');
+    return ['api', 'graphql', '-f', `query=${PR_BADGE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${Number(msg.number)}`];
+  }
   if (msg.kind === 'run' && /^\d{1,20}$/.test(String(msg.run))) return ['run', 'view', String(msg.run), '-R', repo, '--json', RUN_FIELDS.join(',')];
   return null;
 }
@@ -191,6 +208,21 @@ const cut = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.sl
 /** Keep what a check needs, so the reply stays well under Chrome's 1 MB message limit. */
 export function trimGh(kind, d) {
   if (!d || typeof d !== 'object') return {};
+  if (kind === 'badge') {
+    const pr = d.data?.repository?.pullRequest;
+    if (!pr) return d;
+    const commit = pr.commits?.nodes?.[0]?.commit;
+    const nodes = commit?.statusCheckRollup?.contexts?.nodes || [];
+    return { data: { repository: { pullRequest: {
+      ...pr,
+      reviewThreads: { totalCount: pr.reviewThreads?.totalCount || 0, nodes: (pr.reviewThreads?.nodes || []).map(t => ({ ...t,
+        comments: { nodes: (t.comments?.nodes || []).slice(0, 1).map(c => ({ ...c, body: cut(c.body, 400) })) } })) },
+      // Only Sonar's bot comments are read (for its numbers when it has no check run).
+      comments: { nodes: (pr.comments?.nodes || []).filter(c => /sonar/i.test(c?.author?.login || '')).slice(-2).map(c => ({ ...c, body: cut(c.body, 4000) })) },
+      commits: { nodes: commit ? [{ commit: { ...commit, statusCheckRollup: commit.statusCheckRollup && { ...commit.statusCheckRollup,
+        contexts: { nodes: nodes.slice(0, 100).map(c => ('summary' in c ? { ...c, summary: /sonar/i.test(`${c.name} ${c.checkSuite?.app?.slug || ''}`) ? cut(c.summary, 4000) : '', title: cut(c.title, 200) } : { ...c, description: cut(c.description, 300) })) } } } }] : [] },
+    } } } };
+  }
   if (kind === 'pr') {
     return {
       ...d,

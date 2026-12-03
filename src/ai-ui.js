@@ -1082,6 +1082,8 @@ export async function openAiSettings(opts = {}) {
       <h3>GitHub</h3>
       <p class="ai-muted ai-small">Tab Desk can use the GitHub CLI (<code>gh</code>) on this computer through the Claude Code helper above (install it even if you don’t use Claude Code) and your <code>gh auth login</code>. Watchers and stage checks read GitHub pages like any other page.</p>
       <div class="ai-status-line"><span class="ai-dot unavailable" id="ghDot"></span><span id="ghMsg">Press Test gh to check the helper and the GitHub CLI.</span><button class="btn sm" id="ghTest" type="button">Test gh</button></div>
+      <label class="ai-check"><input type="checkbox" id="aiPrBadges" ${s.prBadges ? 'checked' : ''}><span>Show a badge for each pull request in a group</span></label>
+      <p class="ai-muted ai-small ai-indent">Any tab on a GitHub pull request gives its group a badge: CI, new Sonar issues (from SonarCloud or SonarQube’s check on the PR) and unresolved review comments. gh reads each PR every few minutes, and soon after CI finishes. Without gh, the badge shows the PR number and CI from the tab.</p>
 
       <h3>Watch and stage checks</h3>
       ${radio('aiJudge', 'ai', s.watchJudge, 'Your AI engine decides', 'Every watch check, and every “Ready for …” stage check, where the page changed asks your engine, and why.')}
@@ -1343,6 +1345,8 @@ export async function openAiSettings(opts = {}) {
       const judge = box.querySelector('input[name=aiJudge]:checked')?.value || 'ai';
       const newJev = $b('#aiKey-jev').value.trim();
       if (judge === 'jev' && newJev) origins.push(...JEV_ORIGINS);
+      // PR badges read with gh through the helper: ask for it inside the click, before any await.
+      if ($b('#aiPrBadges').checked && !state.settings.prBadges) AI.requestNativeAccess();
       const perm = origins.length ? chrome.permissions.request({ origins }).catch(() => false) : Promise.resolve(true);
       const rulesOut = [...box.querySelectorAll('.ai-rule')].map(el => ({
         el,
@@ -1397,6 +1401,7 @@ export async function openAiSettings(opts = {}) {
         groups,
         rules: rulesOut.filter(r => r.pattern && (r.instructions || r.fields || r.watch)).map(({ el, ...r }) => r),
         presets: $b('#aiPresets').checked,
+        prBadges: $b('#aiPrBadges').checked,
         watchJudge: judge,
         jevConfidence: $b('#aiJevConf').value === '' ? state.settings.jevConfidence : +$b('#aiJevConf').value,
         ...Object.fromEntries(KEY_CLOUDS.filter(changed).map(c => [consentKey(c), 0])),

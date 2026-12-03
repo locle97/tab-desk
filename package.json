@@ -7,6 +7,8 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "smoke": "node scripts/smoke.mjs",
-    "smoke:ai": "node scripts/smoke-ai.mjs"
+    "smoke:ai": "node scripts/smoke-ai.mjs",
+    "smoke:pr": "node scripts/smoke-pr.mjs",
+    "smoke:pr-live": "node scripts/smoke-pr-live.mjs"
   }
 }

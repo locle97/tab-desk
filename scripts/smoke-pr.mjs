@@ -1,0 +1,191 @@
+// PR badges smoke test: loads the unpacked extension into Chromium with Playwright, opens fake GitHub
+// pull request tabs in groups (one group with two PRs, one with four), gives the badges what gh would
+// have read, and checks the board, the cards, the group page and the side panel.
+// Run with: node scripts/smoke-pr.mjs   (SHOTS_DIR=… to save screenshots)
+
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+import { summarizePr, prKey } from '../src/lib/pr.js';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+
+const EXT = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
+const SHOTS = process.env.SHOTS_DIR;
+const DARK = process.env.DARK === '1';
+const step = msg => console.log('✓', msg);
+
+const FAV = s => `https://github.githubassets.com/favicons/favicon-${s}.svg`;
+const PRS = {
+  'acme/web#142': { title: 'Checkout: one-page flow', fav: 'failure' },
+  'acme/web#150': { title: 'Search filters on the results page', fav: 'pending' },
+  'acme/api#147': { title: 'Token bucket rate limiter', fav: 'success' },
+  'acme/web#138': { title: 'Invoice CSV export', fav: 'success' },
+  'acme/infra#61': { title: 'Upgrade Node to 24', fav: 'success' },
+  'acme/infra#62': { title: 'Upgrade Postgres to 18', fav: 'failure' },
+  'acme/infra#63': { title: 'Drop the old queue', fav: 'pending' },
+};
+const url = k => { const [repo, n] = k.split('#'); return `https://github.com/${repo}/pull/${n}`; };
+
+const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'tabdesk-pr-')), {
+  headless: true,
+  channel: 'chromium',
+  colorScheme: DARK ? 'dark' : 'light',
+  args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`],
+  viewport: { width: 1280, height: 860 },
+  deviceScaleFactor: SHOTS ? 2 : 1,
+});
+await ctx.route('https://github.githubassets.com/**', r => r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"/></svg>' }));
+await ctx.route('https://github.com/**', r => {
+  const u = new URL(r.request().url());
+  const m = /^\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(u.pathname);
+  const k = m ? `${m[1]}#${m[2]}` : '';
+  const p = PRS[k];
+  r.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset="utf-8"><title>${p ? `${p.title} by loc · Pull Request #${m[2]} · ${m[1]}` : 'GitHub'}</title><link rel="icon" href="${FAV(p?.fav || 'success')}"><h1>${u.pathname}</h1>` });
+});
+await ctx.route('https://preview.acme.dev/**', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><title>Checkout preview</title><h1>Preview</h1>' }));
+await ctx.route('https://status.acme.dev/**', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><title>Incident 4821 · Status</title><h1>Incident</h1>' }));
+
+const errors = [];
+const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+const extId = new URL(sw.url()).host;
+
+// What gh would have read for each PR.
+const check = (name, conclusion, extra = {}) => ({ __typename: 'CheckRun', name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, ...extra });
+const thread = (author, path, line, body, hoursAgo, isResolved = false) => ({ isResolved, path, line, comments: { nodes: [{ author: { login: author }, body, url: 'https://github.com/acme/web/pull/142#discussion', createdAt: new Date(Date.now() - hoursAgo * 3600e3).toISOString() }] } });
+const sonar = (issues, gate, hotspots = 0) => check('SonarCloud Code Analysis', gate === 'passed' ? 'SUCCESS' : 'FAILURE', { title: `Quality Gate ${gate}`, detailsUrl: 'https://sonarcloud.io/summary/new_code?id=acme_web&pullRequest=142', summary: `**Quality Gate ${gate}**\nIssues\n[${issues} New issues](https://sonarcloud.io/x)\n[0 Accepted issues](https://sonarcloud.io/x)\nMeasures\n[${hotspots} Security Hotspots](https://sonarcloud.io/x)\n[78.5% Coverage on New Code](https://sonarcloud.io/x)\n[0.0% Duplication on New Code](https://sonarcloud.io/x)` });
+const raw = (k, { state = 'OPEN', isDraft = false, checks = [], threads = [], author = 'loc', head = 'feat/x' } = {}) => {
+  const [repo, n] = k.split('#');
+  return { data: { repository: { pullRequest: { number: +n, title: PRS[k].title, url: url(k), state, isDraft, headRefName: head, baseRefName: 'main', author: { login: author },
+    reviewThreads: { totalCount: threads.length, nodes: threads }, comments: { nodes: [] },
+    commits: { nodes: [{ commit: { oid: 'abc', statusCheckRollup: { contexts: { nodes: checks } } } }] } } } } };
+};
+const CI = { checkSuite: { workflowRun: { workflow: { name: 'CI' } } } };
+const data = {
+  'acme/web#142': raw('acme/web#142', { head: 'feat/one-page-checkout', checks: [
+    check('build', 'SUCCESS', CI), check('typecheck', 'SUCCESS', CI), check('unit', 'SUCCESS', CI),
+    check('e2e (chromium)', 'FAILURE', { ...CI, title: '3 tests failed in checkout.spec.ts', detailsUrl: 'https://github.com/acme/web/actions/runs/1/job/2' }),
+    check('lint', 'FAILURE', { ...CI, title: "'useCart' is defined but never used" }), check('CodeQL', 'SUCCESS'), check('codecov/patch', 'SUCCESS'), check('preview', 'SUCCESS'),
+    sonar(3, 'passed', 1)],
+  threads: [thread('mai-t', 'src/cart/summary.tsx', 48, 'Can this total be negative after the coupon?', 1), thread('mai-t', 'src/cart/summary.tsx', 91, 'Let’s move this to the shared formatter.', 1.1),
+    thread('mai-t', 'src/api/order.ts', 12, 'Missing await here, I think.', 0.9), thread('copilot', 'src/api/order.ts', 30, 'Consider handling the 409 response.', 2), thread('loc', 'README.md', 3, 'Done', 3, true)] }),
+  'acme/web#150': raw('acme/web#150', { isDraft: true, head: 'feat/search-filters', checks: [check('build', 'SUCCESS', CI), check('unit', 'SUCCESS', CI), check('e2e (chromium)', null, CI), check('lint', null, CI), check('typecheck', null, CI), check('preview', null)] }),
+  'acme/api#147': raw('acme/api#147', { head: 'feat/rate-limit', checks: [check('build', 'SUCCESS', CI), check('unit', 'SUCCESS', CI), check('lint', 'SUCCESS', CI), sonar(0, 'passed')] }),
+  'acme/web#138': raw('acme/web#138', { state: 'MERGED', head: 'feat/invoice-csv', checks: [check('build', 'SUCCESS', CI)] }),
+  'acme/infra#61': raw('acme/infra#61', { state: 'MERGED', checks: [check('plan', 'SUCCESS')] }),
+  'acme/infra#62': raw('acme/infra#62', { checks: [check('plan', 'FAILURE'), sonar(12, 'failed')], threads: [thread('ops-bot', 'db/main.tf', 20, 'Plan shows a replace on the primary.', 0.5)] }),
+  'acme/infra#63': raw('acme/infra#63', { isDraft: true, checks: [check('plan', null)] }),
+};
+const now = Date.now();
+const prBadges = Object.fromEntries(Object.entries(data).map(([k, r]) => { const [repo, n] = k.split('#'); return [prKey(repo, +n), { data: summarizePr(r, now - 120e3), at: now - 120e3 }]; }));
+
+try {
+  const groups = [
+    { title: 'Checkout redesign', color: 'blue', stage: 'review', urls: [url('acme/web#142'), 'https://preview.acme.dev/checkout', url('acme/web#150') + '/files'] },
+    { title: 'Rate limiter', color: 'orange', stage: 'review', urls: [url('acme/api#147'), url('acme/api#147') + '/checks'] },
+    { title: 'Incident 4821', color: 'red', stage: 'test', urls: ['https://status.acme.dev/incident'] },
+    { title: 'Invoice export', color: 'green', stage: 'test', urls: [url('acme/web#138')] },
+    { title: 'Platform upgrade', color: 'purple', stage: 'build', urls: [url('acme/infra#62'), url('acme/infra#61'), url('acme/infra#63'), url('acme/web#138') + '/commits'] },
+  ];
+  for (const g of groups) for (const u of g.urls) { const p = await ctx.newPage(); await p.goto(u); }
+  const page = await ctx.newPage();
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`chrome-extension://${extId}/dashboard.html`);
+  await page.evaluate(async ({ groups, prBadges }) => {
+    const tabs = await chrome.tabs.query({});
+    for (const g of groups) {
+      const ids = g.urls.map(u => tabs.find(t => t.url === u).id);
+      const gid = await chrome.tabs.group({ tabIds: ids });
+      await chrome.tabGroups.update(gid, { title: g.title, color: g.color });
+    }
+    const since = Date.now() - 40 * 60e3;
+    await chrome.storage.local.set({ prBadges, boardGroups: Object.fromEntries(groups.map(g => [g.title, { stage: g.stage, placed: true, since }])) });
+  }, { groups, prBadges });
+  await page.reload();
+  await page.waitForFunction(() => document.querySelectorAll('.b-row').length === 5);
+
+  // Board rows: one badge per PR, the most recently used first; past three, "+N PRs".
+  const brow = n => `.b-row:has-text("${n}")`;
+  await page.waitForSelector(`${brow('Checkout redesign')} .prb .ci.fail`);
+  assert.equal(await page.locator(`${brow('Checkout redesign')} .prb`).count(), 2, 'two PRs, two badges');
+  assert.deepEqual(await page.$$eval(`${brow('Checkout redesign')} .prb .num`, ns => ns.map(n => n.textContent).sort()), ['#142', '#150']);
+  assert.match(await page.textContent(`${brow('Checkout redesign')} .prb:has(.num:text("#142")) .ci`), /2 failed/);
+  assert.equal((await page.textContent(`${brow('Checkout redesign')} .prb:has(.num:text("#142")) .sq`)).trim(), '3');
+  assert.equal((await page.textContent(`${brow('Checkout redesign')} .prb:has(.num:text("#142")) .cm`)).trim(), '4', 'resolved threads don’t count');
+  assert.equal(await page.locator(`${brow('Checkout redesign')} .prb:has(.num:text("#150")) .sq`).count(), 0, 'no Sonar check, no Sonar part');
+  assert.equal(await page.locator(`${brow('Rate limiter')} .prb`).count(), 1, 'two tabs on one PR, one badge');
+  assert.equal(await page.locator(`${brow('Incident 4821')} .prb`).count(), 0, 'no PR, no badge');
+  assert.equal(await page.locator(`${brow('Invoice export')} .prb .ci`).count(), 0, 'a merged PR drops CI');
+  assert.equal(await page.locator(`${brow('Platform upgrade')} .prb`).count(), 2);
+  assert.equal((await page.textContent(`${brow('Platform upgrade')} .prb-more`)).trim(), '+2 PRs');
+  assert.match(await page.getAttribute(`${brow('Checkout redesign')} .prb:has(.num:text("#142"))`, 'title'), /CI: 2 of 9 checks failed[\s\S]*Sonar: 3 new issues · quality gate passed[\s\S]*4 unresolved comments: mai-t \(3\), copilot/);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'pr-board.png') });
+  step('board rows show a badge per PR, +N past three, nothing without a PR');
+
+  // The opened card lists every PR in full.
+  await page.click(`${brow('Checkout redesign')} .b-name`);
+  await page.waitForSelector('.b-detail .prd');
+  assert.equal(await page.locator('.b-detail .prd').count(), 2);
+  assert.match(await page.textContent('.b-detail .prds'), /2 pull requests/);
+  assert.match(await page.textContent('.b-detail .prd >> nth=0'), /e2e \(chromium\)/);
+  assert.match(await page.textContent('.b-detail .prds'), /Can this total be negative after the coupon\?/);
+  assert.match(await page.textContent('.b-detail .prds'), /Running: CI \/ e2e \(chromium\)/);
+  if (SHOTS) { await page.locator('.b-detail').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'pr-board-card.png') }); }
+  step('the opened card lists each PR: failed checks, Sonar, unresolved comments');
+
+  // "+2 PRs" opens the card, where all four are listed.
+  await page.click(`${brow('Platform upgrade')} .prb-more`);
+  await page.waitForFunction(() => document.querySelectorAll('.b-detail .prd').length === 4);
+  step('+N PRs opens the card with every PR');
+
+  // Clicking CI opens the checks page next to the PR tab, in its group.
+  const before = await page.evaluate(() => chrome.tabs.query({}).then(t => t.length));
+  await page.click(`${brow('Rate limiter')} .prb .ci`);
+  await page.waitForFunction(async n => (await chrome.tabs.query({})).length >= n, before);
+  const checksTab = await page.evaluate(async () => (await chrome.tabs.query({ url: 'https://github.com/acme/api/pull/147/checks' })).length);
+  assert.equal(checksTab, 1, 'an open tab on the checks page is switched to, not opened twice');
+  await page.bringToFront();
+  await page.click(`${brow('Rate limiter')} .prb .cm`);
+  await page.waitForFunction(async () => (await chrome.tabs.query({ url: 'https://github.com/acme/api/pull/147/files' })).length === 1);
+  const filesTab = await page.evaluate(async () => { const [t] = await chrome.tabs.query({ url: 'https://github.com/acme/api/pull/147/files' }); const g = await chrome.tabGroups.get(t.groupId); return g.title; });
+  assert.equal(filesTab, 'Rate limiter', 'a new PR page opens in the PR’s group');
+  await page.bringToFront();
+  step('a badge part opens its page: an open tab is reused, a new one joins the group');
+
+  // Cards view.
+  await page.evaluate(() => { localStorage.setItem('tabdesk.dashboard', JSON.stringify({ sort: 'manual', view: 'grid', board: 1 })); });
+  await page.reload();
+  await page.waitForSelector('.card .card-prs .prb');
+  assert.equal(await page.locator('.card:has-text("Checkout redesign") .card-prs .prb').count(), 2);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'pr-cards.png') });
+  step('cards show the badges under the header');
+
+  // Group page.
+  await page.click('[data-nav=group]:has-text("Checkout redesign")');
+  await page.waitForSelector('.pane-prs .prd');
+  assert.equal(await page.locator('.pane-prs .prd').count(), 2);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'pr-group.png') });
+  step('the group page lists its PRs');
+
+  // Side panel: compact badges.
+  const panel = await ctx.newPage();
+  panel.on('pageerror', e => errors.push(e.message));
+  await panel.setViewportSize({ width: 380, height: 760 });
+  await panel.goto(`chrome-extension://${extId}/panel.html`);
+  await panel.evaluate(() => { localStorage.setItem('tabdesk.dashboard', JSON.stringify({ sort: 'manual', view: 'board', board: 1 })); });
+  await panel.reload();
+  await panel.waitForSelector('.b-row .prb.compact');
+  assert.equal((await panel.textContent('.b-row:has-text("Checkout redesign") .prb.compact:has(.num:text("#142")) .ci')).trim(), '2');
+  if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'pr-panel.png') });
+  step('the side panel shows compact badges');
+
+  assert.deepEqual(errors, [], 'no page errors');
+  step('no page errors');
+} finally {
+  await ctx.close();
+}

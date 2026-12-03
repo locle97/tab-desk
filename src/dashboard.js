@@ -7,6 +7,7 @@ import * as A from './lib/actions.js';
 import { listWorkspaces, onWorkspacesChanged } from './lib/workspaces.js';
 import * as AIUI from './ai-ui.js';
 import * as B from './board-ui.js';
+import * as PRUI from './pr-ui.js';
 
 const SELF_URL = chrome.runtime.getURL('dashboard.html');
 const isMac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || '');
@@ -62,6 +63,8 @@ async function refresh() {
   if (!$('#pal').hidden) renderPalette();
   // Automatic summaries run in the full page when it is open, so the panel doesn't do the same work twice.
   AIUI.noticeTabs(allTabs(model), { run: !PANEL || !fullPageOpen });
+  // PR badges read the grouped tabs' pull requests with gh, in the full page when it is open too.
+  PRUI.notice(model.groups.flatMap(g => g.tabs), { run: !PANEL || !fullPageOpen });
 }
 let refreshTimer;
 const scheduleRefresh = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 80); };
@@ -357,6 +360,8 @@ function renderMain() {
         <button class="btn" data-act="focus" type="button" title="Expand this group, collapse the others in its window and open its most recent tab">${ICON.go} Switch to group</button>
         <button class="btn primary" data-act="save-close" type="button" title="Save this group as a workspace and close its tabs">${ICON.save} Save &amp; close</button>
       </div></div>`;
+    const prs = PRUI.detailHtml(g.tabs, { label: 'prds-label' });
+    if (prs) h += `<div class="pane-prs">${prs}</div>`;
     h += bulkBar();
     h += AIUI.groupSumCard(g, { detail: true });
     h += `<ul class="tabs">${g.tabs.map(t => tabRow(t, counts)).join('')}</ul>`;
@@ -466,6 +471,7 @@ function groupCard(g) {
         <button class="icon-btn" data-act="card-more" type="button" title="More actions" aria-label="More actions for ${esc(g.name)}">${ICON.more}</button>
       </span>
     </header>
+    ${PRUI.badgesHtml(g.tabs, { compact: PANEL, max: 3, moreAct: 'open', cls: 'card-prs' })}
     <div class="card-body">
       ${AIUI.groupSumCard(g)}
       ${cardTabList(g.id, g.tabs)}
@@ -787,6 +793,7 @@ function handleAction(act, row, e) {
   const card = act.closest('[data-card]');
   const g = card ? groupById(+card.dataset.card) : view.kind === 'group' ? groupById(view.id) : null;
   const ws = () => workspaces.find(w => w.id === act.closest('[data-wid]').dataset.wid);
+  if (a.startsWith('pr-') && PRUI.handlePrAction(a, act, e)) return;
   if (a.startsWith('b-') && B.handleBoardAction(a, act, e)) return;
   switch (a) {
     case 'select':
@@ -1178,8 +1185,10 @@ async function start() {
   await B.loadLanes(() => render()).catch(e => console.error('Lanes failed to load', e));
   await AIUI.initAi({ esc, toast, openModal, closeModal, render: () => render(), renderMain: () => renderMain(), tabById, groupById, openMenu, menuItem, menuLabel, allTabs: () => allTabs(model), onPainted: onAiPainted, boardContextFor: name => B.contextFor(name) })
     .catch(e => console.error('AI summaries failed to start', e));
+  await PRUI.initPr({ toast, redraw: () => { if (!drag && !renaming && (view.kind === 'dashboard' || view.kind === 'group')) renderMain(); } })
+    .catch(e => console.error('PR badges failed to start', e));
   await B.initBoard({
-    model: () => model, AIUI, A, ICON, PANEL, esc, toast, perform, titleOf, setView, doSaveClose, openModal, closeModal, fav,
+    model: () => model, AIUI, PRUI, A, ICON, PANEL, esc, toast, perform, titleOf, setView, doSaveClose, openModal, closeModal, fav,
     renderMain: () => renderMain(), renderBoardIfShown,
   }).catch(e => console.error('Board failed to start', e));
   await refresh();
