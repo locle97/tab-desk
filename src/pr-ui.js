@@ -1,21 +1,24 @@
 // GitHub pull request badges on the board rows, dashboard cards, side panel and group details.
 // A group's PRs are its tabs on github.com/owner/repo/pull/N (any subpage), one badge each, the most
 // recently used first. The numbers come from the Claude Code helper's `gh` (Settings › General › GitHub),
-// one GraphQL read per PR, refreshed every few minutes and when the PR tab's favicon changes (GitHub swaps
-// it when CI finishes). Without gh a badge still shows the PR number and, from the favicon, CI.
+// one GraphQL read per PR. They update on their own: every 30 s while CI or Sonar runs, every 2 min
+// otherwise, and at once when a PR tab changes (GitHub updates an open PR page live: the favicon when CI
+// starts or finishes, the title when it's renamed or merged) or when you switch to a PR tab. Without gh a badge still shows the PR number and, from the favicon, CI.
 //
 // Stored in chrome.storage.local, so every Tab Desk page shares it:
 //   prBadges: { [owner/repo#N]: { data, at, error, errorAt } }   data: see lib/pr.js summarizePr
 
-import { parsePrUrl, prsOfTabs, summarizePr, faviconCi, ciShort, ciLine, sonarLine, sonarDetail, badgeTip } from './lib/pr.js';
+import { parsePrUrl, prsOfTabs, prTabChanges, summarizePr, faviconCi, ciShort, ciLine, sonarLine, sonarDetail, badgeTip } from './lib/pr.js';
 import * as AI from './lib/ai.js';
 
 const KEY = 'prBadges';
-const FRESH_MS = 5 * 60 * 1000;          // an open PR is read again after this
-const RUNNING_MS = 2 * 60 * 1000;        // ... or this, while its CI or Sonar is running
-const DONE_MS = 60 * 60 * 1000;          // a merged or closed PR
-const RETRY_MS = 5 * 60 * 1000;          // after a failed read
-const FAVICON_MS = 15 * 1000;            // a favicon change reads again once this passed
+const FRESH_MS = 2 * 60 * 1000;          // an open PR is read again after this
+const RUNNING_MS = 30 * 1000;            // ... or this, while its CI or Sonar is running
+const DONE_MS = 30 * 60 * 1000;          // a merged or closed PR
+const RETRY_MS = 2 * 60 * 1000;          // after a failed read
+const NUDGE_MS = 10 * 1000;              // a change on the PR's tab reads again once this passed
+const BACK_MS = 30 * 1000;               // coming back to Tab Desk reads PRs older than this
+const TICK_MS = 15 * 1000;               // how often the timers are looked at
 const KEEP_MS = 2 * 24 * 60 * 60 * 1000; // entries for PRs no tab has shown since are dropped
 const PARALLEL = 2;
 
@@ -25,7 +28,7 @@ let enabled = true;
 let native = false;
 let live = [];             // the open tabs' PRs, from the last notice()
 let runHere = true;        // this page reads PRs (the side panel leaves it to an open full page)
-const favicons = new Map(); // key -> last favicon seen, to spot CI finishing
+const tabSigs = new Map();  // key -> what its tabs showed last (favicon, title, active), to spot changes
 const inflight = new Set();
 const queue = [];
 let redrawTimer = null;
@@ -52,8 +55,13 @@ export async function initPr(c) {
     pump();
   });
   chrome.permissions?.onAdded?.addListener(() => { AI.hasNativeAccess().then(a => { native = a; pump(); }); });
-  setInterval(pump, 60 * 1000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) pump(); });
+  setInterval(pump, TICK_MS);
+  // Back on Tab Desk (or the side panel opened): anything a little old is read now.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    for (const p of live) if (Date.now() - lastTry(cache[p.key]) > BACK_MS) enqueue(p, true);
+    pump();
+  });
 }
 
 function redraw() { clearTimeout(redrawTimer); redrawTimer = setTimeout(() => ctx?.redraw(), 60); }
@@ -64,12 +72,10 @@ function redraw() { clearTimeout(redrawTimer); redrawTimer = setTimeout(() => ct
 export function notice(tabs, { run = true } = {}) {
   runHere = run;
   live = prsOfTabs(tabs);
-  for (const p of live) {
-    const before = favicons.get(p.key);
-    favicons.set(p.key, p.favIconUrl);
-    const e = cache[p.key];
-    // GitHub swaps the favicon when CI starts or finishes: read again soon, not in five minutes.
-    if (before !== undefined && before !== p.favIconUrl && faviconCi(p.favIconUrl) && e && Date.now() - lastTry(e) > FAVICON_MS) enqueue(p, true);
+  // A PR tab changed (CI finished, renamed, merged, reloaded) or you switched to it: read it now.
+  for (const key of prTabChanges(tabSigs, tabs)) {
+    const p = live.find(x => x.key === key);
+    if (p && Date.now() - lastTry(cache[key]) > NUDGE_MS) enqueue(p, true);
   }
   pump();
 }
@@ -90,7 +96,8 @@ function enqueue(p, force = false) {
   if (force || due(p)) queue.push(p);
 }
 
-function canRead() { return enabled && native && runHere && !document.hidden; }
+// A full page in a background tab still reads: the side panel leaves reading to it while it is open.
+function canRead() { return enabled && native && runHere; }
 
 function pump() {
   if (!canRead()) return;

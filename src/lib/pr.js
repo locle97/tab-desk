@@ -222,3 +222,36 @@ export function badgeTip(p, d, { error = '', at = 0, ago = null } = {}) {
   lines.push('Click a part to open it on GitHub.');
   return lines.join('\n');
 }
+
+/* ---------- live updates ---------- */
+
+/**
+ * What changed on the PR tabs since the last look, so a badge can be read again at once instead of on
+ * its timer. GitHub updates an open PR page live: its favicon when CI starts or finishes, its title when
+ * the PR is renamed or merged, and a push or a review reloads parts of it. A tab that finished loading
+ * with a new favicon or title, or that you just switched to, is a reason to read that PR now.
+ * prev: Map key -> { fav, title, active } from the last call (updated in place).
+ * Returns the keys to read now.
+ */
+export function prTabChanges(prev, tabs) {
+  const now = new Map();
+  for (const t of tabs || []) {
+    const p = parsePrUrl(t.url || t.pendingUrl);
+    if (!p) continue;
+    const cur = now.get(p.key) || { fav: '', title: '', active: false, loading: false };
+    if (t.favIconUrl) cur.fav = `${cur.fav}|${t.favIconUrl}`;
+    cur.title = `${cur.title}|${t.title || ''}`;
+    cur.active = cur.active || !!t.active;
+    cur.loading = cur.loading || t.status === 'loading';
+    now.set(p.key, cur);
+  }
+  const nudge = [];
+  for (const [key, cur] of now) {
+    const was = prev.get(key);
+    if (cur.loading) { if (was) now.set(key, { ...was, active: cur.active }); continue; } // judge it once it has loaded
+    if (was && (was.fav !== cur.fav || was.title !== cur.title || (cur.active && !was.active))) nudge.push(key);
+  }
+  prev.clear();
+  for (const [k, v] of now) prev.set(k, v);
+  return nudge;
+}

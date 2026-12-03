@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePrUrl, prsOfTabs, faviconCi, parseSonar, sonarOf, ciOf, threadsOf, summarizePr, ciShort, ciLine, sonarLine, badgeTip } from '../src/lib/pr.js';
+import { parsePrUrl, prsOfTabs, prTabChanges, faviconCi, parseSonar, sonarOf, ciOf, threadsOf, summarizePr, ciShort, ciLine, sonarLine, badgeTip } from '../src/lib/pr.js';
 import { ghArgs, trimGh, PR_BADGE_QUERY } from '../native-host/tab-desk-claude-host.mjs';
 
 test('parsePrUrl: any page of a PR, nothing else', () => {
@@ -164,4 +164,19 @@ test('helper: a badge reply keeps Sonar’s text and drops the rest', () => {
   assert.deepEqual(t.data.repository.pullRequest.comments.nodes.map(c => c.author.login), ['sonarqubecloud']);
   assert.ok(t.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes[0].body.length <= 401);
   assert.equal(summarizePr(t).sonar.issues, 3);
+});
+
+test('prTabChanges: read a PR again when its tab’s favicon or title changes, or you switch to it', () => {
+  const sigs = new Map();
+  const u = 'https://github.com/acme/web/pull/142';
+  const tab = (o = {}) => ({ id: 1, url: u, title: 'Fix login · Pull Request #142', favIconUrl: 'favicon-pending.svg', status: 'complete', active: false, ...o });
+  assert.deepEqual(prTabChanges(sigs, [tab(), { id: 2, url: 'https://example.com', title: 'x' }]), [], 'the first look only remembers');
+  assert.deepEqual(prTabChanges(sigs, [tab()]), [], 'nothing changed');
+  assert.deepEqual(prTabChanges(sigs, [tab({ favIconUrl: 'favicon-success.svg' })]), ['acme/web#142'], 'CI finished');
+  assert.deepEqual(prTabChanges(sigs, [tab({ favIconUrl: 'favicon-success.svg', title: 'Fix login (merged)' })]), ['acme/web#142'], 'renamed or merged');
+  assert.deepEqual(prTabChanges(sigs, [tab({ favIconUrl: 'favicon-success.svg', title: 'Fix login (merged)', active: true })]), ['acme/web#142'], 'you switched to it');
+  assert.deepEqual(prTabChanges(sigs, [tab({ favIconUrl: 'favicon-success.svg', title: 'Fix login (merged)', active: true })]), [], 'staying on it is no change');
+  assert.deepEqual(prTabChanges(sigs, [tab({ status: 'loading', favIconUrl: '', title: u, active: true })]), [], 'judged once loaded');
+  assert.deepEqual(prTabChanges(sigs, [tab({ favIconUrl: 'favicon-success.svg', title: 'Fix login (merged)', active: true })]), [], 'a reload that changed nothing');
+  assert.deepEqual(prTabChanges(sigs, [tab({ favIconUrl: 'favicon-failure.svg', title: 'Fix login (merged)', active: true })]), ['acme/web#142']);
 });
