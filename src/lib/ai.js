@@ -16,7 +16,6 @@ import {
   cloudReady, CLAUDE_CODE_HOST, claudeCodeRequest, claudeCodeError, addUsage,
 } from './ai-core.js';
 import { fieldPlanFor, foundAny, factsLine, fieldsBlock } from './fields.js';
-import { ghTarget, ghRequest, ghBlock } from './gh.js';
 import { JEV_URL, JEV_ORIGINS, jevThreshold, JEV_BUDGET, JEV_USD_PER_TOKEN, jevRequest, jevStageRequest, JEV_STAGE_VERDICTS, parseJev, jevError, reasonPrompt, stageReasonPrompt, reasonOf, notYetLine } from './jev.js';
 import { pageBlocks, stagePrompt, watchPrompt, parseVerdict, STAGE_SCHEMA, WATCH_SCHEMA, VERDICTS, WATCH_STATES } from './stage-ai.js';
 
@@ -921,33 +920,12 @@ export async function testJev(key) {
  * fresh, and a rule set to read the fields only leaves the page
  * text out. Then the signature is the fields alone, so a watcher wakes the AI only when they change.
  */
-/* ---------- GitHub through gh ---------- */
-// A pull request or Actions run tab is read with the GitHub CLI on this computer (through the Claude Code
-// helper) instead of from the page: every check, review and merge state, even ones the page folds away.
-// Quietly falls back to the page when the helper or gh isn't there, or gh fails.
+/* ---------- GitHub CLI ---------- */
+// The Claude Code helper can run `gh` on this computer. Watchers and stage checks don't use it (they read
+// the page); Settings › General › GitHub only checks that it's ready for features that will.
 
-const GH_RETRY_MS = 10 * 60 * 1000;
-let ghDownUntil = 0;     // the helper is missing, too old or gh isn't set up: don't ask again until then
-
-/** The gh block for this address, or null (not a GitHub PR/run, gh off or not available). */
-async function ghRead(url, settings) {
-  const target = settings?.ghCli ? ghTarget(url) : null;
-  if (!target || Date.now() < ghDownUntil) return null;
-  if (!(await hasNativeAccess())) return null;
-  try {
-    const r = await askHelper(ghRequest(target), { timeout: 90000 });
-    if (r?.ok && r.data) return ghBlock(target, r.data);
-    // An old helper answers "unknown request"; no gh or no sign-in won't fix itself in a minute.
-    if (['bad-request', 'no-gh', 'gh-auth'].includes(r?.code)) ghDownUntil = Date.now() + GH_RETRY_MS;
-  } catch {
-    ghDownUntil = Date.now() + GH_RETRY_MS;
-  }
-  return null;
-}
-
-/** Check that the helper can run gh: { gh: version } or throws AiError. Clears the back-off. */
+/** Check that the helper can run gh: { gh: version } or throws AiError. */
 export async function testGh() {
-  ghDownUntil = 0;
   const ping = await askHelper({ type: 'ping' }, { timeout: 40000 });
   if (!ping || !('gh' in ping)) throw new AiError('The Claude Code helper is too old for gh. Run its install script again (Install the helper, under Claude Code).', 'host');
   if (!ping.gh) throw new AiError('The helper can’t find the GitHub CLI (`gh`). Install it from cli.github.com, run `gh auth login`, then run the helper’s install script again.', 'no-gh');
@@ -963,11 +941,7 @@ async function promptPages(tabs, { withText, access, settings = null }) {
     const p = { title: t.title || '', url, summary: ins?.summary || '' };
     const rule = settings ? watchRuleFor(settings, url) : null;
     if (rule && (rule.instructions || rule.watch)) p.rule = { pattern: rule.pattern, instructions: rule.instructions, watch: rule.watch };
-    const gh = withText ? await ghRead(url, settings) : null;
-    if (gh) {
-      p.gh = gh;
-      p.sig = `gh${fnv(gh)}`;
-    } else if (withText && access) {
+    if (withText && access) {
       const plan = settings ? fieldPlanFor(settings, url) : null;
       const page = await extractTab(t, { access, fields: plan?.fields });
       const found = !!(plan && page.fields && foundAny(plan.fields, page.fields));
@@ -996,7 +970,7 @@ export async function stageCheck(group, { stage, next, history = '', lastSig = '
   const tabs = [...group.tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0)).slice(0, MAX_GROUP_TABS);
   // Jev reads the page text (you agreed to that when you turned it on); your engine gets it only with its own consent.
   const read = await promptPages(tabs, { withText: consent || !!jevKey, access, settings: st.settings });
-  const pages = consent ? read : read.map(({ text, gh, fields, states, ...p }) => p);
+  const pages = consent ? read : read.map(({ text, fields, states, ...p }) => p);
   // Same pages, same stage, same decisions as last time: the last answer still holds, with no call at all.
   const sig = fnv(JSON.stringify([stage.label, stage.exit, next, String(history).replace(/\d+ (min|h) ago/g, ''), read.map(p => [p.url, p.title, p.sig || p.unreadable || p.summary || ''])]));
   if (lastSig && sig === lastSig && previous && VERDICTS.includes(previous.verdict)) return { verdict: previous.verdict, reason: previous.reason || '', at: Date.now(), engine: previous.engine || engine, sig, unchanged: true };

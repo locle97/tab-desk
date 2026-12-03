@@ -1080,8 +1080,7 @@ export async function openAiSettings(opts = {}) {
       </div>`).join('')}
 
       <h3>GitHub</h3>
-      <label class="ai-check"><input type="checkbox" id="aiGhCli" ${s.ghCli ? 'checked' : ''}><span>Read pull requests and Actions runs with the GitHub CLI when watching</span></label>
-      <p class="ai-muted ai-small ai-indent">Watchers and stage checks on a <code>github.com/…/pull/…</code> or <code>…/actions/runs/…</code> tab ask <code>gh</code> on this computer instead of reading the page: every check, review and merge state, and the failed log of a run. Uses the Claude Code helper above (install it even if you don’t use Claude Code) and your <code>gh auth login</code>. Falls back to the page when <code>gh</code> isn’t there.</p>
+      <p class="ai-muted ai-small">Tab Desk can use the GitHub CLI (<code>gh</code>) on this computer through the Claude Code helper above (install it even if you don’t use Claude Code) and your <code>gh auth login</code>. Watchers and stage checks read GitHub pages like any other page.</p>
       <div class="ai-status-line"><span class="ai-dot unavailable" id="ghDot"></span><span id="ghMsg">Press Test gh to check the helper and the GitHub CLI.</span><button class="btn sm" id="ghTest" type="button">Test gh</button></div>
 
       <h3>Watch and stage checks</h3>
@@ -1319,7 +1318,7 @@ export async function openAiSettings(opts = {}) {
         if (!(await granted)) throw new Error('Chrome didn’t allow Tab Desk to talk to the helper. Press Test gh again and choose Allow.');
         const r = await AI.testGh();
         dot.className = 'ai-dot available';
-        msg.innerHTML = `<span class="ai-ok">Ready.</span> ${esc(r.gh)}. Run <code>gh auth status</code> in a terminal if checks say it isn’t signed in.`;
+        msg.innerHTML = `<span class="ai-ok">Ready.</span> ${esc(r.gh)}. Run <code>gh auth status</code> in a terminal to check it’s signed in.`;
       } catch (err) {
         dot.className = 'ai-dot unavailable';
         msg.innerHTML = `<span class="ai-bad">${esc(err.message)}</span>`;
@@ -1336,7 +1335,7 @@ export async function openAiSettings(opts = {}) {
       const ccModel = $b('#aiModel-claudecode').value.trim() || DEFAULT_CLAUDE_CODE_MODEL;
       if (!CLAUDE_CODE_MODEL_RE.test(ccModel)) { ctx.toast('The Claude Code model name can only have letters, numbers, dots, dashes and colons.'); return; }
       // Claude Code needs the native messaging permission. Ask inside the click, before any await.
-      const native = cloud === 'claudecode' || ($b('#aiGhCli').checked && !state.settings.ghCli) ? AI.requestNativeAccess() : Promise.resolve(true);
+      const native = cloud === 'claudecode' ? AI.requestNativeAccess() : Promise.resolve(true);
       const newKeys = { gemini: $b('#aiKey-gemini').value.trim(), claude: $b('#aiKey-claude').value.trim() };
       const changed = c => newKeys[c] !== keys[c];
       // Ask for the API hosts of new keys inside the click, before any await.
@@ -1398,7 +1397,6 @@ export async function openAiSettings(opts = {}) {
         groups,
         rules: rulesOut.filter(r => r.pattern && (r.instructions || r.fields || r.watch)).map(({ el, ...r }) => r),
         presets: $b('#aiPresets').checked,
-        ghCli: $b('#aiGhCli').checked,
         watchJudge: judge,
         jevConfidence: $b('#aiJevConf').value === '' ? state.settings.jevConfidence : +$b('#aiJevConf').value,
         ...Object.fromEntries(KEY_CLOUDS.filter(changed).map(c => [consentKey(c), 0])),

@@ -28,9 +28,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   claudeCodeConsentAt: 0,   // agreed to send page content to Anthropic through Claude Code
   pageAccessDeclined: false,
   presets: true,           // use the built-in page fields (GitHub) where no rule of yours has fields
-  ghCli: true,
   jevConfidence: 60,      // percent: below it, the full AI check decides instead of Jev
-  watchJudge: 'ai',        // who decides a watch check: 'ai' (your engine) or 'jev' (TypeSafe's Jev classifies, your engine writes the reason)             // watchers and stage checks read GitHub pull requests and Actions runs with gh, through the helper, when it's installed
+  watchJudge: 'ai',        // who decides a watch check: 'ai' (your engine) or 'jev' (TypeSafe's Jev classifies, your engine writes the reason)
 });
 
 export function normalizeSettings(s) {
@@ -48,7 +47,7 @@ export function normalizeSettings(s) {
   delete out.length;
   out.keepLoaded = out.keepLoaded === true;
   out.presets = out.presets !== false;
-  out.ghCli = out.ghCli !== false;
+  delete out.ghCli; // watchers used to read GitHub with gh; they read the page now
   if (out.watchJudge !== 'jev') out.watchJudge = 'ai';
   out.jevConfidence = Math.round(Number(out.jevConfidence));
   if (!Number.isFinite(out.jevConfidence)) out.jevConfidence = DEFAULT_SETTINGS.jevConfidence;

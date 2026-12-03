@@ -764,36 +764,28 @@ try {
   assert.doesNotMatch(wText, /Long discussion/, 'the page text is left out');
   step('a watcher follows the page rule: its watch words, fresh page fields, and only the fields when the rule says so');
 
-  // A GitHub pull request tab is read with gh (through the helper) instead of the page.
+  // Test gh in Settings checks the helper can run the GitHub CLI; a watched pull request is still read from the page.
   await ctx.route('https://github.com/**', r => r.fulfill({ contentType: 'text/html', body: '<title>Fix login · Pull Request #42</title><p>FAKE-GH-PAGE text from the page</p>' }));
   const prPage = await ctx.newPage();
   await prPage.goto('https://github.com/acme/web/pull/42');
   await page.bringToFront();
   await page.click('#settingsBtn');
   await page.click('[role=tab][data-tab=general]');
-  assert.equal(await page.isChecked('#aiGhCli'), true, 'gh is on by default');
+  assert.equal(await page.$('#aiGhCli'), null, 'no switch to read GitHub with gh when watching');
   await page.click('#ghTest');
   await page.waitForFunction(() => /Ready\. gh version 9\.9\.9/.test(document.querySelector('#ghMsg')?.textContent || ''), null, { timeout: 20000 });
   if (SHOTS) { await page.locator('#ghTest').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'ai-settings-gh.png') }); }
   await page.click('[data-m=cancel]');
-  const ghWatch = () => page.evaluate(async () => {
+  const ghText = await page.evaluate(async () => {
     const AI = await import('./lib/ai.js');
     const [t] = await chrome.tabs.query({ url: 'https://github.com/acme/web/pull/42' });
     await AI.watchCheck({ name: 'Login', guide: 'All checks pass.', tabs: [t] }).catch(() => {});
     return (await window.tabDeskAiLog()).findLast(e => e.kind === 'watch')?.user || '';
   });
-  let ghText = await ghWatch();
-  assert.match(ghText, /Read from GitHub with the gh CLI[^\n]*\n<github>\nPull request #42 "Fix login from gh" by alice: open, ready for review/);
-  assert.match(ghText, /Checks: 2 in all, 0 passed, 1 failed, 1 running or waiting/);
-  assert.match(ghText, /- codecov\/patch: failed\n- e2e: running/);
-  assert.doesNotMatch(ghText, /FAKE-GH-PAGE/, 'gh replaces the page text');
-  await page.evaluate(async () => { const AI = await import('./lib/ai.js'); await AI.saveSettings({ ghCli: false }); });
-  ghText = await ghWatch();
-  assert.match(ghText, /FAKE-GH-PAGE/, 'with gh off, the watcher reads the page');
-  assert.doesNotMatch(ghText, /<github>/);
-  await page.evaluate(async () => { const AI = await import('./lib/ai.js'); await AI.saveSettings({ ghCli: true }); });
+  assert.match(ghText, /FAKE-GH-PAGE/, 'the watcher reads the pull request page');
+  assert.doesNotMatch(ghText, /<github>|Fix login from gh/, 'gh is not asked for watch checks');
   await prPage.close();
-  step('a watched GitHub pull request is read with the gh CLI through the helper (Test gh in Settings), or from the page when gh is off');
+  step('Test gh in Settings reaches the GitHub CLI through the helper; a watched GitHub pull request is read from the page');
 
   // Jev classifies watch checks; the AI engine only writes the reason once a state is decided.
   await page.click('#settingsBtn');
