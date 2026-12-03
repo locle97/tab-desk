@@ -33,6 +33,13 @@ const a = process.argv.slice(2);
 if (a[0] === '--version') { console.log('gh version 9.9.9 (fake)'); process.exit(0); }
 appendFileSync(${JSON.stringify(CALLS)}, a.join(' ').slice(0, 40) + '\\n');
 const s = JSON.parse(readFileSync(${JSON.stringify(STATE)}, 'utf8'));
+if (a[0] === 'run' && a[1] === 'view') {
+  if (a.includes('--log-failed')) { console.log('build\\tRun tests\\t2026-12-03T10:00:00.0000000Z FAIL limiter.test.ts'); process.exit(0); }
+  const done = s.run !== 'running';
+  console.log(JSON.stringify({ databaseId: 77, number: 9, attempt: 1, workflowName: 'CI', displayTitle: 'Fix login', status: done ? 'completed' : 'in_progress', conclusion: done ? s.run : '', url: 'https://github.com/acme/web/actions/runs/77',
+    jobs: [{ databaseId: 1, name: 'build', status: 'completed', conclusion: 'success', steps: [] }, { databaseId: 2, name: 'test', status: done ? 'completed' : 'in_progress', conclusion: done ? s.run : '', steps: [{ name: 'Run tests', status: done ? 'completed' : 'in_progress', conclusion: done ? s.run : '' }] }] }));
+  process.exit(0);
+}
 const check = (name, conclusion) => ({ __typename: 'CheckRun', name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion });
 console.log(JSON.stringify({ data: { repository: { pullRequest: {
   number: 142, title: 'Fix login', url: 'https://github.com/acme/web/pull/142', state: 'OPEN', isDraft: false, author: { login: 'loc' }, headRefName: 'fix', baseRefName: 'main',
@@ -47,7 +54,7 @@ chmodSync(GH, 0o755);
 const HOST = join(tmp, 'host');
 writeFileSync(HOST, `#!/bin/sh\nexport TABDESK_GH="${GH}"\nexec "${process.execPath}" "${join(ROOT, 'native-host', 'tab-desk-claude-host.mjs')}" "$@"\n`);
 chmodSync(HOST, 0o755);
-setState({ ci: null, threads: 1 });
+setState({ ci: null, threads: 1, run: 'running' });
 
 const UDD = join(tmp, 'profile');
 const ctx = await chromium.launchPersistentContext(UDD, {
@@ -67,44 +74,60 @@ try {
 
   const pr = await ctx.newPage();
   await pr.goto('https://github.com/acme/web/pull/142');
+  const runTab = await ctx.newPage();
+  await runTab.goto('https://github.com/acme/web/actions/runs/77');
   const page = await ctx.newPage();
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(`chrome-extension://${extId}/dashboard.html`);
   await page.evaluate(async () => {
     const [t] = await chrome.tabs.query({ url: 'https://github.com/acme/web/pull/142' });
-    const g = await chrome.tabs.group({ tabIds: [t.id] });
+    const [r] = await chrome.tabs.query({ url: 'https://github.com/acme/web/actions/runs/77' });
+    const g = await chrome.tabs.group({ tabIds: [t.id, r.id] });
     await chrome.tabGroups.update(g, { title: 'Login fix', color: 'blue' });
   });
-  const ci = () => page.$eval('.b-row .prb .ci', b => b.className).catch(() => '');
-  const cm = () => page.$eval('.b-row .prb .cm', b => b.textContent.trim()).catch(() => '');
+  const ci = () => page.$eval('.b-row .prb:not(.run) .ci', b => b.className).catch(() => '');
+  const cm = () => page.$eval('.b-row .prb:not(.run) .cm', b => b.textContent.trim()).catch(() => '');
 
-  await page.waitForSelector('.b-row .prb:not(.bare)', { timeout: 30000 }).catch(async e => { console.log(await page.$eval('.b-row .prb', b => b.title).catch(() => 'no badge')); throw e; });
+  await page.waitForSelector('.b-row .prb:not(.run):not(.bare)', { timeout: 30000 }).catch(async e => { console.log(await page.$eval('.b-row .prb', b => b.title).catch(() => 'no badge')); throw e; });
   assert.match(await ci(), /\brun\b/);
   assert.equal(await cm(), '1');
   step('the badge reads its PR through the helper on its own (CI running, 1 comment)');
 
   // CI finishes: GitHub swaps the PR page's favicon live. The badge follows within seconds, no Refresh.
-  setState({ ci: 'FAILURE', threads: 1 });
+  setState({ ci: 'FAILURE', threads: 1, run: 'running' });
   await page.waitForTimeout(11000); // past the 10 s guard after the first read
   const t0 = Date.now();
   fav = 'failure';
   await pr.evaluate(() => { document.querySelector('link[rel=icon]').href = 'https://github.githubassets.com/favicons/favicon-failure.svg'; });
-  await page.waitForFunction(() => document.querySelector('.b-row .prb .ci')?.classList.contains('fail'), null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelector('.b-row .prb:not(.run) .ci')?.classList.contains('fail'), null, { timeout: 15000 });
   const took = Date.now() - t0;
   assert.ok(took < 8000, `followed the favicon in ${took} ms, not on the 30 s timer`);
   step(`CI finished on GitHub: the badge turned red ${(took / 1000).toFixed(1)} s later, without Refresh`);
 
   // A new review comment; you switch to the PR tab (Tab Desk goes to the background) and it still updates.
-  setState({ ci: 'FAILURE', threads: 3 });
+  setState({ ci: 'FAILURE', threads: 3, run: 'running' });
   await page.waitForTimeout(10500);
   const t1 = Date.now();
   await pr.bringToFront();
-  await page.waitForFunction(() => document.querySelector('.b-row .prb .cm')?.textContent.trim() === '3', null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelector('.b-row .prb:not(.run) .cm')?.textContent.trim() === '3', null, { timeout: 15000 });
   step(`switching to the PR tab read it again: 3 comments ${((Date.now() - t1) / 1000).toFixed(1)} s later, with Tab Desk in the background`);
 
+  // The Actions run: running, then it fails; the run page's favicon swaps and the badge follows.
+  await page.bringToFront();
+  await page.waitForFunction(() => document.querySelector('.b-row .prb.run .ci')?.classList.contains('run'), null, { timeout: 30000 });
+  setState({ ci: 'FAILURE', threads: 3, run: 'failure' });
+  await page.waitForTimeout(10500);
+  const t2 = Date.now();
+  await runTab.evaluate(() => { document.querySelector('link[rel=icon]').href = 'https://github.githubassets.com/favicons/favicon-failure.svg'; });
+  await page.waitForFunction(() => document.querySelector('.b-row .prb.run .ci')?.classList.contains('fail'), null, { timeout: 15000 });
+  const tookRun = Date.now() - t2;
+  assert.ok(tookRun < 8000, `run followed in ${tookRun} ms`);
+  assert.match(await page.$eval('.b-row .prb.run', b => b.title), /Failed: test \(Run tests\)/);
+  step(`the Actions run failed: its badge turned red ${(tookRun / 1000).toFixed(1)} s after the run page changed`);
+
   const calls = readFileSync(CALLS, 'utf8').trim().split('\n');
-  assert.ok(calls.every(c => c.startsWith('api graphql')), 'only the fixed badge query runs');
-  assert.ok(calls.length <= 5, `${calls.length} reads, not a flood`);
+  assert.ok(calls.every(c => c.startsWith('api graphql') || c.startsWith('run view 77')), 'only the fixed reads run');
+  assert.ok(calls.length <= 12, `${calls.length} reads, not a flood`);
   step(`${calls.length} gh reads in all`);
   assert.deepEqual(errors, []);
   step('no page errors');

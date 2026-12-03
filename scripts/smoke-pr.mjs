@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { summarizePr, prKey } from '../src/lib/pr.js';
+import { summarizeRun, parseActionsUrl } from '../src/lib/run.js';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -42,6 +43,7 @@ const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 't
 await ctx.route('https://github.githubassets.com/**', r => r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"/></svg>' }));
 await ctx.route('https://github.com/**', r => {
   const u = new URL(r.request().url());
+  if (u.pathname.includes('/actions/')) return r.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset="utf-8"><title>${u.pathname.includes('workflows') ? 'Deploy · Workflow runs' : 'Fix login redirect · acme/api@abc'} · GitHub</title><link rel="icon" href="${FAV(u.pathname.includes('workflows') ? 'pending' : 'failure')}"><h1>${u.pathname}</h1>` });
   const m = /^\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(u.pathname);
   const k = m ? `${m[1]}#${m[2]}` : '';
   const p = PRS[k];
@@ -81,15 +83,28 @@ const data = {
   'acme/infra#63': raw('acme/infra#63', { isDraft: true, checks: [check('plan', null)] }),
 };
 const now = Date.now();
+const RUN_URL = 'https://github.com/acme/api/actions/runs/9001';
+const WF_URL = 'https://github.com/acme/infra/actions/workflows/deploy.yml?query=branch%3Amain';
+const job = (id, name, status, conclusion, steps = []) => ({ databaseId: id, name, status, conclusion, steps });
+const runs = {
+  [RUN_URL]: { databaseId: 9001, number: 412, attempt: 1, workflowName: 'CI', displayTitle: 'Token bucket rate limiter', event: 'pull_request', headBranch: 'feat/rate-limit', status: 'completed', conclusion: 'failure',
+    url: RUN_URL, createdAt: new Date(Date.now() - 20 * 60e3).toISOString(), jobs: [job(1, 'build', 'completed', 'success'), job(2, 'unit', 'completed', 'success'),
+      job(3, 'integration (redis 7)', 'completed', 'failure', [{ name: 'Start Redis', conclusion: 'success' }, { name: 'Run integration tests', conclusion: 'failure' }]), job(4, 'lint', 'completed', 'success')],
+    failedLog: 'FAIL test/limiter.int.test.ts\n  ● refills after the window\n    expect(received).toBe(expected)\n    Expected: 10\n    Received: 9\nTests: 1 failed, 41 passed, 42 total' },
+  [WF_URL]: { databaseId: 9100, number: 88, attempt: 1, workflowName: 'Deploy', displayTitle: 'Upgrade Node to 24', event: 'push', headBranch: 'main', status: 'in_progress', conclusion: '',
+    url: 'https://github.com/acme/infra/actions/runs/9100', createdAt: new Date(Date.now() - 4 * 60e3).toISOString(), jobs: [job(1, 'build image', 'completed', 'success'), job(2, 'migrate', 'completed', 'success'),
+      job(3, 'deploy staging', 'in_progress', '', [{ name: 'kubectl rollout', status: 'in_progress' }]), job(4, 'deploy production', 'queued', '')] },
+};
 const prBadges = Object.fromEntries(Object.entries(data).map(([k, r]) => { const [repo, n] = k.split('#'); return [prKey(repo, +n), { data: summarizePr(r, now - 120e3), at: now - 120e3 }]; }));
+for (const [u, r] of Object.entries(runs)) prBadges[parseActionsUrl(u).key] = { data: summarizeRun(r, now - 30e3), at: now - 30e3 };
 
 try {
   const groups = [
     { title: 'Checkout redesign', color: 'blue', stage: 'review', urls: [url('acme/web#142'), 'https://preview.acme.dev/checkout', url('acme/web#150') + '/files'] },
-    { title: 'Rate limiter', color: 'orange', stage: 'review', urls: [url('acme/api#147'), url('acme/api#147') + '/checks'] },
+    { title: 'Rate limiter', color: 'orange', stage: 'review', urls: [url('acme/api#147'), url('acme/api#147') + '/checks', RUN_URL + '/job/3'] },
     { title: 'Incident 4821', color: 'red', stage: 'test', urls: ['https://status.acme.dev/incident'] },
     { title: 'Invoice export', color: 'green', stage: 'test', urls: [url('acme/web#138')] },
-    { title: 'Platform upgrade', color: 'purple', stage: 'build', urls: [url('acme/infra#62'), url('acme/infra#61'), url('acme/infra#63'), url('acme/web#138') + '/commits'] },
+    { title: 'Platform upgrade', color: 'purple', stage: 'build', urls: [url('acme/infra#62'), url('acme/infra#61'), url('acme/infra#63'), url('acme/web#138') + '/commits', WF_URL] },
   ];
   for (const g of groups) for (const u of g.urls) { const p = await ctx.newPage(); await p.goto(u); }
   const page = await ctx.newPage();
@@ -118,12 +133,16 @@ try {
   assert.equal((await page.textContent(`${brow('Checkout redesign')} .prb:has(.num:text("#142")) .sq`)).trim(), '3');
   assert.equal((await page.textContent(`${brow('Checkout redesign')} .prb:has(.num:text("#142")) .cm`)).trim(), '4', 'resolved threads don’t count');
   assert.equal(await page.locator(`${brow('Checkout redesign')} .prb:has(.num:text("#150")) .sq`).count(), 0, 'no Sonar check, no Sonar part');
-  assert.equal(await page.locator(`${brow('Rate limiter')} .prb`).count(), 1, 'two tabs on one PR, one badge');
+  assert.equal(await page.locator(`${brow('Rate limiter')} .prb:not(.run)`).count(), 1, 'two tabs on one PR, one badge');
   assert.equal(await page.locator(`${brow('Incident 4821')} .prb`).count(), 0, 'no PR, no badge');
   assert.equal(await page.locator(`${brow('Invoice export')} .prb .ci`).count(), 0, 'a merged PR drops CI');
-  assert.equal(await page.locator(`${brow('Platform upgrade')} .prb`).count(), 2);
+  assert.equal(await page.locator(`${brow('Platform upgrade')} .prb:not(.run)`).count(), 2);
   assert.equal((await page.textContent(`${brow('Platform upgrade')} .prb-more`)).trim(), '+2 PRs');
   assert.match(await page.getAttribute(`${brow('Checkout redesign')} .prb:has(.num:text("#142"))`, 'title'), /CI: 2 of 9 checks failed[\s\S]*Sonar: 3 new issues · quality gate passed[\s\S]*4 unresolved comments: mai-t \(3\), copilot/);
+  // Actions: a run tab gets that run's badge, a workflow page its latest run's.
+  assert.match(await page.textContent(`${brow('Rate limiter')} .prb.run`), /CI#412\s*1 failed/);
+  assert.match(await page.textContent(`${brow('Platform upgrade')} .prb.run`), /Deploy#88\s*2\/4/);
+  assert.match(await page.getAttribute(`${brow('Rate limiter')} .prb.run`, 'title'), /Failed: integration \(redis 7\) \(Run integration tests\)/);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'pr-board.png') });
   step('board rows show a badge per PR, +N past three, nothing without a PR');
 
@@ -138,19 +157,26 @@ try {
   if (SHOTS) { await page.locator('.b-detail').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'pr-board-card.png') }); }
   step('the opened card lists each PR: failed checks, Sonar, unresolved comments');
 
+  // The Rate limiter card lists its run: the failed job, its step and the log's end.
+  await page.click(`${brow('Rate limiter')} .b-name`);
+  await page.waitForSelector('.b-detail .prd .prd-log');
+  assert.match(await page.textContent('.b-detail'), /Workflow run[\s\S]*integration \(redis 7\)Run integration tests/);
+  if (SHOTS) { await page.click('.b-detail .prd-log summary'); await page.locator('.b-detail .prd-log').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'run-card.png') }); }
+  step('Actions: run and workflow badges, and the run in the card with its failed step and log');
+
   // "+2 PRs" opens the card, where all four are listed.
   await page.click(`${brow('Platform upgrade')} .prb-more`);
-  await page.waitForFunction(() => document.querySelectorAll('.b-detail .prd').length === 4);
+  await page.waitForFunction(() => document.querySelectorAll('.b-detail .prd').length === 5, null, { timeout: 5000 });
   step('+N PRs opens the card with every PR');
 
   // Clicking CI opens the checks page next to the PR tab, in its group.
   const before = await page.evaluate(() => chrome.tabs.query({}).then(t => t.length));
-  await page.click(`${brow('Rate limiter')} .prb .ci`);
+  await page.click(`${brow('Rate limiter')} .prb:not(.run) .ci`);
   await page.waitForFunction(async n => (await chrome.tabs.query({})).length >= n, before);
   const checksTab = await page.evaluate(async () => (await chrome.tabs.query({ url: 'https://github.com/acme/api/pull/147/checks' })).length);
   assert.equal(checksTab, 1, 'an open tab on the checks page is switched to, not opened twice');
   await page.bringToFront();
-  await page.click(`${brow('Rate limiter')} .prb .cm`);
+  await page.click(`${brow('Rate limiter')} .prb:not(.run) .cm`);
   await page.waitForFunction(async () => (await chrome.tabs.query({ url: 'https://github.com/acme/api/pull/147/files' })).length === 1);
   const filesTab = await page.evaluate(async () => { const [t] = await chrome.tabs.query({ url: 'https://github.com/acme/api/pull/147/files' }); const g = await chrome.tabGroups.get(t.groupId); return g.title; });
   assert.equal(filesTab, 'Rate limiter', 'a new PR page opens in the PR’s group');

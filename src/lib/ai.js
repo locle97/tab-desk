@@ -943,6 +943,18 @@ export async function readPrBadge(repo, number, { signal } = {}) {
   throw new AiError(reply?.message || 'The helper couldn’t read that pull request.', reply?.code || 'other');
 }
 
+/**
+ * Read an Actions run, or a workflow's latest run, for its badge through the helper's gh: status, jobs
+ * and steps, and the failed log's tail. p: { kind: 'run', repo, run } | { kind: 'workflow', repo, file, branch }.
+ */
+export async function readRunBadge(p, { signal } = {}) {
+  const msg = p.kind === 'workflow' ? { type: 'gh', kind: 'workflow', repo: p.repo, file: p.file, branch: p.branch || '' } : { type: 'gh', kind: 'run', repo: p.repo, run: p.run };
+  const reply = await askHelper(msg, { signal, timeout: 90000 });
+  if (reply?.ok) return reply.data;
+  if (reply?.code === 'bad-request') throw new AiError('The Claude Code helper is too old for workflow badges. Run its install script again.', 'host');
+  throw new AiError(reply?.message || 'The helper couldn’t read that run.', reply?.code || 'other');
+}
+
 async function promptPages(tabs, { withText, access, settings = null }) {
   await loadInsights();
   const out = [];

@@ -11,6 +11,7 @@
 //            { id, type: 'gh', kind: 'pr', repo: 'owner/name', number }   (a pull request, through the GitHub CLI)
 //            { id, type: 'gh', kind: 'run', repo: 'owner/name', run }     (an Actions run, with the failed log's tail)
 //            { id, type: 'gh', kind: 'badge', repo: 'owner/name', number } (a PR's checks, Sonar and review threads, for its badge)
+//            { id, type: 'gh', kind: 'workflow', repo, file: 'ci.yml', branch? }  (a workflow's latest run, read like a run)
 // Responses: { id, ok: true, version, claude: { path, version }, gh: { path, version } | null }  (ping)
 //            { id, ok: true, data }                                        (gh: what `gh … --json` printed, trimmed)
 //            { id, ok: true, text, model, usage }                          (prompt)
@@ -27,7 +28,7 @@ import { join, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.2.0';
+export const VERSION = '1.3.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -160,6 +161,8 @@ async function ping() {
 // from the request as they are.
 
 const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+const WORKFLOW_FILE_RE = /^[A-Za-z0-9_.-]{1,100}\.ya?ml$/i;
+const BRANCH_RE = /^[A-Za-z0-9_./-]{1,200}$/;
 const GH_TIMEOUT_MS = 40000;
 export const PR_FIELDS = ['number', 'title', 'url', 'state', 'isDraft', 'author', 'baseRefName', 'headRefName', 'mergeable', 'mergeStateStatus',
   'reviewDecision', 'reviewRequests', 'latestReviews', 'statusCheckRollup', 'comments', 'labels', 'mergedAt', 'mergedBy', 'closedAt', 'updatedAt',
@@ -188,6 +191,11 @@ export function ghArgs(msg) {
   if (msg.kind === 'badge' && /^\d{1,10}$/.test(String(msg.number))) {
     const [owner, name] = repo.split('/');
     return ['api', 'graphql', '-f', `query=${PR_BADGE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${Number(msg.number)}`];
+  }
+  if (msg.kind === 'workflow' && WORKFLOW_FILE_RE.test(String(msg.file))) {
+    const branch = String(msg.branch || '');
+    if (branch && (!BRANCH_RE.test(branch) || branch.includes('..') || branch.startsWith('-'))) return null;
+    return ['run', 'list', '-R', repo, '--workflow', String(msg.file), ...(branch ? ['--branch', branch] : []), '--limit', '1', '--json', 'databaseId'];
   }
   if (msg.kind === 'run' && /^\d{1,20}$/.test(String(msg.run))) return ['run', 'view', String(msg.run), '-R', repo, '--json', RUN_FIELDS.join(',')];
   return null;
@@ -264,6 +272,12 @@ async function ghRead(msg) {
   if (r.code !== 0) return { ok: false, ...classifyGh(r.err || r.out) };
   let d;
   try { d = JSON.parse(r.out); } catch { return { ok: false, code: 'other', message: 'gh printed something that isn’t JSON.' }; }
+  // A workflow page shows its latest run: read that run like any other.
+  if (msg.kind === 'workflow') {
+    const id = Array.isArray(d) ? d[0]?.databaseId : null;
+    if (!id) return { ok: false, code: 'gh-not-found', message: 'This workflow has no runs yet.' };
+    return ghRead({ kind: 'run', repo: msg.repo, run: String(id) });
+  }
   const data = trimGh(msg.kind, d);
   if (msg.kind === 'run' && /failure|timed_out/i.test(String(d.conclusion || ''))) {
     const log = await run(gh, ['run', 'view', String(msg.run), '-R', String(msg.repo), '--log-failed'], { timeout: GH_TIMEOUT_MS, cwd });
