@@ -932,6 +932,17 @@ export async function testGh() {
   return { gh: ping.gh.version };
 }
 
+/**
+ * Read one pull request for its badge through the helper's gh: checks, Sonar's check and review threads.
+ * Returns what `gh api graphql` printed (see lib/pr.js summarizePr), or throws AiError.
+ */
+export async function readPrBadge(repo, number, { signal } = {}) {
+  const reply = await askHelper({ type: 'gh', kind: 'badge', repo, number }, { signal, timeout: 60000 });
+  if (reply?.ok) return reply.data;
+  if (reply?.code === 'bad-request') throw new AiError('The Claude Code helper is too old for PR badges. Run its install script again.', 'host');
+  throw new AiError(reply?.message || 'The helper couldn’t read that pull request.', reply?.code || 'other');
+}
+
 async function promptPages(tabs, { withText, access, settings = null }) {
   await loadInsights();
   const out = [];

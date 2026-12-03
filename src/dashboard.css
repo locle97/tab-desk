@@ -972,3 +972,80 @@ p.b-dim { margin: 0; }
 @media (hover: none) { .b-tabwatch { opacity: 1; } }
 .board.cols .b-tab-line .dom, body.panel .b-tab-line .dom { display: none; }
 .board.cols .b-tab-sum { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+/* ---------- GitHub PR badges (pr-ui.js) ---------- */
+/* One segmented badge per PR: number, CI, Sonar issues, unresolved comments. CI is the only filled part. */
+.prbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.prb { --pr-ok: var(--g-green); --pr-bad: var(--g-red); --pr-warn: #b26a00; --pr-merged: #8250df; --pr-acc: var(--focus);
+  display: inline-flex; align-items: stretch; height: 22px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--line); background: var(--surface);
+  font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; overflow: hidden; flex: none; max-width: 100%; }
+:root[data-theme="dark"] .prb { --pr-warn: #fdd663; --pr-merged: #c297ff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .prb { --pr-warn: #fdd663; --pr-merged: #c297ff; } }
+.prb:hover { box-shadow: inset 0 0 0 1px var(--faint); }
+.prb-p { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border: 0; background: transparent; color: inherit; font: inherit; line-height: 1; cursor: pointer; }
+.prb-p + .prb-p { box-shadow: inset 1px 0 0 var(--line); }
+.prb-p:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.prb-p:focus-visible { outline-offset: -2px; }
+.prb svg { width: 12px; height: 12px; flex: none; }
+.prb .num { color: var(--ink); }
+.prb .pr.open svg { color: var(--pr-ok); }
+.prb .pr.draft svg { color: var(--faint); }
+.prb .pr.merged, .prb .pr.merged svg { color: var(--pr-merged); }
+.prb .pr.closed svg { color: var(--pr-bad); }
+.prb .ci.pass { color: var(--pr-ok); background: color-mix(in srgb, var(--pr-ok) 13%, transparent); }
+.prb .ci.fail { color: var(--pr-bad); background: color-mix(in srgb, var(--pr-bad) 13%, transparent); }
+.prb .ci.run { color: var(--pr-warn); background: color-mix(in srgb, var(--pr-warn) 14%, transparent); }
+.prb .ci.none { color: var(--faint); }
+.prb .sq.clean { color: var(--pr-ok); }
+.prb .sq.some, .prb .sq.run { color: var(--pr-warn); }
+.prb .sq.gate { color: var(--pr-bad); background: color-mix(in srgb, var(--pr-bad) 13%, transparent); }
+.prb .cm.zero { color: var(--faint); }
+.prb .cm.some { color: var(--pr-acc); }
+.prb.compact { height: 18px; font-size: 10.5px; border-radius: 5px; }
+.prb.compact .prb-p { padding: 0 5px; gap: 3px; }
+.prb.compact svg { width: 10px; height: 10px; }
+.prb.stale { opacity: .6; }
+.prb.reading .pr svg { animation: prpulse 1s ease-in-out infinite alternate; }
+@keyframes prpulse { to { opacity: .35; } }
+.prb-spin { animation: aispin 1.4s linear infinite; transform-origin: center; }
+@media (prefers-reduced-motion: reduce) { .prb-spin, .prb.reading .pr svg { animation: none; } }
+.prb-more { flex: none; height: 22px; padding: 0 7px; border: 0; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; }
+.prb-more:hover { color: var(--ink); }
+/* Where they sit: under a board row's name, at the top of a dashboard card. */
+.b-main > .prbs { margin: 4px 0 0 17px; }
+.card-prs { padding: 8px 14px 0; }
+body.panel .card-prs { padding: 8px 12px 0; }
+
+/* A group's PRs in full (board card, group page). */
+.prds { display: grid; gap: 8px; }
+.prd { display: grid; gap: 6px; padding: 10px 12px; border-radius: 9px; background: var(--surface-2); min-width: 0; }
+.prd-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.prd-title { flex: 1 1 160px; min-width: 0; color: var(--ink); font-weight: 600; font-size: 13.5px; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prd-title:hover { text-decoration: underline; text-underline-offset: 2px; }
+.prd-when { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: 12px; color: var(--faint); white-space: nowrap; }
+.prd-when .link { font-size: 12px; }
+.prd p { margin: 0; }
+.prd-sub, .prd-note { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.prd-note.bad { color: var(--g-red); }
+.prd-blk { display: grid; gap: 4px; }
+.prd-k { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+.prd-k.ci.fail, .prd-k.sq.gate { color: var(--g-red); }
+.prd-k.ci.pass, .prd-k.sq.clean { color: var(--g-green); }
+.prd-k.ci.run, .prd-k.sq.some { color: #b26a00; }
+:root[data-theme="dark"] .prd-k.ci.run, :root[data-theme="dark"] .prd-k.sq.some { color: #fdd663; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .prd-k.ci.run, :root:not([data-theme="light"]) .prd-k.sq.some { color: #fdd663; } }
+.prd-k.cm.some { color: var(--focus); }
+.prd-k.cm.zero { color: var(--muted); font-weight: 500; }
+.prd-k .link { font-weight: 500; font-size: 12px; }
+.prd-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+.prd-li { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 5px 8px; border: 0; border-radius: 7px; background: var(--surface); color: var(--ink); font-size: 12.5px; text-align: left; }
+.prd-li:hover { box-shadow: inset 0 0 0 1px var(--line); }
+.prd-li b { flex: none; font-weight: 600; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prd-li .q { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prd-li .rt { flex: none; color: var(--faint); font-size: 11.5px; }
+.prd-li .ic { flex: none; display: grid; place-items: center; width: 14px; height: 14px; }
+.prd-li .ic svg { width: 12px; height: 12px; }
+.prd-li .ic.fail { color: var(--g-red); }
+.prd-li .ic.cm { color: var(--focus); }
+.pane-prs { margin: 0 0 18px; }
+.pane-prs .prds-label { display: block; margin-bottom: 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }

@@ -273,6 +273,7 @@ export function renderBoard({ columns = false } = {}) {
       h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}${needs ? ' needs' : ''}${r.v?.verdict === 'ready' ? ' ready' : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${openId === r.g.id}" title="Click to see what’s going on and its tabs. Drag to the next stage, or back.">
         <div class="b-main">
           <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span>${e.note ? `<span class="b-noted" title="${esc(e.note)}">${ICON.pen}</span>` : ''}${r.placed ? '' : '<span class="b-manual" title="Tab Desk put it in the first stage. Open it to place it in the right stage.">new</span>'}<span class="b-age" title="In ${esc(s.label)} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
+          ${ctx.PRUI ? ctx.PRUI.badgesHtml(r.g.tabs, { compact: ctx.PANEL, max: 3, moreAct: 'b-open' }) : ''}
           ${verdictHtml(r)}
           ${watchChips(r)}
         </div>
@@ -334,6 +335,7 @@ function detail(r) {
     ${r.placed ? '' : `<div class="b-place"><label class="b-label" for="bplace-${r.g.id}">Which stage is it in?</label>
       <select id="bplace-${r.g.id}" data-bplace="${r.g.id}">${LANES.map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
       <span class="b-saved">New tasks start in ${esc(LANE_LABEL[LANES[0]])}. Place it once; after that, drag it one stage at a time.</span></div>`}
+    ${ctx.PRUI ? ctx.PRUI.detailHtml(r.g.tabs) : ''}
     <div><div class="b-label">${r.g.tabs.length} ${r.g.tabs.length === 1 ? 'tab' : 'tabs'}</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}</div>
     ${lost.length ? `<div><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}
     <div><label class="b-label" for="bnote-${r.g.id}">Your note</label>

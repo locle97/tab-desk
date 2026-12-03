@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   claudeCodeConsentAt: 0,   // agreed to send page content to Anthropic through Claude Code
   pageAccessDeclined: false,
   presets: true,           // use the built-in page fields (GitHub) where no rule of yours has fields
+  prBadges: true,          // a badge per GitHub pull request in a group (CI, Sonar, unresolved comments), read with gh
   jevConfidence: 60,      // percent: below it, the full AI check decides instead of Jev
   watchJudge: 'ai',        // who decides a watch check: 'ai' (your engine) or 'jev' (TypeSafe's Jev classifies, your engine writes the reason)
 });
@@ -47,6 +48,7 @@ export function normalizeSettings(s) {
   delete out.length;
   out.keepLoaded = out.keepLoaded === true;
   out.presets = out.presets !== false;
+  out.prBadges = out.prBadges !== false;
   delete out.ghCli; // watchers used to read GitHub with gh; they read the page now
   if (out.watchJudge !== 'jev') out.watchJudge = 'ai';
   out.jevConfidence = Math.round(Number(out.jevConfidence));
