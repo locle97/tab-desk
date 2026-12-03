@@ -1,4 +1,6 @@
-// GitHub pull request badges on the board rows, dashboard cards, side panel and group details.
+// GitHub pull request and Actions badges on the board rows, dashboard cards, side panel and group details.
+// Actions: a tab on a run (any job or attempt) gets a badge for that run; a tab on a workflow page gets
+// one for its latest run (on the branch the page filters by). Same reading, caching and live updates.
 // A group's PRs are its tabs on github.com/owner/repo/pull/N (any subpage), one badge each, the most
 // recently used first. The numbers come from the Claude Code helper's `gh` (Settings › General › GitHub),
 // one GraphQL read per PR. They update on their own: every 30 s while CI or Sonar runs, every 2 min
@@ -9,6 +11,7 @@
 //   prBadges: { [owner/repo#N]: { data, at, error, errorAt } }   data: see lib/pr.js summarizePr
 
 import { parsePrUrl, prsOfTabs, prTabChanges, summarizePr, faviconCi, ciShort, ciLine, sonarLine, sonarDetail, badgeTip } from './lib/pr.js';
+import { parseActionsUrl, runsOfTabs, summarizeRun, runShort, runLine, runTip, shortName } from './lib/run.js';
 import * as AI from './lib/ai.js';
 
 const KEY = 'prBadges';
@@ -19,6 +22,8 @@ const RETRY_MS = 2 * 60 * 1000;          // after a failed read
 const NUDGE_MS = 10 * 1000;              // a change on the PR's tab reads again once this passed
 const BACK_MS = 30 * 1000;               // coming back to Tab Desk reads PRs older than this
 const TICK_MS = 15 * 1000;               // how often the timers are looked at
+const RUN_LIVE_MS = 15 * 1000;           // an Actions run that is still going
+const WF_IDLE_MS = 2 * 60 * 1000;        // a workflow page: a new run may start any time
 const KEEP_MS = 2 * 24 * 60 * 60 * 1000; // entries for PRs no tab has shown since are dropped
 const PARALLEL = 2;
 
@@ -29,6 +34,7 @@ let native = false;
 let live = [];             // the open tabs' PRs, from the last notice()
 let runHere = true;        // this page reads PRs (the side panel leaves it to an open full page)
 const tabSigs = new Map();  // key -> what its tabs showed last (favicon, title, active), to spot changes
+const runSigs = new Map();  // the same for Actions tabs
 const inflight = new Set();
 const queue = [];
 let redrawTimer = null;
@@ -71,9 +77,9 @@ function redraw() { clearTimeout(redrawTimer); redrawTimer = setTimeout(() => ct
 /** Every refresh of the tabs: remember the open PRs and read the ones that are due. */
 export function notice(tabs, { run = true } = {}) {
   runHere = run;
-  live = prsOfTabs(tabs);
-  // A PR tab changed (CI finished, renamed, merged, reloaded) or you switched to it: read it now.
-  for (const key of prTabChanges(tabSigs, tabs)) {
+  live = [...prsOfTabs(tabs).map(p => ({ ...p, kind: 'pr' })), ...runsOfTabs(tabs)];
+  // A PR or Actions tab changed (CI finished, renamed, merged, reloaded) or you switched to it: read it now.
+  for (const key of [...prTabChanges(tabSigs, tabs), ...prTabChanges(runSigs, tabs, parseActionsUrl)]) {
     const p = live.find(x => x.key === key);
     if (p && Date.now() - lastTry(cache[key]) > NUDGE_MS) enqueue(p, true);
   }
@@ -87,6 +93,10 @@ function due(p) {
   if (!e) return true;
   if (e.errorAt && e.errorAt > (e.at || 0)) return Date.now() - e.errorAt > RETRY_MS;
   const d = e.data;
+  if (p.kind !== 'pr') {
+    const going = d && (d.state === 'run' || d.state === 'wait');
+    return Date.now() - (e.at || 0) > (!d ? FRESH_MS : going ? RUN_LIVE_MS : p.kind === 'workflow' ? WF_IDLE_MS : DONE_MS);
+  }
   const ttl = !d ? FRESH_MS : d.state === 'merged' || d.state === 'closed' ? DONE_MS : d.ci?.state === 'run' || d.sonar?.running ? RUNNING_MS : FRESH_MS;
   return Date.now() - (e.at || 0) > ttl;
 }
@@ -114,8 +124,8 @@ async function read(p) {
   const now = Date.now();
   let patch;
   try {
-    const data = summarizePr(await AI.readPrBadge(p.repo, p.number), now);
-    if (!data) throw new Error('GitHub sent nothing for this pull request.');
+    const data = p.kind === 'pr' ? summarizePr(await AI.readPrBadge(p.repo, p.number), now) : summarizeRun(await AI.readRunBadge(p), now);
+    if (!data) throw new Error(`GitHub sent nothing for this ${p.kind === 'pr' ? 'pull request' : 'run'}.`);
     patch = { data, at: now, error: '', errorAt: 0 };
   } catch (e) {
     patch = { ...(cache[p.key] || {}), error: e?.message || String(e), errorAt: now };
@@ -134,11 +144,11 @@ async function save(key, entry) {
   redraw();
 }
 
-/** Read one PR now (the Refresh link). */
+/** Read one PR or run now (the Refresh link). */
 export function refreshPr(key) {
   const p = live.find(x => x.key === key);
   if (!p) return;
-  if (!enabled) { ctx.toast('PR badges are off. Turn them on in Settings › General › GitHub.'); return; }
+  if (!enabled) { ctx.toast('GitHub badges are off. Turn them on in Settings › General › GitHub.'); return; }
   if (!native) { ctx.toast('Press Test gh in Settings › General › GitHub first, so Tab Desk can use the helper.'); return; }
   if (inflight.has(key)) return;
   inflight.add(key);
@@ -157,6 +167,9 @@ const I = {
   run: '<svg viewBox="0 0 16 16" aria-hidden="true" class="prb-spin"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="20 12" stroke-linecap="round"/></svg>',
   none: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M4 8h8"/></svg>',
   sonar: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M2.5 13.5A11 11 0 0 1 13.5 2.5M2.5 13.5A7 7 0 0 1 9.5 6.5M2.5 13.5a3 3 0 0 1 3-3"/></svg>',
+  play: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Zm4.879-2.773 4.264 2.559a.25.25 0 0 1 0 .428l-4.264 2.559A.25.25 0 0 1 6 10.559V5.442a.25.25 0 0 1 .379-.215Z"/></svg>',
+  cancel: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M4.2 11.8l7.6-7.6"/></svg>',
+  wait: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8 5v3.2l2 1.3"/></svg>',
   cm: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" d="M2.5 3.5h11v7.5H8l-3 2.5V11H2.5z"/></svg>',
 };
 const PR_ICON = { open: I.pr, draft: I.draft, merged: I.merged, closed: I.pr };
@@ -167,8 +180,6 @@ function groupPrs(tabs) {
   return prsOfTabs(tabs).map((p, i) => ({ p, i, r: RANK[cache[p.key]?.data?.state] ?? 0 })).sort((a, b) => a.r - b.r || a.i - b.i).map(x => x.p);
 }
 
-/** Whether any of these tabs is a PR (and badges are on). */
-export const hasPrs = tabs => enabled && prsOfTabs(tabs).length > 0;
 
 function part(cls, p, url, inner, label) {
   return `<button class="prb-p ${cls}" data-act="pr-open" data-url="${esc(url)}" data-tid="${p.tabId}" type="button" aria-label="${esc(label)}">${inner}</button>`;
@@ -205,24 +216,51 @@ export function badgeHtml(p, { compact = false } = {}) {
 }
 
 function hint() {
-  if (!native) return 'Press Test gh in Settings › General › GitHub to show CI, Sonar issues and unresolved comments here.';
-  return 'Reading this PR with gh…';
+  if (!native) return 'Press Test gh in Settings › General › GitHub to show CI, Sonar issues, unresolved comments and workflow jobs here.';
+  return 'Reading it with gh…';
+}
+
+const RUN_ICON = { run: 'run', pass: 'pass', fail: 'fail', cancel: 'cancel', skip: 'none', wait: 'wait' };
+
+/** One Actions run's badge: the workflow's name and run number, then how it's going. */
+export function runBadgeHtml(p, { compact = false } = {}) {
+  const e = cache[p.key];
+  const r = e?.data || null;
+  const stale = !!(e?.errorAt && e.errorAt > (e.at || 0));
+  const name = r ? shortName(r.name, compact ? 12 : 18) : p.kind === 'workflow' ? shortName(p.file.replace(/\.ya?ml$/i, ''), 14) : 'Run';
+  const num = r?.number ? `#${r.number}` : '';
+  let h = part('wf', p, p.url, `${I.play}<span class="num">${esc(name)}</span>${num ? `<span class="faint">${num}</span>` : ''}`, `${r ? `${r.name} ${num}` : name}${p.kind === 'workflow' ? ', latest run' : ''}`);
+  const st = r ? r.state : faviconCi(p.favIconUrl);
+  if (st) {
+    const cls = { pass: 'pass', fail: 'fail', run: 'run', cancel: 'none', skip: 'none', wait: 'run' }[st] || 'none';
+    const t = r ? runShort(r, compact) : '';
+    h += part(`ci ${cls}`, p, r?.url || p.url, `${I[RUN_ICON[st] || 'none']}${t ? `<span>${esc(t)}</span>` : ''}`, r ? runLine(r) : `From the tab: ${st}`);
+  }
+  const tip = runTip(p, r, { error: stale ? e.error : (!r ? hint() : ''), at: e?.at, ago });
+  return `<span class="prb run${compact ? ' compact' : ''}${stale ? ' stale' : ''}${!r ? ' bare' : ''}${inflight.has(p.key) ? ' reading' : ''}" title="${esc(tip)}">${h}</span>`;
+}
+
+function moreBtn(list, word, moreAct, label) {
+  const rest = list.length;
+  if (!rest) return '';
+  const names = esc(list.map(label).join(', '));
+  const text = `+${rest} ${word}${rest === 1 ? '' : 's'}`;
+  return moreAct ? `<button class="prb-more" data-act="${esc(moreAct)}" type="button" title="${rest} more in this group: ${names}">${text}</button>` : `<span class="prb-more" title="${names}">${text}</span>`;
 }
 
 /**
- * The badges for a group's tabs: one per PR, the most recently used first. Past `max`, a "+N" button
+ * The badges for a group's tabs: one per PR, the most recently used first, then one per Actions run. Past `max`, a "+N" button
  * (`moreAct` opens the group's card or page, where every PR is listed).
  */
-export function badgesHtml(tabs, { compact = false, max = 3, moreAct = '', cls = '' } = {}) {
+export function badgesHtml(tabs, { compact = false, max = 3, maxRuns = 2, moreAct = '', cls = '' } = {}) {
   if (!enabled) return '';
   const prs = groupPrs(tabs);
-  if (!prs.length) return '';
-  const shown = prs.length > max ? prs.slice(0, max - 1) : prs;
-  const rest = prs.length - shown.length;
-  const more = rest ? (moreAct
-    ? `<button class="prb-more" data-act="${esc(moreAct)}" type="button" title="${rest} more pull requests in this group: ${esc(prs.slice(shown.length).map(p => `#${p.number}`).join(', '))}">+${rest} PR${rest === 1 ? '' : 's'}</button>`
-    : `<span class="prb-more" title="${esc(prs.slice(shown.length).map(p => `#${p.number}`).join(', '))}">+${rest} PR${rest === 1 ? '' : 's'}</span>`) : '';
-  return `<div class="prbs${cls ? ` ${cls}` : ''}">${shown.map(p => badgeHtml(p, { compact })).join('')}${more}</div>`;
+  const runs = runsOfTabs(tabs);
+  if (!prs.length && !runs.length) return '';
+  const cut = (list, n) => (list.length > n ? list.slice(0, n - 1) : list);
+  const sp = cut(prs, max), sr = cut(runs, maxRuns);
+  return `<div class="prbs${cls ? ` ${cls}` : ''}">${sp.map(p => badgeHtml(p, { compact })).join('')}${moreBtn(prs.slice(sp.length), 'PR', moreAct, p => `#${p.number}`)}`
+    + `${sr.map(p => runBadgeHtml(p, { compact })).join('')}${moreBtn(runs.slice(sr.length), 'run', moreAct, p => cache[p.key]?.data?.name || p.file || p.run)}</div>`;
 }
 
 const MAX_LIST = 5;
@@ -231,7 +269,8 @@ const MAX_LIST = 5;
 export function detailHtml(tabs, { label = 'b-label' } = {}) {
   if (!enabled) return '';
   const prs = groupPrs(tabs);
-  if (!prs.length) return '';
+  const runs = runsOfTabs(tabs);
+  if (!prs.length && !runs.length) return '';
   const one = p => {
     const e = cache[p.key];
     const d = e?.data;
@@ -262,7 +301,32 @@ export function detailHtml(tabs, { label = 'b-label' } = {}) {
     if (th.items.length > MAX_LIST) h += `<p class="prd-note">${th.items.length - MAX_LIST} more on GitHub.</p>`;
     return `${h}</div></div>`;
   };
-  return `<div class="prds"><div class="${esc(label)}">${prs.length === 1 ? 'Pull request' : `${prs.length} pull requests`}</div>${prs.map(one).join('')}</div>`;
+  const prPart = prs.length ? `<div class="prds"><div class="${esc(label)}">${prs.length === 1 ? 'Pull request' : `${prs.length} pull requests`}</div>${prs.map(one).join('')}</div>` : '';
+  const runPart = runs.length ? `<div class="prds"><div class="${esc(label)}">${runs.length === 1 ? 'Workflow run' : `${runs.length} workflow runs`}</div>${runs.map(runDetail).join('')}</div>` : '';
+  return prPart + runPart;
+}
+
+/** One run in full: its title, branch and trigger, the failed jobs with their failed step, and the failed log's tail. */
+function runDetail(p) {
+  const e = cache[p.key];
+  const r = e?.data;
+  const stale = e?.errorAt && e.errorAt > (e.at || 0);
+  const when = inflight.has(p.key) ? '<span class="ai-spin" aria-hidden="true"></span>Reading…' : e?.at ? `Read ${ago(e.at)}` : '';
+  const head = `<div class="prd-head">${runBadgeHtml(p)}<a class="prd-title" href="${esc(r?.url || p.url)}" data-act="pr-open" data-url="${esc(r?.url || p.url)}" data-tid="${p.tabId}" title="${esc(r?.url || p.url)}">${esc(r?.title || r?.name || p.file || `Run ${p.run}`)}</a>
+    <span class="prd-when">${when}${native && enabled ? `${when ? ' · ' : ''}<button class="link" data-act="pr-refresh" data-key="${esc(p.key)}" type="button">Refresh</button>` : ''}</span></div>`;
+  if (!r) return `<div class="prd">${head}<p class="prd-note">${esc(stale ? `Couldn’t read it: ${e.error}` : hint())}</p></div>`;
+  const ago2 = r.started ? ` · started ${ago(r.started)}` : '';
+  let h = `<div class="prd">${head}<p class="prd-sub">${esc(r.name)} #${r.number}${r.attempt > 1 ? `, attempt ${r.attempt}` : ''}${p.kind === 'workflow' ? ' (latest run)' : ''} · ${esc(p.repo)}${r.branch ? ` · ${esc(r.branch)}` : ''}${r.event ? ` · ${esc(r.event)}` : ''}${ago2}</p>`;
+  if (stale) h += `<p class="prd-note bad">The last read failed: ${esc(e.error)}</p>`;
+  const cls = { pass: 'pass', fail: 'fail', run: 'run', wait: 'run' }[r.state] || 'none';
+  h += `<div class="prd-blk"><div class="prd-k ci ${cls}">${esc(runLine(r))}</div>`;
+  const failed = r.jobs.list.filter(j => j.state === 'fail');
+  const running = r.jobs.list.filter(j => j.state === 'run');
+  if (failed.length) h += `<ul class="prd-list">${failed.slice(0, MAX_LIST).map(j => `<li><button class="prd-li" data-act="pr-open" data-url="${esc(j.url || r.url)}" data-tid="${p.tabId}" type="button" title="${esc(j.name)}${j.step ? `\nFailed at: ${esc(j.step)}` : ''}"><span class="ic fail">${I.fail}</span><b>${esc(j.name)}</b>${j.step ? `<span class="q">${esc(j.step)}</span>` : ''}</button></li>`).join('')}</ul>`;
+  if (failed.length > MAX_LIST) h += `<p class="prd-note">${failed.length - MAX_LIST} more failed on GitHub.</p>`;
+  if (running.length) h += `<p class="prd-note">Running: ${esc(running.slice(0, 4).map(j => `${j.name}${j.now ? ` (${j.now})` : ''}`).join(', '))}${running.length > 4 ? ` and ${running.length - 4} more` : ''}</p>`;
+  if (r.failedLog) h += `<details class="prd-log"><summary>End of the failed log</summary><pre>${esc(r.failedLog)}</pre></details>`;
+  return `${h}</div></div>`;
 }
 
 /* ---------- clicks ---------- */

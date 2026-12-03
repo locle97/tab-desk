@@ -231,12 +231,13 @@ export function badgeTip(p, d, { error = '', at = 0, ago = null } = {}) {
  * the PR is renamed or merged, and a push or a review reloads parts of it. A tab that finished loading
  * with a new favicon or title, or that you just switched to, is a reason to read that PR now.
  * prev: Map key -> { fav, title, active } from the last call (updated in place).
+ * parse: which tabs count (parsePrUrl, or lib/run.js parseActionsUrl for Actions pages).
  * Returns the keys to read now.
  */
-export function prTabChanges(prev, tabs) {
+export function prTabChanges(prev, tabs, parse = parsePrUrl) {
   const now = new Map();
   for (const t of tabs || []) {
-    const p = parsePrUrl(t.url || t.pendingUrl);
+    const p = parse(t.url || t.pendingUrl);
     if (!p) continue;
     const cur = now.get(p.key) || { fav: '', title: '', active: false, loading: false };
     if (t.favIconUrl) cur.fav = `${cur.fav}|${t.favIconUrl}`;
