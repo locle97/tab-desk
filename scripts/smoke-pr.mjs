@@ -146,28 +146,18 @@ try {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'pr-board.png') });
   step('board rows show a badge per PR, +N past three, nothing without a PR');
 
-  // The opened card lists every PR in full.
+  // The opened card has no Pull request section: the badges on its row are enough.
   await page.click(`${brow('Checkout redesign')} .b-name`);
-  await page.waitForSelector('.b-detail .prd');
-  assert.equal(await page.locator('.b-detail .prd').count(), 2);
-  assert.match(await page.textContent('.b-detail .prds'), /2 pull requests/);
-  assert.match(await page.textContent('.b-detail .prd >> nth=0'), /e2e \(chromium\)/);
-  assert.match(await page.textContent('.b-detail .prds'), /Can this total be negative after the coupon\?/);
-  assert.match(await page.textContent('.b-detail .prds'), /Running: CI \/ e2e \(chromium\)/);
+  await page.waitForSelector('.b-detail .b-now');
+  assert.equal(await page.locator('.b-detail .prds, .b-detail .prd').count(), 0, 'no Pull request section in the card');
+  assert.equal(await page.locator(`${brow('Checkout redesign')} .prb:not(.run)`).count(), 2, 'the row keeps its PR badges');
   if (SHOTS) { await page.locator('.b-detail').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'pr-board-card.png') }); }
-  step('the opened card lists each PR: failed checks, Sonar, unresolved comments');
+  step('the opened card has no Pull request section; the row keeps its badges');
 
-  // The Rate limiter card lists its run: the failed job, its step and the log's end.
-  await page.click(`${brow('Rate limiter')} .b-name`);
-  await page.waitForSelector('.b-detail .prd .prd-log');
-  assert.match(await page.textContent('.b-detail'), /Workflow run[\s\S]*integration \(redis 7\)Run integration tests/);
-  if (SHOTS) { await page.click('.b-detail .prd-log summary'); await page.locator('.b-detail .prd-log').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'run-card.png') }); }
-  step('Actions: run and workflow badges, and the run in the card with its failed step and log');
-
-  // "+2 PRs" opens the card, where all four are listed.
+  // "+2 PRs" opens the card, and its row then shows all four badges.
   await page.click(`${brow('Platform upgrade')} .prb-more`);
-  await page.waitForFunction(() => document.querySelectorAll('.b-detail .prd').length === 5, null, { timeout: 5000 });
-  step('+N PRs opens the card with every PR');
+  await page.waitForFunction(() => { const r = [...document.querySelectorAll('.b-row')].find(n => n.textContent.includes('Platform upgrade')); return r && r.querySelectorAll('.prb:not(.run)').length === 4 && !r.querySelector('.prb-more'); }, null, { timeout: 5000 });
+  step('+N PRs opens the card, whose row shows every PR badge');
 
   // Clicking CI opens the checks page next to the PR tab, in its group.
   const before = await page.evaluate(() => chrome.tabs.query({}).then(t => t.length));

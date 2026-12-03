@@ -46,7 +46,6 @@ export function wireLanes(box, saved, { esc, toast }) {
   function renderForm() {
     const l = lanes[sel];
     if (!l) { form.innerHTML = '<p class="ai-muted ai-small">Add a stage to start.</p>'; return; }
-    const watchSel = l.watch === 'ready' ? 'ready' : l.watch ? 'custom' : '';
     form.innerHTML = `
       <label class="ai-field"><span>Name</span><input type="text" id="lnName" maxlength="40" value="${esc(l.label)}"></label>
       <div class="ai-field"><span>Color</span><div class="ln-colors" role="group" aria-label="Color">${COLORS.map(c => `<button type="button" data-color="${c}" style="background:var(--g-${c})" aria-label="${c}" aria-pressed="${l.color === c}"></button>`).join('')}</div></div>
@@ -58,10 +57,6 @@ export function wireLanes(box, saved, { esc, toast }) {
         <span class="ai-muted ai-small">The AI checks the task’s pages against this and says Ready, Not yet (with what’s left) or Needs you.</span></label>
       <label class="ai-check ln-auto"><input type="checkbox" id="lnAuto" ${l.auto ? 'checked' : ''}><span>Move on to ${esc(nextLabel(sel))} by itself when it’s ready</span></label>
       <p class="ai-muted ai-small ai-indent">Off: the row shows “Ready for ${esc(nextLabel(sel))}” and waits for you to press it.</p>
-      <label class="ai-field"><span>Watch every task in this stage</span>
-        <select id="lnWatch"><option value=""${watchSel === '' ? ' selected' : ''}>Don’t watch</option><option value="ready"${watchSel === 'ready' ? ' selected' : ''}>Until it’s ready for ${esc(nextLabel(sel))}</option><option value="custom"${watchSel === 'custom' ? ' selected' : ''}>With my own words…</option></select>
-        <span class="ai-muted ai-small">A watcher starts when a task enters this stage, checks every minute, and notifies you.</span></label>
-      ${watchSel === 'custom' ? `<label class="ai-field"><span>Tell me when…</span><textarea id="lnWatchText" rows="2" maxlength="400" placeholder="For example: the agent stops running or asks me something.">${esc(l.watch)}</textarea></label>` : ''}
       <div class="ln-box"><b>Extra row buttons</b>
         <span class="ai-muted ai-small">The main button is always “Move to ${esc(nextLabel(sel))}” (or Answer when it needs you). Links and text can use {url}, {title}, {group} and {summary}.</span>
         ${l.buttons.map(buttonRow).join('')}
@@ -82,7 +77,7 @@ export function wireLanes(box, saved, { esc, toast }) {
 
   list.addEventListener('click', e => {
     if (e.target.closest('#lnAdd')) {
-      lanes.push({ id: slug('new stage', lanes.map(l => l.id)), _new: true, label: 'New stage', color: 'yellow', who: 'you', exit: '', auto: false, watch: '', buttons: [] });
+      lanes.push({ id: slug('new stage', lanes.map(l => l.id)), _new: true, label: 'New stage', color: 'yellow', who: 'you', exit: '', auto: false, buttons: [] });
       sel = lanes.length - 1; touch(true); $('lnName')?.select(); return;
     }
     const it = e.target.closest('.ln-item[data-i]');
@@ -115,8 +110,6 @@ export function wireLanes(box, saved, { esc, toast }) {
     if (e.target.id === 'lnName') { l.label = e.target.value; return touch(); }
     if (e.target.id === 'lnExit') { l.exit = e.target.value; return touch(); }
     if (e.target.id === 'lnAuto') { l.auto = e.target.checked; return touch(); }
-    if (e.target.id === 'lnWatch') { l.watch = e.target.value === 'custom' ? (l.watch && l.watch !== 'ready' ? l.watch : 'The agent stops running or asks me something.') : e.target.value; return touch(true); }
-    if (e.target.id === 'lnWatchText') { l.watch = e.target.value || ' '; return touch(); }
     const row = e.target.closest('.ln-act[data-kind]');
     if (!row) return;
     const b = l.buttons[+row.dataset.i];
@@ -166,7 +159,7 @@ export function wireLanes(box, saved, { esc, toast }) {
       // Stages added here get their id from their final name.
       const taken = lanes.filter(l => !l._new).map(l => l.id);
       const out = lanes.map(l => { if (!l._new) return l; const id = slug(l.label, taken); taken.push(id); return { ...l, id }; });
-      return { lanes: cleanLanes(out.map(l => ({ ...l, watch: typeof l.watch === 'string' ? l.watch.trim() : l.watch }))) };
+      return { lanes: cleanLanes(out) };
     },
   };
   function fail(i, error) { sel = i; render(); box.querySelector('#setTab-board')?.click(); return { error }; }

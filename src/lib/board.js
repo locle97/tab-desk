@@ -81,18 +81,15 @@ export function trackVerdict(entry = {}, v, now = Date.now(), max = TRAIL_MAX) {
 }
 
 /**
- * What the AI should know about your decisions on this task when it checks it: your note and your
- * last moves, with how long ago. Empty when there is nothing.
+ * What the AI should know about your decisions on this task when it checks it: your last moves, with how long ago. Empty when there is nothing.
  */
 export function historyContext(entry, now = Date.now(), max = 3) {
   if (!entry) return '';
   const ago = at => { const m = Math.max(1, Math.round((now - at) / 60000)); return m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
   const mine = (entry.trail || []).filter(x => x.by === 'you').slice(-max);
-  const note = String(entry.note || '').replace(/\s+/g, ' ').trim();
-  if (!mine.length && !note) return '';
+  if (!mine.length) return '';
   const lines = ['The person’s own decisions on this task (newer than the page state they saw then):'];
   for (const x of mine) lines.push(`- ${ago(x.at)}: ${x.text || `moved it to ${LANE_LABEL[x.lane] || x.lane}`} (now in ${LANE_LABEL[x.lane] || x.lane})`);
-  if (note) lines.push(`- Their note${entry.noteAt ? ` (${ago(entry.noteAt)})` : ''}: ${note.slice(0, 300)}`);
   lines.push('Something that was already on the pages when they decided is dealt with. Say needs_you only for something new since then.');
   return lines.join('\n');
 }

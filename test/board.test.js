@@ -81,13 +81,14 @@ test('the lead tab is the most recently used tab', () => {
   assert.equal(leadTab([]), null);
 });
 
-test('the AI gets your recent moves and note as context', () => {
+test('the AI gets your recent moves as context, not an old note', () => {
   const now = 10 * 60000;
   assert.equal(historyContext({}, now), '');
   const ctx = historyContext({ note: 'Asked for retries', noteAt: now - 5 * 60000,
     trail: [{ at: now - 60000, lane: 'build', v: 'needs_you', text: 'asks' }, { at: now - 2 * 60000, lane: 'build', text: 'Sent back to Build', by: 'you' }] }, now);
   assert.match(ctx, /2 min ago: Sent back to Build \(now in Build\)/);
-  assert.match(ctx, /Their note \(5 min ago\): Asked for retries/);
+  assert.doesNotMatch(ctx, /note|retries/i);
+  assert.equal(historyContext({ note: 'Old note' }, now), '');
   assert.doesNotMatch(ctx, /asks/);
 });
 

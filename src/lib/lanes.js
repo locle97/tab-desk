@@ -1,7 +1,7 @@
 // Your stages: the production line every task (tab group) moves along, one stage at a time.
 // Each stage has a name, a color, who works in it, the rule for moving on ("ready for the next stage
-// when…"), whether a ready task moves on by itself, an optional watcher for every task in it, and up
-// to two extra row buttons. Done is always the end of the line.
+// when…"), whether a ready task moves on by itself, and up to two extra row
+// buttons. Watching a task starts only when you press Watch. Done is always the end of the line.
 // Pure data and checks only (no Chrome), so they can be tested; board-ui.js loads and applies it.
 
 export const LANES_KEY = 'boardLanes';
@@ -25,11 +25,11 @@ export const ACTIONS = {
 const RESERVED = new Set(['info', 'unknown', 'done', 'auto', 'snooze', 'ack', 'none', 'ai', 'reference', 'next', 'back']);
 
 /* ---------- stages ---------- */
-const stage = (id, label, color, who, exit, extra = {}) => ({ id, label, color, who, exit, auto: false, watch: '', buttons: [], ...extra });
+const stage = (id, label, color, who, exit, extra = {}) => ({ id, label, color, who, exit, auto: false, buttons: [], ...extra });
 
 export const DEFAULT_STAGES = [
   stage('plan', 'Plan', 'orange', 'you', 'The task is written down with what “done” means, and an agent has been given it.'),
-  stage('build', 'Build', 'blue', 'agent', 'The agent finished the change (it is no longer running) and opened a pull request or shows a result to check.', { watch: 'ready' }),
+  stage('build', 'Build', 'blue', 'agent', 'The agent finished the change (it is no longer running) and opened a pull request or shows a result to check.'),
   stage('review', 'Review', 'purple', 'you', 'The pull request is approved and its checks pass.'),
   stage('test', 'Test', 'cyan', 'you', 'A preview or staging deploy is live and the change works there.'),
   stage('ship', 'Ship', 'green', 'you', 'It is merged and deployed to production.', { buttons: [{ label: 'Merge', action: 'openNext' }] }),
@@ -40,8 +40,8 @@ export const PRESETS = {
   pr: {
     name: 'Pull request',
     lanes: [
-      stage('draft', 'Draft', 'orange', 'agent', 'The pull request is open and ready for review (not a draft) with checks running.', { watch: 'ready' }),
-      stage('checks', 'Checks', 'blue', 'agent', 'Every check on the pull request has passed.', { watch: 'ready' }),
+      stage('draft', 'Draft', 'orange', 'agent', 'The pull request is open and ready for review (not a draft) with checks running.'),
+      stage('checks', 'Checks', 'blue', 'agent', 'Every check on the pull request has passed.'),
       stage('review', 'Review', 'purple', 'you', 'The pull request is approved.'),
       stage('merge', 'Merge', 'green', 'you', 'The pull request is merged.', { buttons: [{ label: 'Copy link', action: 'copy', arg: '{url}' }] }),
     ],
@@ -58,7 +58,7 @@ export const PRESETS = {
   simple: {
     name: 'Simple',
     lanes: [
-      stage('doing', 'Doing', 'blue', 'agent', 'The work is finished.', { watch: 'ready' }),
+      stage('doing', 'Doing', 'blue', 'agent', 'The work is finished.'),
       stage('check', 'Check', 'purple', 'you', 'You checked the result and it is good.'),
     ],
   },
@@ -91,14 +91,12 @@ export function cleanLanes(raw) {
     if (!label) continue;
     const id = /^[a-z0-9][a-z0-9-]{0,31}$/.test(l.id || '') && !RESERVED.has(l.id) && !ids.includes(l.id) ? l.id : slug(label, ids);
     ids.push(id);
-    const watch = l.watch === 'ready' ? 'ready' : clip(l.watch, 400);
     out.push({
       id, label,
       color: COLORS.includes(l.color) ? l.color : 'grey',
       who: l.who === 'agent' ? 'agent' : 'you',
       exit: clip(l.exit ?? l.hint, 300) || 'The work of this stage is finished.',
       auto: l.auto === true,
-      watch,
       buttons: (Array.isArray(l.buttons) ? l.buttons : []).filter(b => b && b.action in ACTIONS).slice(0, MAX_BUTTONS).map(b => {
         const x = { label: clip(b.label, 24), action: b.action };
         if (b.action === 'link' || b.action === 'copy') x.arg = String(b.arg ?? '').trim().slice(0, 500);
