@@ -933,11 +933,13 @@ function ruleRow(r = { pattern: '', instructions: '' }) {
       </div>
       <div class="ai-fields-out ai-small" aria-live="polite"></div>
     </details>
-    <details class="ai-watch"${r.watch || r.watchRead ? ' open' : ''}>
-      <summary class="ai-small">Watching and stage checks${r.watch || r.watchRead ? '' : ' <span class="ai-muted">(optional)</span>'}</summary>
+    <details class="ai-watch"${r.watch || r.watchRead || r.pick ? ' open' : ''}>
+      <summary class="ai-small">Watching and stage checks${r.watch || r.watchRead || r.pick ? '' : ' <span class="ai-muted">(optional)</span>'}</summary>
       ${hint('Watchers and “ready for the next stage” checks always get this rule’s instructions and page fields. Add words just for them here.')}
       <textarea class="ai-rule-watch" rows="${rowsFor(r.watch)}" maxlength="${MAX_INSTRUCTIONS}" placeholder="For example: Ignore the codecov and Vercel preview checks. A check that is skipped counts as passed. Only the Status field decides whether the run finished." aria-label="Words for watchers and stage checks">${esc(r.watch || '')}</textarea>
       <label class="ai-check ai-small"><input type="checkbox" class="ai-rule-wread" ${r.watchRead === 'fields' ? 'checked' : ''}><span>Read only the page fields, not the page text (needs page fields above). The AI is asked only when a field changes.</span></label>
+      <input type="hidden" class="ai-rule-pick" value="${esc(r.pick ? JSON.stringify(r.pick) : '')}">
+      <div class="ai-rule-pickline ai-small"${r.pick ? '' : ' hidden'}>Watchers read only this part of these pages: <b>${esc(r.pick?.label || '')}</b> <span class="ai-muted">(picked in a Watch sheet)</span> <button class="link ai-small" data-m="rpickdel" type="button">Remove</button></div>
     </details>
   </div>`;
 }
@@ -1202,6 +1204,7 @@ export async function openAiSettings(opts = {}) {
       pat.addEventListener('input', count);
       count();
       el.querySelector('[data-m=rdel]').onclick = () => { el.remove(); $b('#aiAddRule').disabled = false; };
+      el.querySelector('[data-m=rpickdel]').onclick = () => { el.querySelector('.ai-rule-pick').value = ''; el.querySelector('.ai-rule-pickline').hidden = true; };
       wireFields(el, pat);
       const ta = el.querySelector('.ai-rule-ins');
       const msg = el.querySelector('.ai-rule-msg');
@@ -1355,12 +1358,13 @@ export async function openAiSettings(opts = {}) {
         fields: el.querySelector('.ai-rule-fields').value.trim(),
         watch: el.querySelector('.ai-rule-watch').value.trim(),
         watchRead: el.querySelector('.ai-rule-wread').checked ? 'fields' : '',
+        pick: (() => { try { return JSON.parse(el.querySelector('.ai-rule-pick').value || 'null'); } catch { return null; } })(),
       }));
       const problem = r => {
-        if (!(r.pattern || r.instructions || r.fields || r.watch)) return '';
+        if (!(r.pattern || r.instructions || r.fields || r.watch || r.pick)) return '';
         if (!r.pattern) return 'A rule needs a pattern.';
         if (!compilePattern(r.pattern)) return 'One rule’s pattern isn’t valid.';
-        if (!r.instructions && !r.fields && !r.watch) return 'A rule needs instructions, page fields or words for watching.';
+        if (!r.instructions && !r.fields && !r.watch && !r.pick) return 'A rule needs instructions, page fields or words for watching.';
         if (r.watchRead && !r.fields) return 'Reading only the page fields needs page fields on that rule.';
         const fe = parseFields(r.fields).errors[0];
         if (fe) return `Page fields, line ${fe.line}: ${fe.message}.`;
@@ -1399,7 +1403,7 @@ export async function openAiSettings(opts = {}) {
         claudeModel: $b('#aiModel-claude').value.trim() || DEFAULT_CLAUDE_MODEL,
         general: $b('#aiGeneral').value.trim(),
         groups,
-        rules: rulesOut.filter(r => r.pattern && (r.instructions || r.fields || r.watch)).map(({ el, ...r }) => r),
+        rules: rulesOut.filter(r => r.pattern && (r.instructions || r.fields || r.watch || r.pick)).map(({ el, pick, ...r }) => (pick ? { ...r, pick } : r)),
         presets: $b('#aiPresets').checked,
         prBadges: $b('#aiPrBadges').checked,
         watchJudge: judge,

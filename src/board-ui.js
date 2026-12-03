@@ -19,6 +19,9 @@ import {
 import { LANES_KEY, fillTemplate, safeLink } from './lib/lanes.js';
 import * as W from './lib/watch.js';
 import * as AI from './lib/ai.js';
+import { pickElement } from './lib/picker.js';
+import { readerFor, pagesLikePattern } from './lib/reading.js';
+import { watchRuleFor, cleanPick } from './lib/ai-core.js';
 
 const GROUPS_KEY = 'boardGroups';
 const META_KEY = 'boardMeta';
@@ -536,6 +539,7 @@ function openWatch(r, w = null, { tabId = null } = {}) {
       <label class="w-field"><span class="w-label">Tell me when…</span><textarea id="wGuide" rows="3" maxlength="600" placeholder="For example: the deploy on Vercel shows Ready, or it fails.">${esc(guide)}</textarea>
         <span class="w-hint">Your words go to the AI with the pages on every check where something changed. Say what “done” looks like and what should stop the watch early. <button class="link" id="wSavePreset" type="button" ${curKey === 'custom' ? '' : 'hidden'}>Save as a quick prompt</button></span></label>
       ${r.g.tabs.length > 1 ? `<div class="w-field"><span class="w-label">Watch this tab</span><div class="w-tabs" role="radiogroup">${r.g.tabs.map(t => `<label><input type="radio" name="wTab" data-tid="${t.id}" ${t === tab ? 'checked' : ''}><span>${esc(ctx.titleOf(t))}</span></label>`).join('')}</div><span class="w-hint">One watcher watches one tab. To watch another tab too, add a watcher from its row.</span></div>` : ''}
+      <div class="w-field"><span class="w-label">What it reads</span><div id="wRead" class="w-read" aria-live="polite"></div></div>
       <div class="w-grid">
         <div class="w-field"><span class="w-label">Check every</span><div class="w-seg" id="wEvery">${W.EVERY.map(x => `<button type="button" data-v="${x}" aria-pressed="${x === every}">${fmt(x)}</button>`).join('')}</div></div>
         <label class="w-field"><span class="w-label">Give up after</span><select id="wGiveUp">${W.GIVE_UP.map(x => `<option value="${x}"${x === giveUp ? ' selected' : ''}>${x ? fmt(x) : 'Never'}</option>`).join('')}</select></label>
@@ -552,6 +556,59 @@ function openWatch(r, w = null, { tabId = null } = {}) {
     const $b = q => box.querySelector(q);
     let key = curKey;
     const saveBtn = $b('#wSavePreset');
+    // What the watcher reads (reading.js): the part you pick here, else the part saved on your page rule
+    // for pages like this, else a built-in reader, else the whole page.
+    let picked = w?.pick ? cleanPick(w.pick) : null;
+    let pickNew = false;
+    let settings = null;
+    const curTab = () => r.g.tabs.find(x => x.id === +(box.querySelector('[data-tid]:checked')?.dataset.tid ?? tab?.id)) || tab;
+    const renderRead = () => {
+      const t = curTab();
+      const url = t ? urlOf(t) : '';
+      const rule = settings ? watchRuleFor(settings, url) : null;
+      const reader = readerFor(url);
+      const like = pagesLikePattern(url);
+      let line, btns;
+      if (picked) {
+        line = `Only the part you picked: <b>${esc(picked.label)}</b>.`;
+        btns = '<button class="link" type="button" data-rd="pick">Pick again</button> · <button class="link" type="button" data-rd="clear">Read the whole page</button>';
+      } else if (rule?.pick) {
+        line = `The part saved for pages like <code>${esc(rule.pickPattern)}</code>: <b>${esc(rule.pick.label)}</b>.`;
+        btns = '<button class="link" type="button" data-rd="pick">Pick another part for this watcher</button>';
+      } else if (reader) {
+        line = `The ${esc(reader.name)} reader: ${esc(reader.what)}. If those parts aren’t on the page, the whole page.`;
+        btns = '<button class="link" type="button" data-rd="pick">Pick a part instead</button>';
+      } else {
+        line = 'The whole page, with what changed since the last check.';
+        btns = '<button class="link" type="button" data-rd="pick">Pick a part of the page</button>';
+      }
+      const lost = w && !settled && w.pickLost && picked && !pickNew ? '<p class="w-warn">The part you picked wasn’t on the page at the last check, so it read the whole page. Pick it again.</p>' : '';
+      const save = picked && pickNew && like ? `<label class="w-check"><input type="checkbox" id="wPickRule"><span>Use this part for every watcher on pages like <code>${esc(like)}</code></span></label>` : '';
+      $b('#wRead').innerHTML = `${lost}<span class="w-hint w-read-line">${line}</span><span class="w-hint">${btns}</span>${save}`;
+      $b('#wRead').querySelectorAll('[data-rd]').forEach(b => b.onclick = () => (b.dataset.rd === 'clear' ? (picked = null, pickNew = false, renderRead()) : startPick()));
+    };
+    const startPick = async () => {
+      const t = curTab();
+      if (!t) return;
+      if (!access) {
+        // Ask inside the click, before any await.
+        const ok = await chrome.permissions.request({ origins: AI.PAGE_ORIGINS }).catch(() => false);
+        if (!ok) { ctx.toast('Picking a part reads the page. Allow page access first.'); return; }
+        access = true;
+      }
+      if (t.discarded || t.status === 'unloaded') { ctx.toast('That tab is asleep. Open it once, then pick.'); return; }
+      const me = await chrome.tabs.getCurrent().catch(() => null);
+      $b('#wRead').innerHTML = `<span class="w-hint">Click the part to watch on “${esc(ctx.titleOf(t))}”. Esc cancels.</span>`;
+      let got = null;
+      try { got = await pickElement(t); } catch (e) { ctx.toast('Tab Desk can’t pick on that page (Chrome keeps some pages closed to extensions).'); }
+      // Back to Tab Desk (the side panel stays open by itself).
+      if (me) { await chrome.tabs.update(me.id, { active: true }).catch(() => {}); await chrome.windows.update(me.windowId, { focused: true }).catch(() => {}); }
+      const p = cleanPick(got);
+      if (p) { picked = p; pickNew = true; } else if (got) ctx.toast('Tab Desk couldn’t make a way to find that part again. Try the part around it (↑).');
+      renderRead();
+    };
+    AI.getSettings().then(st => { settings = st; renderRead(); }).catch(() => renderRead());
+    renderRead();
     const pick = k => {
       key = k;
       box.querySelectorAll('#wPresets .w-chip').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.p === k)));
@@ -583,6 +640,8 @@ function openWatch(r, w = null, { tabId = null } = {}) {
     box.querySelectorAll('input[name=wTab]').forEach(x => x.onchange = () => {
       const t = r.g.tabs.find(y => y.id === +x.dataset.tid);
       if (t) box.querySelector('.dialog-head h2').textContent = `${title} “${ctx.titleOf(t)}”`;
+      // A picked part belongs to its page.
+      picked = null; pickNew = false; renderRead();
     });
     if (settled) $b('[data-m=wseen]').onclick = async () => { await W.updateWatcher(w.id, { seen: true }); ctx.closeModal(); };
     $b('[data-m=ok]').onclick = async () => {
@@ -600,8 +659,16 @@ function openWatch(r, w = null, { tabId = null } = {}) {
       const every = W.cleanEvery($b('#wEvery [aria-pressed=true]')?.dataset.v);
       // Remember it: the next Watch sheet and the right-click watch start from it.
       if (every !== lastEvery) { lastEvery = every; W.saveLastEvery(every).catch(e => console.error('Saving the check interval failed', e)); }
+      // Keep the picked part on your page rule for pages like this one (Settings › AI › Sites and pages).
+      if (picked && pickNew && $b('#wPickRule')?.checked) {
+        const pattern = pagesLikePattern(urlOf(t));
+        const st = await AI.getSettings();
+        const rules = st.rules.some(x => x.pattern === pattern) ? st.rules.map(x => (x.pattern === pattern ? { ...x, pick: picked } : x)) : [...st.rules, { pattern, instructions: '', pick: picked }];
+        await AI.saveSettings({ rules });
+      }
       if (w) await W.removeWatcher(w.id);
       await W.startWatcher({
+        pick: picked,
         group: r.name, groupId: r.g.id, tabId: t.id, url: urlOf(t), guide: key === 'ready' ? (s?.exit || text) : text, kind: key === 'ready' ? 'stage' : 'custom',
         stage: r.stage === 'done' ? null : r.stage, every, giveUp: +$b('#wGiveUp').value,
         notify: $b('#wNotify').checked, askStage: !!$b('#wAsk')?.checked, move: !!$b('#wMove')?.checked,

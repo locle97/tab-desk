@@ -11,6 +11,11 @@
 //                     notified, seen, created, since }]
 //   watchPresets:  [{ label, guide }]  your quick prompts for the Watch sheet (Settings › Stages)
 //   watchEvery:    seconds, the "Check every" you last picked (the default for the Watch sheet and the right-click watch)
+//   watchSnap:<id> what a running watcher read when the AI last answered, to tell it what changed since (reading.js)
+//
+// A watcher can carry pick: { sels, label }, the element you picked on its page in the Watch sheet: it
+// then reads only that element (reading.js says what it reads otherwise). read: how its last check read
+// the page ('picked', a built-in reader's id, or 'page'); pickLost: the picked element wasn't found then.
 //
 // A watcher is 'on' (checking, shown blue) until its goal settles: 'met' (green), 'failed' (red),
 // 'needs_you' (orange) or 'stopped' (gave up, too many errors, or you stopped it). A settled watcher
@@ -18,6 +23,7 @@
 //   stageVerdicts: { [group name]: { stage, verdict, reason, at, by, move? } }  (also written by stage checks)
 
 import * as AI from './ai.js';
+import { cleanPick } from './ai-core.js';
 
 export const WATCH_KEY = 'watchers';
 export const VERDICT_KEY = 'stageVerdicts';
@@ -31,6 +37,9 @@ export const PRESETS_KEY = 'watchPresets';
 export const MAX_PRESETS = 10;
 export const EVERY_KEY = 'watchEvery';
 export const EVERY_DEFAULT = 60;
+export const SNAP_PREFIX = 'watchSnap:';
+const snapKey = id => SNAP_PREFIX + id;
+const dropSnap = id => chrome.storage.local.remove(snapKey(id)).catch(() => {});
 export const DEFAULT_PRESETS = [
   { label: 'Agent finishes', guide: 'The agent (Claude Code or another assistant) has finished its task and is no longer running. Also tell me if it stops to ask me something.' },
   { label: 'CI passes or fails', guide: 'Every check or pipeline run has finished. Tell me whether they passed, or which one failed.' },
@@ -122,7 +131,7 @@ export function writeVerdict(name, v) {
   return run;
 }
 
-/** Start watching one tab. w: { group, groupId, tabId, url, guide, kind, stage, every, giveUp, notify, askStage, move }. */
+/** Start watching one tab. w: { group, groupId, tabId, url, guide, kind, stage, every, giveUp, notify, askStage, move, pick }. */
 export async function startWatcher(w) {
   const now = Date.now();
   const id = `${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -132,6 +141,8 @@ export async function startWatcher(w) {
     until: w.giveUp ? now + w.giveUp * 1000 : 0, giveUp: GIVE_UP.includes(w.giveUp) ? w.giveUp : (w.giveUp ? Math.round(w.giveUp) : 0), notify: w.notify !== false, askStage: !!w.askStage, move: !!w.move,
     state: 'on', reason: '', lastCheck: 0, lastSig: '', checks: 0, errors: 0, notified: '', created: now, since: now,
   };
+  const pick = cleanPick(w.pick);
+  if (pick) rec.pick = pick;
   // A tab can have several watchers. A new one replaces one on the same tab that asks the same thing
   // (the same words, or a second "ready for the next stage" watcher), running or settled, and a task
   // keeps at most MAX_PER_TASK running across its tabs.
@@ -147,16 +158,18 @@ export async function startWatcher(w) {
     while (out.length > 50) { const i = out.findIndex(x => x.state !== 'on'); out.splice(i < 0 ? 0 : i, 1); }
     return out;
   });
-  for (const d of dropped) await chrome.alarms.clear(alarmName(d)).catch(() => {});
+  for (const d of dropped) { await chrome.alarms.clear(alarmName(d)).catch(() => {}); await dropSnap(d); }
   await schedule(rec);
   return rec;
 }
 export async function stopWatcher(id, reason = 'Stopped by you.') {
   await chrome.alarms.clear(alarmName(id)).catch(() => {});
+  await dropSnap(id);
   await updateWatcher(id, { state: 'stopped', reason, seen: true });
 }
 export async function removeWatcher(id) {
   await chrome.alarms.clear(alarmName(id)).catch(() => {});
+  await dropSnap(id);
   await edit(list => list.filter(w => w.id !== id));
 }
 export const TAB_CLOSED = 'Its tab was closed.';
@@ -190,10 +203,15 @@ async function schedule(w) {
 export async function ensureAlarms() {
   await migrateWatchers();
   const alarms = new Set((await chrome.alarms.getAll()).map(a => a.name));
-  for (const w of await listWatchers()) {
+  const list = await listWatchers();
+  for (const w of list) {
     if (w.state === 'on' && !alarms.has(alarmName(w.id))) await schedule(w);
     if (w.state !== 'on' && alarms.has(alarmName(w.id))) await chrome.alarms.clear(alarmName(w.id));
   }
+  // What settled or removed watchers read is no longer needed.
+  const running = new Set(list.filter(w => w.state === 'on').map(w => snapKey(w.id)));
+  const stale = Object.keys((await chrome.storage.local.get(null)) || {}).filter(k => k.startsWith(SNAP_PREFIX) && !running.has(k));
+  if (stale.length) await chrome.storage.local.remove(stale);
 }
 
 /** The watcher's tab as it is now: by id, else by address (Chrome gives tabs new ids after a restart). Null when it's closed. */
@@ -236,8 +254,9 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
   const tabs = [tab];
   const guide = w.kind === 'stage' ? `It is ready to move on to the next stage. The rule: ${w.guide}` : w.guide;
   let r;
+  const snap = (await chrome.storage.local.get(snapKey(id)))[snapKey(id)] || '';
   try {
-    r = await check({ name: w.group, guide, tabs, lastSig: w.lastSig, previous: w.reason });
+    r = await check({ name: w.group, guide, tabs, lastSig: w.lastSig, previous: w.reason, pick: w.pick || null, snap });
   } catch (e) {
     if (e?.code === 'no-local') throw e;
     const errors = (w.errors || 0) + 1;
@@ -250,8 +269,12 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
   }
   // Follow the tab: its id after a restart, its address when it navigates.
   const at = tab ? { tabId: tab.id, url: tab.url || tab.pendingUrl || w.url } : {};
-  if (r.unchanged) return updateWatcher(id, { lastCheck: now, checks: w.checks + 1, errors: 0, error: r.note || '', ...at });
-  const patch = { lastCheck: now, checks: w.checks + 1, errors: 0, error: '', lastSig: r.sig, reason: r.reason || w.reason, last: r.state, ...at };
+  // How the page was read, for the Watch sheet: the picked element, a built-in reader or the whole page.
+  const how = r.read ? { read: r.read, pickLost: r.pickLost || '' } : {};
+  if (r.unchanged) return updateWatcher(id, { lastCheck: now, checks: w.checks + 1, errors: 0, error: r.note || '', ...at, ...how });
+  const patch = { lastCheck: now, checks: w.checks + 1, errors: 0, error: '', lastSig: r.sig, reason: r.reason || w.reason, last: r.state, ...at, ...how };
+  // What the AI saw this time, so the next check can tell it what changed.
+  if (r.snap) await chrome.storage.local.set({ [snapKey(id)]: r.snap });
   const toVerdict = { met: 'ready', needs_you: 'needs_you' }[r.state];
   if (toVerdict && w.stage && (w.kind === 'stage' || w.askStage)) {
     await writeVerdict(w.group, { stage: w.stage, verdict: toVerdict, reason: r.reason, at: now, by: 'watch', ...(toVerdict === 'ready' && w.move ? { move: true } : {}) });
@@ -259,6 +282,7 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
   // The goal settled: done, failed or waiting for you. Stop checking until you start it again.
   if (r.state === 'met' || r.state === 'failed' || r.state === 'needs_you') {
     await chrome.alarms.clear(alarmName(id)).catch(() => {});
+    await dropSnap(id);
     const mins = Math.max(1, Math.round((now - (w.since || w.created)) / 60000));
     const title = { met: `${w.group}: done`, failed: `${w.group}: it failed`, needs_you: `${w.group}: needs you` }[r.state];
     const body = r.state === 'needs_you' ? `${r.reason || 'It is waiting for you.'} Watching is paused.` : `${r.reason || ''} Watched for ${mins} min, ${w.checks + 1} checks.`;

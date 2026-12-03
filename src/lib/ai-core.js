@@ -77,14 +77,32 @@ export function normalizeSettings(s) {
       const watch = clip(String(r?.watch || '').trim(), MAX_INSTRUCTIONS);
       if (watch) o.watch = watch;
       if (fields && r?.watchRead === 'fields') o.watchRead = 'fields';
+      // The element watchers read on these pages, picked in a Watch sheet (see reading.js).
+      const pick = cleanPick(r?.pick);
+      if (pick) o.pick = pick;
       return o;
     })
-    .filter(r => r.pattern && (r.instructions || r.fields || r.watch) && compilePattern(r.pattern))
+    .filter(r => r.pattern && (r.instructions || r.fields || r.watch || r.pick) && compilePattern(r.pattern))
     .slice(0, MAX_RULES);
   return out;
 }
 
 export const MAX_RULES = 50;
+
+/** A picked element is found again by the first of these selectors that matches. */
+export const MAX_PICK_SELECTORS = 5;
+/**
+ * A picked element as stored on a watcher or a page rule: { sels: [css selectors], label }.
+ * Returns null when there is nothing usable.
+ */
+export function cleanPick(p) {
+  if (!p || typeof p !== 'object') return null;
+  const sels = [...new Set((Array.isArray(p.sels) ? p.sels : []).map(s => String(s || '').trim()).filter(s => s && s.length <= 400))].slice(0, MAX_PICK_SELECTORS);
+  if (!sels.length) return null;
+  const label = String(p.label || '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'the part you picked';
+  return { sels, label };
+}
+
 
 /* ---------- cloud providers ---------- */
 
@@ -147,7 +165,8 @@ export function mostSpecificRule(rules, url) {
 /**
  * What your page rules say to a watcher or a stage check about one page: the most specific matching
  * rule's instructions, its words for watching, and whether to read only its page fields.
- * Returns { pattern, instructions, watch, fieldsOnly } or null when no rule matches.
+ * Returns { pattern, instructions, watch, fieldsOnly, pick, pickPattern } or null when no rule matches.
+ * pick: the element saved on a rule for watchers to read (reading.js cleanPick), from the most specific rule that has one.
  */
 export function watchRuleFor(settings, url) {
   if (!url) return null;
@@ -155,8 +174,9 @@ export function watchRuleFor(settings, url) {
   const ins = mostSpecificRule(rules.filter(x => x.instructions), url);
   const wr = mostSpecificRule(rules.filter(x => x.watch), url);
   const fr = mostSpecificRule(rules.filter(x => x.fields), url);
-  if (!ins && !wr && !fr) return null;
-  return { pattern: (wr || ins || fr).pattern, instructions: ins?.instructions || '', watch: wr?.watch || '', fieldsOnly: fr?.watchRead === 'fields' };
+  const pr = mostSpecificRule(rules.filter(x => x.pick), url);
+  if (!ins && !wr && !fr && !pr) return null;
+  return { pattern: (wr || ins || fr || pr).pattern, instructions: ins?.instructions || '', watch: wr?.watch || '', fieldsOnly: fr?.watchRead === 'fields', pick: pr?.pick || null, pickPattern: pr?.pattern || '' };
 }
 export function instructionsFor(settings, groupName, url) {
   return pickInstructions(settings, groupName, url).text;
@@ -486,12 +506,13 @@ export function cleanDraft(text) {
   return clip(t, MAX_INSTRUCTIONS);
 }
 
-/** Keep the start and the end of a long text (state often sits at the end of a page, like a PR's merge box). */
-export function headTail(text, max) {
+/** Keep the start and the end of a long text (state often sits at the end of a page, like a PR's merge box). headShare: the part kept from the start. */
+export function headTail(text, max, headShare = 0.65) {
   const t = String(text ?? '');
   if (t.length <= max) return t;
-  const head = Math.ceil(max * 0.65);
+  const head = Math.ceil(max * Math.min(1, Math.max(0, headShare)));
   const tail = max - head - 5;
+  if (tail <= 0) return t.slice(0, max);
   return `${t.slice(0, head)}\n…\n${t.slice(-tail)}`;
 }
 
