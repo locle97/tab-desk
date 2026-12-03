@@ -329,16 +329,13 @@ function renderMain() {
   if (PANEL && view.kind !== 'dashboard') view = { kind: 'dashboard' }; // e.g. after a restore or a move
   const counts = urlCounts();
   if (view.kind === 'dashboard') {
-    // Redraws come from tab and AI events too: keep a note being typed and the focused row.
-    const a = document.activeElement;
-    const note = a?.matches?.('[data-bnote]') ? { id: a.dataset.bnote, v: a.value, s: a.selectionStart, e: a.selectionEnd } : null;
-    const rowFocus = !note && a?.closest?.('.b-row')?.dataset.bgid;
+    // Redraws come from tab and AI events too: keep the focused row.
+    const rowFocus = document.activeElement?.closest?.('.b-row')?.dataset.bgid;
     const scroll = $('#main').scrollTop;
     $('#main').innerHTML = renderDashboard();
     packCards();
     $('#main').scrollTop = scroll;
-    if (note) { const n = document.querySelector(`[data-bnote="${note.id}"]`); if (n) { n.value = note.v; n.focus(); n.setSelectionRange(note.s, note.e); } }
-    else if (rowFocus) document.querySelector(`.b-row[data-bgid="${rowFocus}"]`)?.focus({ preventScroll: true });
+    if (rowFocus) document.querySelector(`.b-row[data-bgid="${rowFocus}"]`)?.focus({ preventScroll: true });
     return;
   }
   let h = '<div class="pane">';
@@ -569,7 +566,7 @@ function renderDashboard() {
       else b += B.renderBoard({ columns: boardColumns() });
       if (model.inbox.length) b += inboxRow();
     }
-    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> or <kbd>W</kbd> watch</span><span><kbd>Space</kbd> open</span><span><kbd>A</kbd> acknowledge</span><span><kbd>N</kbd> note</span><span>Drag a row to the next stage, or back</span></div>`;
+    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> or <kbd>W</kbd> watch</span><span><kbd>Space</kbd> open</span><span><kbd>A</kbd> acknowledge</span><span>Drag a row to the next stage, or back</span></div>`;
     return b + '</div>';
   }
   const sorted = sortGroups(model.groups, sortMode());
@@ -994,7 +991,6 @@ function endDrag() {
 }
 
 document.addEventListener('focusout', e => { if (e.target.id === 'renameInput') commitRename(); });
-document.addEventListener('input', e => { if (e.target.matches?.('[data-bnote]')) B.onNoteInput(e.target); });
 document.addEventListener('change', e => { if (e.target.matches?.('[data-bplace]')) B.onPlace(e.target); });
 ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, () => B.noteActivity(), { capture: true, passive: true }));
 chrome.tabs.onActivated.addListener(({ tabId }) => { const x = tabById(tabId); B.noteActiveTab(x?.t, x?.owner); });

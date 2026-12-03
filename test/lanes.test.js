@@ -21,8 +21,9 @@ test('cleanLanes keeps what is valid; a lanes setup from the last version become
     { label: '' },
   ]);
   assert.deepEqual(out.map(l => l.id), ['blocked', 'dup-id']);
-  assert.deepEqual(out[0], { id: 'blocked', label: 'Blocked', color: 'grey', who: 'you', exit: 'Waiting on design', auto: false, watch: '', buttons: [{ label: 'Docs', action: 'link', arg: 'https://x.dev/{title}' }] });
-  assert.deepEqual([out[1].who, out[1].exit, out[1].auto, out[1].watch], ['agent', 'Merged.', true, 'ready']);
+  assert.deepEqual(out[0], { id: 'blocked', label: 'Blocked', color: 'grey', who: 'you', exit: 'Waiting on design', auto: false, buttons: [{ label: 'Docs', action: 'link', arg: 'https://x.dev/{title}' }] });
+  assert.deepEqual([out[1].who, out[1].exit, out[1].auto], ['agent', 'Merged.', true]);
+  assert.equal('watch' in out[1], false, 'a stage no longer starts watchers by itself');
   assert.equal(cleanLanes([]), DEFAULT_STAGES);
   assert.equal(cleanLanes('nope'), DEFAULT_STAGES);
 });

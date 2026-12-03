@@ -71,22 +71,24 @@ try {
   assert.deepEqual((await page.$$eval('.b-lane[data-lane=plan] .b-row .nm', ns => ns.map(n => n.textContent))).sort(), ['Checkout redesign', 'Incident 4821']);
   assert.equal((await page.textContent('.b-row:has-text("Incident 4821") .b-act.watch')).trim(), 'Watch');
   assert.equal(await page.$$eval('.b-act', bs => bs.filter(b => /Move to/.test(b.textContent)).length), 0, 'no Move to buttons');
-  assert.match(await page.textContent('.b-lane[data-lane=review] .b-exit'), /^Next when: The pull request is approved/);
+  assert.equal(await page.locator('.b-exit').count(), 0, 'no “Next when” line under the stage header');
+  assert.doesNotMatch(await page.textContent('#board'), /Next when/);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board.png') });
-  step('board shows every group as a task in the first stage, with the stage rules');
+  step('board shows every group as a task in the first stage, without the stage rule text');
 
-  // Resume card: a note is kept on this device; a new task can be placed in any stage once.
+  // The card: no note field and no stage rule; a new task can be placed in any stage once.
   const brow = n => `.b-row:has-text("${n}")`;
   await page.click(`${brow('Incident 4821')} .b-main`);
-  await page.waitForSelector('.b-detail textarea');
-  await page.fill('.b-detail textarea', 'Check the 5xx spike after the deploy');
-  await page.waitForTimeout(900);
+  await page.waitForSelector('.b-detail .b-now');
+  assert.equal(await page.locator('.b-detail textarea').count(), 0, 'no note field');
+  assert.doesNotMatch(await page.textContent('.b-detail'), /Your note|Next when/i);
+  assert.match(await page.textContent('.b-detail .b-now-stage'), /^In Plan for .+\.$/);
   await page.selectOption('.b-detail [data-bplace]', 'review');
   await page.waitForSelector(`.b-lane[data-lane=review] ${brow('Incident 4821')}`);
   await page.waitForTimeout(700);
   await page.reload();
-  await page.waitForSelector(`.b-lane[data-lane=review] ${brow('Incident 4821')} .b-noted`);
-  step('a row opens its resume card; the note is saved; a new task is placed in a stage');
+  await page.waitForSelector(`.b-lane[data-lane=review] ${brow('Incident 4821')}`);
+  step('a row opens its card, with no note field or stage rule; a new task is placed in a stage');
 
   // One stage at a time: a drag moves to the next stage, can't skip ahead, and can go back.
   // Right after the reload the board may still redraw once; drag again if the first drop landed on the old row.
@@ -101,7 +103,8 @@ try {
   await page.waitForSelector(`.b-lane[data-lane=build] ${brow('Incident 4821')}`);
   await page.click('.toast button');
   await page.waitForSelector(`.b-lane[data-lane=test] ${brow('Incident 4821')}`);
-  step('drag one stage forward; a drag can’t skip ahead, sends back, and undoes');
+  assert.equal((await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers || [])).length, 0, 'moving a task to a stage starts no watcher');
+  step('drag one stage forward; a drag can’t skip ahead, sends back, and undoes; no watcher starts by itself');
 
   // The AI's answer shows on the row: Ready lights the move button, Needs you flags it until acknowledged.
   const verdict = v => page.evaluate(v => chrome.storage.local.set({ stageVerdicts: { 'Incident 4821': v } }), v);

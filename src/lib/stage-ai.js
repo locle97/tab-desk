@@ -40,7 +40,7 @@ export function pageBlocks(pages, budget) {
 
 /**
  * The stage check. stage: { label, who, exit }, next: the next stage's label ('Done' at the end).
- * history: your note and recent moves (board.js historyContext), or ''.
+ * history: your recent moves (board.js historyContext), or ''.
  */
 export function stagePrompt({ name, stage, next, pages, history = '', lang = 'en', budget = 60000 }) {
   const system = `You track one task for someone running several tasks in parallel. The task is the browser tab group "${name}". ` +
