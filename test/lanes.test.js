@@ -38,7 +38,9 @@ test('the stage check asks one question with the stage rule and your history', (
   assert.match(system, /It may move on to "Review" when: The agent opened a pull request\./);
   assert.match(system, /"needs_you" when it is blocked on the person/);
   assert.match(user, /^The person’s own decisions/);
-  assert.match(user, /Summary: Writing retries\n<page>\nDone\. Opened PR #212\.\n<\/page>/);
+  assert.match(user, /<page>\nDone\. Opened PR #212\.\n<\/page>/);
+  assert.doesNotMatch(user, /Summary:/, 'the saved summary can be older than the page: only sent when there is no page text');
+  assert.match(stagePrompt({ name: 'P', stage: { label: 'B', who: 'agent', exit: 'x' }, next: 'R', pages: [{ title: 'C', url: 'u', summary: 'Writing retries' }] }).user, /Summary: Writing retries/);
   assert.doesNotMatch(user, /Status:/);
 });
 

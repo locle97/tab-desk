@@ -17,6 +17,7 @@ import {
 } from './ai-core.js';
 import { fieldPlanFor, foundAny, factsLine, fieldsBlock } from './fields.js';
 import { JEV_URL, JEV_ORIGINS, jevThreshold, JEV_BUDGET, JEV_USD_PER_TOKEN, jevRequest, jevStageRequest, JEV_STAGE_VERDICTS, parseJev, jevError, reasonPrompt, stageReasonPrompt, reasonOf, notYetLine } from './jev.js';
+import { cleanPick, readerFor, readerSpec, snapOf, lineDiff, changesText, WATCH_HEAD_SHARE } from './reading.js';
 import { pageBlocks, stagePrompt, watchPrompt, parseVerdict, STAGE_SCHEMA, WATCH_SCHEMA, VERDICTS, WATCH_STATES } from './stage-ai.js';
 
 const SETTINGS_KEY = 'aiSettings';
@@ -97,14 +98,43 @@ export const revokePageAccess = () => chrome.permissions.remove({ origins: PAGE_
 
 /* ---------- extraction ---------- */
 
-// Runs inside the page. Must be self-contained.
-function extractInPage() {
+// Runs inside the page. Must be self-contained. how (optional, for watchers and stage checks, see reading.js):
+//   { sels: [css], reader: { roots, strip, busy } } read only a picked element (the first selector that
+//   matches), else only a built-in reader's parts of the page; when neither is on the page, the whole page.
+function extractInPage(how = null) {
+  const sels = how?.sels || [];
+  const reader = how?.reader || null;
+  const first = list => { for (const s of list) { try { const el = document.querySelector(s); if (el) return el; } catch {} } return null; };
+  let picked = null, readerHit = false, busy = null;
+  if (sels.length) picked = first(sels);
   // Prefer the page's main area. (Not the first <article>: on apps like GitHub that can be a single
   // comment, which hides the pull request's own state.)
-  const pick = document.querySelector('main, [role=main]') || document.querySelector('article') || document.body;
+  let pick = picked || null;
+  if (!pick && reader?.roots?.length) {
+    const box = document.createElement('div');
+    for (const r of reader.roots) {
+      let all = [];
+      try { all = [...document.querySelectorAll(r.sel)]; } catch {}
+      // Not a part that sits inside one already taken (a timeline item inside the header).
+      all = all.filter(el => ![...box.children].some(c => c._src?.contains(el)));
+      for (const el of (r.last ? all.slice(-r.last) : all.slice(0, 1))) { const c = el.cloneNode(true); c._src = el; box.append(c, document.createTextNode('\n')); }
+    }
+    if (box.children.length) { pick = box; readerHit = true; }
+  }
+  if (!pick) pick = document.querySelector('main, [role=main]') || document.querySelector('article') || document.body;
+  if (reader?.busy) {
+    let re = null;
+    try { re = new RegExp(reader.busy.label, 'i'); } catch {}
+    busy = false;
+    for (const el of document.querySelectorAll(reader.busy.sel)) {
+      const v = (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (re && re.test(v) && (el.offsetParent || el.getClientRects().length)) { busy = true; break; }
+    }
+  }
   let text = '';
   if (pick) {
-    const clone = pick.cloneNode(true);
+    const clone = pick === document.body || pick.isConnected ? pick.cloneNode(true) : pick;
+    for (const s of reader?.strip || []) { try { clone.querySelectorAll(s).forEach(n => n.remove()); } catch {} }
     // Icons carry state that text alone misses (a green check next to a reviewer, a yellow dot on a
     // running check). Turn each icon into a short text label before anything is removed: its own
     // label or tooltip if it has one, else what its icon name and color mean.
@@ -145,7 +175,7 @@ function extractInPage() {
     // innerText needs layout; a detached clone has none, so fall back to textContent with block breaks.
     clone.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, br, div, section, tr, header, form').forEach(n => n.append('\n'));
     text = clone.textContent || '';
-    if (text.trim().length < 50 && document.body) text = document.body.innerText || text;
+    if (!picked && !readerHit && text.trim().length < 50 && document.body) text = document.body.innerText || text;
   }
   // Short status signals the page shows on badges and in status areas, e.g. GitHub's
   // "Status: Merged", "Review required", "All checks have passed". Put first so they're never cut off.
@@ -158,7 +188,9 @@ function extractInPage() {
     if (states.length >= 8) break;
   }
   const desc = document.querySelector('meta[name=description], meta[property="og:description"]')?.content || '';
-  return { title: document.title, lang: document.documentElement.lang || '', desc, states, text: text.slice(0, 120000) };
+  // A picked element is read alone: no page-wide badges or description around it.
+  if (picked) return { title: document.title, lang: document.documentElement.lang || '', desc: '', states: [], text: text.slice(-120000), picked: true, pickLost: false, busy };
+  return { title: document.title, lang: document.documentElement.lang || '', desc, states, text: text.slice(0, 120000), picked: false, pickLost: sels.length > 0, readerHit, busy };
 }
 
 // Runs inside the page. Must be self-contained. Reads the page fields of a rule (see fields.js) from the
@@ -217,7 +249,7 @@ export async function readFields(tab, fields) {
 /**
  * Read a tab's text. Never reloads sleeping tabs. Returns {title, url, lang, text, readable, reason}.
  */
-export async function extractTab(tab, { access, fields = null }) {
+export async function extractTab(tab, { access, fields = null, how = null }) {
   const url = tab.url || tab.pendingUrl || '';
   const base = { title: tab.title || url, url, lang: '', text: '', readable: false, reason: '' };
   if (tab.incognito) return { ...base, reason: 'incognito' };
@@ -225,11 +257,12 @@ export async function extractTab(tab, { access, fields = null }) {
   if (notLoaded(tab)) return { ...base, reason: 'sleeping' };
   if (!access) return { ...base, reason: 'no-access' };
   try {
-    const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: extractInPage });
+    const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: extractInPage, args: [how] });
     const r = res?.result;
     if (!r) return { ...base, reason: 'failed' };
     const states = Array.isArray(r.states) && r.states.length ? `Page state: ${r.states.join(' · ')}` : '';
-    const text = cleanText([states, r.desc, r.text].filter(Boolean).join('\n\n')).slice(0, 100000);
+    const all = cleanText([states, r.desc, r.text].filter(Boolean).join('\n\n'));
+    const text = all.length <= 100000 ? all : r.picked ? all.slice(-100000) : all.slice(0, 100000);
     let values = null;
     if (fields?.length) {
       try {
@@ -237,7 +270,8 @@ export async function extractTab(tab, { access, fields = null }) {
         values = fr?.result || null;
       } catch {}
     }
-    return { ...base, title: r.title || base.title, lang: langCode(r.lang), text, readable: text.length > 0, reason: text ? '' : 'empty', ...(values ? { fields: values } : {}) };
+    const seen = { picked: !!r.picked, pickLost: !!r.pickLost, readerHit: !!r.readerHit, busy: typeof r.busy === 'boolean' ? r.busy : null };
+    return { ...base, title: r.title || base.title, lang: langCode(r.lang), text, readable: text.length > 0, reason: text ? '' : 'empty', ...seen, ...(values ? { fields: values } : {}) };
   } catch {
     return { ...base, reason: 'restricted' };
   }
@@ -913,13 +947,6 @@ export async function testJev(key) {
   return { model: r.model, state: r.state };
 }
 
-/** The pages of some tabs for a stage or watch prompt. Page text only when it may be read and sent. */
-/**
- * The tabs as the watch and stage prompts see them. Each page follows your most specific matching page
- * rule: its instructions and watch words go along, its page fields (or a built-in preset's) are read
- * fresh, and a rule set to read the fields only leaves the page
- * text out. Then the signature is the fields alone, so a watcher wakes the AI only when they change.
- */
 /* ---------- GitHub CLI ---------- */
 // The Claude Code helper can run `gh` on this computer. Watchers and stage checks don't use it (they read
 // the page); Settings › General › GitHub only checks that it's ready for features that will.
@@ -955,7 +982,17 @@ export async function readRunBadge(p, { signal } = {}) {
   throw new AiError(reply?.message || 'The helper couldn’t read that run.', reply?.code || 'other');
 }
 
-async function promptPages(tabs, { withText, access, settings = null }) {
+/**
+ * The tabs as the watch and stage prompts see them. Each page follows your most specific matching page
+ * rule: its instructions and watch words go along, its page fields (or a built-in preset's) are read
+ * fresh, and a rule set to read the fields only leaves the page text out (then the signature is the
+ * fields alone, so a watcher wakes the AI only when they change).
+ * What is read of the page (reading.js): the element you picked for the watcher (watch.pick), else the
+ * one saved on the page rule, else a built-in reader's parts, else the whole page. With watch.snap (what
+ * was read when the AI last answered), each page also carries what changed since then.
+ * The tab's saved summary goes along only when its page can't be read: it can be older than the page.
+ */
+async function promptPages(tabs, { withText, access, settings = null, watch = null }) {
   await loadInsights();
   const out = [];
   for (const t of tabs) {
@@ -966,14 +1003,26 @@ async function promptPages(tabs, { withText, access, settings = null }) {
     if (rule && (rule.instructions || rule.watch)) p.rule = { pattern: rule.pattern, instructions: rule.instructions, watch: rule.watch };
     if (withText && access) {
       const plan = settings ? fieldPlanFor(settings, url) : null;
-      const page = await extractTab(t, { access, fields: plan?.fields });
+      const pick = cleanPick(watch?.pick) || cleanPick(rule?.pick);
+      const reader = readerFor(url);
+      const how = pick ? { sels: pick.sels, reader: readerSpec(reader) } : reader ? { reader: readerSpec(reader) } : null;
+      const page = await extractTab(t, { access, fields: plan?.fields, how });
       const found = !!(plan && page.fields && foundAny(plan.fields, page.fields));
       if (found) p.fields = fieldsBlock(plan.fields, page.fields);
       if (found && rule?.fieldsOnly && plan.source === 'rule') {
         p.fieldsOnly = true;
         p.sig = fnv(JSON.stringify(page.fields));
-      } else if (page.readable) { p.text = page.text; p.states = page.states || ''; p.sig = contentSig(page) + (found ? fnv(JSON.stringify(page.fields)) : ''); }
-      else p.unreadable = page.reason || 'unreadable';
+      } else if (page.readable) {
+        p.text = page.text;
+        if (page.picked) p.picked = pick.label;
+        else if (page.readerHit || (reader && !reader.roots)) p.reader = { id: reader.id, name: reader.name, what: reader.what };
+        if (pick && page.pickLost) p.pickLost = pick.label;
+        p.head = page.picked ? WATCH_HEAD_SHARE : (p.reader ? reader.head : WATCH_HEAD_SHARE);
+        if (page.busy != null) p.busy = page.busy;
+        p.snap = snapOf(page.text);
+        if (watch && watch.snap) p.changes = changesText(lineDiff(watch.snap, p.snap, { max: watch.changesMax || 4000 }));
+        p.sig = contentSig(page) + (found ? fnv(JSON.stringify(page.fields)) : '') + (page.busy != null ? `:${page.busy ? 1 : 0}` : '');
+      } else p.unreadable = page.reason || 'unreadable';
     }
     out.push(p);
   }
@@ -1026,19 +1075,24 @@ export async function stageCheck(group, { stage, next, history = '', lastSig = '
 
 /**
  * One watch check: read the tabs and ask whether what you asked for happened.
- * Returns { state, reason, sig, unchanged } where unchanged means the pages didn't change since `lastSig`
- * (no AI call was made then), or { state: 'failed', reason } when no watched tab is left.
+ * pick: the element you picked for this watcher (reading.js), or null. snap: what was read when the AI
+ * last answered, so the prompt can say what changed since.
+ * Returns { state, reason, sig, unchanged, snap, pickLost, read } where unchanged means the pages didn't
+ * change since `lastSig` (no AI call was made then), snap is what was read now, pickLost names the picked
+ * element when it wasn't on the page, read says how the page was read ('picked' | reader id | 'page'),
+ * or { state: 'failed', reason } when no watched tab is left.
  */
-export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '', signal } = {}) {
+export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '', pick = null, snap = '', signal } = {}) {
   if (!tabs.length) return { state: 'failed', reason: 'The tab you were watching was closed.', sig: '' };
   const access = await hasPageAccess();
   if (!access) throw new AiError('Watching needs page access. Allow it in Settings › General › Privacy.', 'access');
   const st = await engineState();
-  const pages = await promptPages(tabs, { withText: true, access, settings: st.settings });
-  const sig = fnv(JSON.stringify(pages.map(p => [p.url, p.sig || p.unreadable || ''])));
-  if (lastSig && sig === lastSig) return { unchanged: true, sig };
-  if (pages.every(p => p.unreadable)) return { unchanged: true, sig, note: 'Chrome has the watched tabs asleep or unreadable.' };
   const engine = pickEngine('tab', st.settings, st.local, st.hasKey);
+  const pages = await promptPages(tabs, { withText: true, access, settings: st.settings, watch: { pick, snap, changesMax: engine === 'local' ? 1500 : 4000 } });
+  const sig = fnv(JSON.stringify(pages.map(p => [p.url, p.sig || p.unreadable || ''])));
+  const seen = { snap: pages[0]?.snap || '', pickLost: pages.find(p => p.pickLost)?.pickLost || '', read: pages[0]?.picked ? 'picked' : pages[0]?.reader?.id || (pages[0]?.text ? 'page' : '') };
+  if (lastSig && sig === lastSig) return { unchanged: true, sig, ...seen };
+  if (pages.every(p => p.unreadable)) return { unchanged: true, sig, note: 'Chrome has the watched tabs asleep or unreadable.' };
   if (engine === 'cloud' && !cloudConsent(st.settings)) throw new AiError(`Watching sends page text to ${CLOUDS[st.settings.cloud].name}. Summarize a tab once to agree, or use the on-device model.`, 'consent');
   // Jev first: it decides the state cheaply. "Not yet" ends the check with no AI call; a decided state
   // gets its one-sentence reason from your engine. When Jev isn't sure (or fails), the full AI check runs.
@@ -1053,14 +1107,14 @@ export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '
         console.warn('Jev failed; the AI decides this check', e);
       }
       if (j && j.confidence >= jevThreshold(st.settings)) {
-        if (j.state === 'not_yet') return { state: 'not_yet', reason: notYetLine(j.confidence), sig, engine: 'jev', confidence: j.confidence };
+        if (j.state === 'not_yet') return { state: 'not_yet', reason: notYetLine(j.confidence), sig, engine: 'jev', confidence: j.confidence, ...seen };
         const rp = reasonPrompt({ name, guide, state: j.state, pageText: pageBlocks(pages, engine === 'local' ? 6000 : 60000), lang: uiLang() });
         let reason = '';
         try { reason = reasonOf(await askText({ kind: 'watch-reason', ...rp, group: name, signal, engine, st }), j.state); } catch (e) {
           if (e?.name === 'AbortError' || e?.code === 'no-local') throw e;
           reason = reasonOf('', j.state);
         }
-        return { state: j.state, reason, sig, engine: 'jev', confidence: j.confidence };
+        return { state: j.state, reason, sig, engine: 'jev', confidence: j.confidence, ...seen };
       }
     }
   }
@@ -1068,7 +1122,7 @@ export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '
   const text = await askJson({ kind: 'watch', system, user, schema: WATCH_SCHEMA, group: name, signal, engine, st });
   const r = parseVerdict(text, 'state', WATCH_STATES);
   if (!r) throw new AiError('The AI’s answer wasn’t one of met, not yet, needs you or failed.', 'empty');
-  return { ...r, sig, engine };
+  return { ...r, sig, engine, ...seen };
 }
 
 /** Start the on-device model download. Call from a click. */

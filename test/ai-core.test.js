@@ -389,8 +389,8 @@ test('watchRuleFor: a page rule’s instructions, watch words and fields-only se
   ] });
   assert.equal(settings.rules[2].watchRead, undefined, 'fields only needs fields');
   const r = watchRuleFor(settings, 'https://github.com/a/b/pull/5');
-  assert.deepEqual(r, { pattern: 'github.com/*/*/pull/*', instructions: 'Site-wide words.', watch: 'Ignore the codecov check.', fieldsOnly: true });
-  assert.deepEqual(watchRuleFor(settings, 'https://github.com/a/b'), { pattern: 'github.com', instructions: 'Site-wide words.', watch: '', fieldsOnly: false });
+  assert.deepEqual(r, { pattern: 'github.com/*/*/pull/*', instructions: 'Site-wide words.', watch: 'Ignore the codecov check.', fieldsOnly: true, pick: null, pickPattern: '' });
+  assert.deepEqual(watchRuleFor(settings, 'https://github.com/a/b'), { pattern: 'github.com', instructions: 'Site-wide words.', watch: '', fieldsOnly: false, pick: null, pickPattern: '' });
   assert.equal(watchRuleFor(settings, 'https://example.com'), null);
   assert.ok(normalizeSettings({ rules: [{ pattern: 'a.com', watch: 'only this' }] }).rules.length === 1, 'a rule with only watch words is kept');
 });

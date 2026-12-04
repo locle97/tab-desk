@@ -7,7 +7,7 @@ const alarms = new Map();
 let tabs = [];
 globalThis.chrome = {
   storage: { local: {
-    get: async k => (typeof k === 'string' ? { [k]: store[k] } : Object.fromEntries((k || []).map(x => [x, store[x]]))),
+    get: async k => (k == null ? { ...store } : typeof k === 'string' ? { [k]: store[k] } : Object.fromEntries((k || []).map(x => [x, store[x]]))),
     set: async o => { Object.assign(store, JSON.parse(JSON.stringify(o))); },
     remove: async k => { delete store[k]; },
   }, onChanged: { addListener() {} } },
@@ -207,4 +207,29 @@ test('the last picked check interval is remembered; 1 minute until one is saved'
   assert.equal(await W.loadLastEvery(), 60, 'a value no longer offered falls back to 1 minute');
   assert.equal(W.cleanEvery('300'), 300);
   assert.equal(W.cleanEvery(undefined), 60);
+});
+
+test('a watcher keeps what the AI last saw to tell it what changed, passes its picked part, and lets go of both when it settles', async () => {
+  const w = await start({ pick: { sels: ['#status', ''], label: 'div: “Status”' } });
+  assert.deepEqual(w.pick, { sels: ['#status'], label: 'div: “Status”' });
+  const seen = [];
+  const check = r => async a => { seen.push({ pick: a.pick, snap: a.snap }); return r; };
+  await W.runCheck(w.id, { notifyFn: async () => {}, check: check({ state: 'not_yet', reason: 'Building', sig: 's1', snap: 'Status: Building', read: 'picked' }) });
+  assert.deepEqual(seen[0], { pick: { sels: ['#status'], label: 'div: “Status”' }, snap: '' });
+  assert.equal(store[`watchSnap:${w.id}`], 'Status: Building');
+  await W.runCheck(w.id, { notifyFn: async () => {}, check: check({ state: 'not_yet', reason: 'Building', sig: 's2', snap: 'Status: Building 2', read: 'page', pickLost: 'div: “Status”' }) });
+  assert.equal(seen[1].snap, 'Status: Building');
+  let cur = (await W.listWatchers())[0];
+  assert.deepEqual([cur.read, cur.pickLost], ['page', 'div: “Status”']);
+  await W.runCheck(w.id, { notifyFn: async () => {}, check: check({ state: 'met', reason: 'Ready', sig: 's3', snap: 'Status: Ready', read: 'picked' }) });
+  assert.equal(store[`watchSnap:${w.id}`], undefined, 'settled: nothing kept');
+  cur = (await W.listWatchers())[0];
+  assert.deepEqual([cur.state, cur.pickLost], ['met', '']);
+  const w2 = await start({ guide: 'other' });
+  store[`watchSnap:${w2.id}`] = 'x';
+  store['watchSnap:gone'] = 'y';
+  await W.ensureAlarms();
+  assert.deepEqual(Object.keys(store).filter(k => k.startsWith('watchSnap:')), [`watchSnap:${w2.id}`], 'only running watchers keep theirs');
+  await W.removeWatcher(w2.id);
+  assert.equal(store[`watchSnap:${w2.id}`], undefined);
 });

@@ -20,9 +20,12 @@ const SHOTS = process.env.SHOTS_DIR;
 const step = msg => console.log('✓', msg);
 
 let liveText = 'The first version of this page.';
+let deployStatus = 'Building';
 const server = createServer((req, res) => {
   res.setHeader('content-type', 'text/html');
   const body = req.url === '/live' ? `<main><h1>Live page</h1><p>${liveText}</p></main>`
+    : req.url === '/deploy'
+    ? `<main><h1>Deploy web-42</h1>${deployStatus ? `<section class="status-card"><h3>Status</h3><p><span class="badge">${deployStatus}</span> on production</p></section>` : '<p>Moved.</p>'}<div class="logs">${Array.from({ length: 40 }, (_, i) => `<p>LOG-LINE ${i} compiling module ${'x'.repeat(40)}</p>`).join('')}</div></main>`
     : req.url === '/issue/7'
     ? `<meta name="user-login" content="me-user"><main><h1>Fix the login page</h1><span class="State">Open</span><dl><dt>Assignee</dt><dd>me-user</dd><dt>Labels</dt><dd>bug</dd></dl><p>Long discussion that says Closed and Merged many times. ${'Closed. Merged. '.repeat(40)}</p></main>`
     : req.url === '/long'
@@ -802,7 +805,8 @@ try {
   await page.waitForFunction(() => /The key works\. jev-1\.14\.0 answered/.test(document.querySelector('#jevMsg')?.textContent || ''));
   if (SHOTS) { await page.locator('#aiKey-jev').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'ai-settings-jev.png') }); }
   await page.click('[data-m=ok]');
-  await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Settings saved'));
+  // Not the toast: one from an earlier save can still be showing.
+  await page.waitForFunction(async () => (await chrome.storage.local.get('aiSettings')).aiSettings?.watchJudge === 'jev');
   const sj = (await page.evaluate(() => chrome.storage.local.get(['aiSettings', 'aiJevKey'])));
   assert.equal(sj.aiSettings.watchJudge, 'jev');
   assert.equal(sj.aiSettings.jevConfidence, 50);
@@ -866,6 +870,113 @@ try {
   await page.check('input[name=aiJudge][value=ai]');
   await page.click('[data-m=ok]');
   step('Jev classifies watch and stage checks (an unchanged task makes no call): “not yet” costs no AI call, a decided state gets its reason from the AI, an unsure one goes to the AI; Test and Usage');
+
+  // How a watcher reads a tab: built-in readers, what changed since the last answer, and a picked part.
+  const promptFor = (url, extra = {}) => page.evaluate(async ({ url, extra }) => {
+    const AI = await import('./lib/ai.js');
+    const [t] = await chrome.tabs.query({ url });
+    await AI.watchCheck({ name: 'Read', guide: 'It finished.', tabs: [t], ...extra }).catch(() => {});
+    return (await window.tabDeskAiLog()).findLast(e => e.kind === 'watch')?.user || '';
+  }, { url, extra });
+  await ctx.route('https://claude.ai/**', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: `<title>Fix retries · Claude Code</title><main><p>CONVERSATION-START the first message</p>${Array.from({ length: 120 }, (_, i) => `<p>Earlier turn ${i} ${'lorem ipsum '.repeat(12)}</p>`).join('')}<p>LAST-MESSAGE: Done. Opened PR #212.</p><form><textarea>DRAFT-IN-COMPOSER</textarea></form><button aria-label="Stop response">■</button></main>` }));
+  await ctx.route('https://github.com/acme/web/pull/77', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: `<title>Add retries · Pull Request #77</title><main><div id="partial-discussion-header"><h1>PR-HEADER Add retries</h1><span class="State">Open</span></div>${Array.from({ length: 10 }, (_, i) => `<div class="js-timeline-item"><p>TIMELINE-${i} comment ${'words '.repeat(20)}</p></div>`).join('')}<div id="partial-pull-merging"><h3 class="status-heading">MERGEBOX Some checks were not successful</h3></div><div class="sidebar-junk">SIDEBAR-NOISE</div></main>` }));
+  const readPages = [];
+  for (const u of ['https://claude.ai/code/session_01AbCdEfGh', 'https://github.com/acme/web/pull/77', U('/deploy')]) { const pg = await ctx.newPage(); await pg.goto(u); readPages.push(pg); }
+  await page.bringToFront();
+  const chat = await promptFor('https://claude.ai/code/session_01AbCdEfGh');
+  assert.match(chat, /Read with the Agent chat reader/);
+  assert.match(chat, /a Stop button is showing/);
+  assert.match(chat, /LAST-MESSAGE: Done\. Opened PR #212\./);
+  assert.doesNotMatch(chat, /DRAFT-IN-COMPOSER/, 'what you are typing is not read');
+  assert.doesNotMatch(chat, /Summary:/);
+  const prRead = await promptFor('https://github.com/acme/web/pull/77');
+  assert.match(prRead, /Read with the GitHub pull request reader/);
+  assert.match(prRead, /PR-HEADER[\s\S]*TIMELINE-9[\s\S]*MERGEBOX/);
+  assert.doesNotMatch(prRead, /TIMELINE-3\b|SIDEBAR-NOISE/, 'only the newest activity, no sidebar');
+  // What changed since the last answer.
+  const deployBefore = await page.evaluate(async u => { const AI = await import('./lib/ai.js'); const [t] = await chrome.tabs.query({ url: u }); return (await AI.extractTab(t, { access: true })).text; }, U('/deploy'));
+  deployStatus = 'Ready';
+  await readPages[2].reload();
+  await page.bringToFront();
+  const changed = await promptFor(U('/deploy'), { snap: deployBefore });
+  assert.match(changed, /<changes>\nNew or changed lines:\n\+ Ready on production\nLines that are gone:\n- Building on production\n<\/changes>/);
+  step('watchers read agent chats and GitHub pull requests with built-in readers, and get what changed since the last answer');
+
+  // Pick a part of the page: the picker on the tab, then the watcher reads only that part.
+  await page.evaluate(async u => {
+    const P = await import('./lib/picker.js');
+    const [t] = await chrome.tabs.query({ url: u });
+    window.__picked = P.pickElement(t);
+  }, U('/deploy'));
+  const dp = readPages[2];
+  await dp.waitForSelector('tab-desk-picker');
+  await dp.hover('.status-card .badge');
+  await dp.keyboard.press('ArrowUp');
+  await dp.keyboard.press('ArrowUp');
+  if (SHOTS) await dp.screenshot({ path: join(SHOTS, 'watch-picker.png') });
+  await dp.mouse.down(); await dp.mouse.up();
+  await dp.mouse.click(10, 10).catch(() => {});
+  const picked = await page.evaluate(() => window.__picked);
+  assert.ok(picked.sels.length >= 1, 'selectors to find it again');
+  assert.match(picked.label, /^section: “Status Ready on production”/);
+  assert.equal(await dp.$('tab-desk-picker'), null, 'the picker is gone');
+  await page.bringToFront();
+  const pickRead = await promptFor(U('/deploy'), { pick: picked });
+  assert.match(pickRead, /Only the part of the page the person picked to watch \(section: “Status Ready on production”\) was read\./);
+  assert.match(pickRead, /<page>\nStatus\nReady on production\n*<\/page>/);
+  assert.doesNotMatch(pickRead, /LOG-LINE/);
+  deployStatus = '';
+  await dp.reload();
+  await page.bringToFront();
+  const lostRead = await promptFor(U('/deploy'), { pick: picked });
+  assert.match(lostRead, /isn’t on the page now, so the whole page was read/);
+  assert.match(lostRead, /LOG-LINE 39/);
+  deployStatus = 'Ready';
+  await dp.reload();
+  step('the element picker: point, widen with ↑, click; the watcher then reads only that part, and the whole page when it is gone');
+
+  // The Watch sheet: pick a part of the page, keep it for pages like this one.
+  await page.evaluate(async u => {
+    const [t] = await chrome.tabs.query({ url: u });
+    const g = await chrome.tabs.group({ tabIds: [t.id] });
+    await chrome.tabGroups.update(g, { title: 'Deploy web', color: 'green' });
+  }, U('/deploy'));
+  await page.bringToFront();
+  await page.click('[data-nav=dashboard]');
+  await page.click('[data-act=view][data-v=board]');
+  await page.click('.b-row:has-text("Deploy web") .b-main');
+  await page.hover('.b-detail .b-tabrow:first-child');
+  await page.click('.b-detail .b-tabrow:first-child [data-act=b-watch]');
+  await page.waitForSelector('#wRead [data-rd=pick]');
+  assert.match(await page.textContent('#wRead'), /The whole page, with what changed since the last check\./);
+  await page.click('.w-chip:has-text("Deploy is live")');
+  await page.click('#wRead [data-rd=pick]');
+  await dp.waitForSelector('tab-desk-picker');
+  await dp.hover('.status-card');
+  await dp.mouse.down(); await dp.mouse.up();
+  await page.bringToFront();
+  await page.waitForSelector('#wPickRule');
+  assert.match(await page.textContent('#wRead'), /Only the part you picked: section: “Status Ready on production”\./);
+  assert.match(await page.textContent('#wRead'), new RegExp(`pages like localhost:${port}/deploy`));
+  if (SHOTS) await page.locator('#modalBox').screenshot({ path: join(SHOTS, 'watch-sheet-picked.png') });
+  await page.check('#wPickRule');
+  await page.click('[data-m=ok]');
+  await page.waitForFunction(async () => (await chrome.storage.local.get('watchers')).watchers?.some(w => w.group === 'Deploy web' && w.pick));
+  const savedW = await page.evaluate(async () => ({ w: (await chrome.storage.local.get('watchers')).watchers.find(w => w.group === 'Deploy web'), rules: (await chrome.storage.local.get('aiSettings')).aiSettings.rules }));
+  assert.equal(savedW.w.pick.label, 'section: “Status Ready on production”');
+  assert.equal(savedW.rules.find(r => r.pattern === `localhost:${port}/deploy`)?.pick?.label, 'section: “Status Ready on production”');
+  await page.evaluate(async id => { const W = await import('./lib/watch.js'); await W.removeWatcher(id); }, savedW.w.id);
+  // Settings shows the saved part on the rule, and Remove takes it off.
+  await page.click('#settingsBtn');
+  await page.click('[role=tab][data-tab=instructions]');
+  const ruleEl = page.locator('.ai-rule', { has: page.locator(`.ai-rule-pat[value="localhost:${port}/deploy"]`) });
+  await ruleEl.locator('.ai-watch > summary').scrollIntoViewIfNeeded();
+  assert.match(await ruleEl.locator('.ai-rule-pickline').textContent(), /Watchers read only this part of these pages: section: “Status Ready on production”/);
+  if (SHOTS) await ruleEl.screenshot({ path: join(SHOTS, 'settings-rule-pick.png') });
+  await page.click('[data-m=ok]');
+  assert.ok((await page.evaluate(async () => (await chrome.storage.local.get('aiSettings')).aiSettings.rules)).some(r => r.pick), 'saving Settings keeps the picked part');
+  for (const pg of readPages) await pg.close();
+  step('the Watch sheet picks a part of the page and can keep it on the page rule for pages like it; Settings shows it and keeps it');
 
   // Turning AI off hides lines and buttons.
   await page.click('#settingsBtn');
