@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePrUrl, prsOfTabs, prTabChanges, faviconCi, parseSonar, sonarOf, ciOf, threadsOf, summarizePr, ciShort, ciLine, sonarLine, badgeTip } from '../src/lib/pr.js';
+import { parsePrUrl, prsOfTabs, prTabChanges, faviconCi, parseSonar, sonarOf, ciOf, threadsOf, summarizePr, ciShort, ciLine, sonarLine, badgeTip, commentsUrl } from '../src/lib/pr.js';
 import { ghArgs, trimGh, PR_BADGE_QUERY } from '../native-host/tab-desk-claude-host.mjs';
 
 test('parsePrUrl: any page of a PR, nothing else', () => {
@@ -103,6 +103,16 @@ test('threadsOf: only unresolved threads, outdated ones included, newest first',
   ]);
   assert.equal(t.unresolved, 2);
   assert.deepEqual(t.items.map(i => [i.author, i.line, i.body, i.outdated]), [['copilot', 48, 'Handle 409', false], ['mai-t', 4, 'Missing await', true]]);
+});
+
+test('commentsUrl: the oldest unresolved thread on the current code, else the oldest, else Files changed', () => {
+  const pr = 'https://github.com/acme/web/pull/142';
+  const it = (n, at, outdated = false) => ({ url: `${pr}#discussion_r${n}`, at, outdated });
+  assert.equal(commentsUrl(pr, { items: [it(3, 300), it(1, 100, true), it(2, 200)] }), `${pr}#discussion_r2`);
+  assert.equal(commentsUrl(pr, { items: [it(5, 500, true), it(4, 400, true)] }), `${pr}#discussion_r4`);
+  assert.equal(commentsUrl(pr, { unresolved: 0, items: [] }), `${pr}/files`);
+  assert.equal(commentsUrl(pr, { items: [{ url: '', at: 1 }, { url: 'javascript:x', at: 2 }] }), `${pr}/files`, 'no usable link');
+  assert.equal(commentsUrl(pr, undefined), `${pr}/files`);
 });
 
 const RAW = { data: { repository: { pullRequest: {

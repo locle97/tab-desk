@@ -10,7 +10,7 @@
 // Stored in chrome.storage.local, so every Tab Desk page shares it:
 //   prBadges: { [owner/repo#N]: { data, at, error, errorAt } }   data: see lib/pr.js summarizePr
 
-import { parsePrUrl, prsOfTabs, prTabChanges, summarizePr, faviconCi, ciShort, ciLine, sonarLine, sonarDetail, badgeTip } from './lib/pr.js';
+import { parsePrUrl, prsOfTabs, prTabChanges, summarizePr, faviconCi, ciShort, ciLine, sonarLine, sonarDetail, badgeTip, commentsUrl } from './lib/pr.js';
 import { parseActionsUrl, runsOfTabs, summarizeRun, runShort, runLine, runTip, shortName } from './lib/run.js';
 import * as AI from './lib/ai.js';
 
@@ -209,7 +209,7 @@ export function badgeHtml(p, { compact = false } = {}) {
   }
   if (d) {
     const n = d.threads.unresolved;
-    h += part(`cm ${n ? 'some' : 'zero'}`, p, `${p.url}/files`, `${I.cm}<span>${n}${d.threadsCapped ? '+' : ''}</span>`, `${n} unresolved ${n === 1 ? 'comment' : 'comments'}`);
+    h += part(`cm ${n ? 'some' : 'zero'}`, p, commentsUrl(p.url, d.threads), `${I.cm}<span>${n}${d.threadsCapped ? '+' : ''}</span>`, n ? `${n} unresolved ${n === 1 ? 'comment' : 'comments'}, open the oldest on GitHub` : 'No unresolved comments, open Files changed');
   }
   const tip = badgeTip(p, d, { error: e?.error && stale ? e.error : (!d && !enabled ? '' : !d ? hint() : ''), at: e?.at, ago });
   return `<span class="prb${compact ? ' compact' : ''}${stale ? ' stale' : ''}${!d ? ' bare' : ''}${reading ? ' reading' : ''}" title="${esc(tip)}">${h}</span>`;
@@ -342,8 +342,9 @@ export function handlePrAction(a, el, e) {
 }
 
 /**
- * Open a PR link: an open tab on that exact address is switched to; anything else opens next to the PR's
- * tab, in its group, so the checks and Sonar pages stay with the task.
+ * Open a PR link: an open tab on that exact address is switched to (and a link to one of the PR's comments
+ * scrolls the PR's tab to it); anything else opens next to the PR's tab, in its group, so the checks and
+ * Sonar pages stay with the task.
  */
 async function openUrl(url, prTabId) {
   if (!/^https:\/\//.test(url || '')) return;
@@ -353,7 +354,9 @@ async function openUrl(url, prTabId) {
   // The PR itself: its tab, whichever of its pages (conversation, files) it is on.
   const same = (from && parsePrUrl(from.url)?.url === norm(url) && from) || tabs.find(t => norm(t.url) === norm(url));
   if (same) {
-    await chrome.tabs.update(same.id, { active: true });
+    // A link to one comment (#discussion_r…) takes the PR's tab there; a link to the PR only brings its tab forward.
+    const jump = /#./.test(url) && same.url !== url;
+    await chrome.tabs.update(same.id, jump ? { active: true, url } : { active: true });
     await chrome.windows.update(same.windowId, { focused: true });
     return;
   }

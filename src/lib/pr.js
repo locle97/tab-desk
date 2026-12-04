@@ -132,6 +132,18 @@ export function threadsOf(threads) {
   return { unresolved: items.length, items };
 }
 
+/**
+ * Where the comment count leads: the oldest unresolved thread that is still on the current code (else the
+ * oldest one), so GitHub opens the PR right at it and the rest follow below it. No unresolved threads: Files changed.
+ */
+export function commentsUrl(prUrl, threads) {
+  const items = (threads?.items || []).filter(t => /^https:\/\/github\.com\//.test(t.url || ''));
+  const oldest = list => list.reduce((a, b) => (b.at < a.at ? b : a), list[0]);
+  const live = items.filter(t => !t.outdated);
+  const t = live.length ? oldest(live) : items.length ? oldest(items) : null;
+  return t ? t.url : `${prUrl}/files`;
+}
+
 /* ---------- one PR ---------- */
 
 /** The badge's data from the helper's reply (`gh api graphql`, see the helper's PR_BADGE_QUERY). */

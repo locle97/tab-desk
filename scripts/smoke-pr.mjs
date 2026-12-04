@@ -58,7 +58,7 @@ const extId = new URL(sw.url()).host;
 
 // What gh would have read for each PR.
 const check = (name, conclusion, extra = {}) => ({ __typename: 'CheckRun', name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, ...extra });
-const thread = (author, path, line, body, hoursAgo, isResolved = false) => ({ isResolved, path, line, comments: { nodes: [{ author: { login: author }, body, url: 'https://github.com/acme/web/pull/142#discussion', createdAt: new Date(Date.now() - hoursAgo * 3600e3).toISOString() }] } });
+const thread = (author, path, line, body, hoursAgo, isResolved = false) => ({ isResolved, path, line, comments: { nodes: [{ author: { login: author }, body, url: `https://github.com/acme/web/pull/142#discussion_r${line}`, createdAt: new Date(Date.now() - hoursAgo * 3600e3).toISOString() }] } });
 const sonar = (issues, gate, hotspots = 0) => check('SonarCloud Code Analysis', gate === 'passed' ? 'SUCCESS' : 'FAILURE', { title: `Quality Gate ${gate}`, detailsUrl: 'https://sonarcloud.io/summary/new_code?id=acme_web&pullRequest=142', summary: `**Quality Gate ${gate}**\nIssues\n[${issues} New issues](https://sonarcloud.io/x)\n[0 Accepted issues](https://sonarcloud.io/x)\nMeasures\n[${hotspots} Security Hotspots](https://sonarcloud.io/x)\n[78.5% Coverage on New Code](https://sonarcloud.io/x)\n[0.0% Duplication on New Code](https://sonarcloud.io/x)` });
 const raw = (k, { state = 'OPEN', isDraft = false, checks = [], threads = [], author = 'loc', head = 'feat/x' } = {}) => {
   const [repo, n] = k.split('#');
@@ -172,6 +172,14 @@ try {
   assert.equal(filesTab, 'Rate limiter', 'a new PR page opens in the PR’s group');
   await page.bringToFront();
   step('a badge part opens its page: an open tab is reused, a new one joins the group');
+
+  // The comment count takes the PR's own tab to its oldest unresolved comment, without opening another tab.
+  const count = await page.evaluate(() => chrome.tabs.query({}).then(t => t.length));
+  await page.click(`${brow('Checkout redesign')} .prb:has(.num:text("#142")) .cm`);
+  await page.waitForFunction(async () => (await chrome.tabs.query({ url: 'https://github.com/acme/web/pull/142*' })).some(t => t.url.endsWith('#discussion_r30') && t.active), null, { timeout: 5000 });
+  assert.equal(await page.evaluate(() => chrome.tabs.query({}).then(t => t.length)), count, 'no new tab: the PR tab goes to the comment');
+  await page.bringToFront();
+  step('the comment count takes the PR tab to its oldest unresolved comment');
 
   // Cards view.
   await page.evaluate(() => { localStorage.setItem('tabdesk.dashboard', JSON.stringify({ sort: 'manual', view: 'grid', board: 1 })); });
