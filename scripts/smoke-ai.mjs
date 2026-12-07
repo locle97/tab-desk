@@ -523,6 +523,7 @@ try {
   // Remembers the last tab (Summary instructions); arrow keys move between tabs.
   await page.waitForSelector('[role=tab][data-tab=instructions][aria-selected=true]');
   await page.focus('[role=tab][data-tab=instructions]');
+  await page.keyboard.press('ArrowUp'); // Agents
   await page.keyboard.press('ArrowUp'); // Stages
   await page.keyboard.press('ArrowUp'); // General
   await page.waitForSelector('#aiKey-gemini', { state: 'visible' });

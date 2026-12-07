@@ -12,23 +12,27 @@
 //            { id, type: 'gh', kind: 'run', repo: 'owner/name', run }     (an Actions run, with the failed log's tail)
 //            { id, type: 'gh', kind: 'badge', repo: 'owner/name', number } (a PR's checks, Sonar and review threads, for its badge)
 //            { id, type: 'gh', kind: 'workflow', repo, file: 'ci.yml', branch? }  (a workflow's latest run, read like a run)
+//            { id, type: 'agent-start', run }  (start an agent: a long Claude Code session with tools, in the background)
+//            { id, type: 'agent-status', ids }  { id, type: 'agent-reply', id, text }  { id, type: 'agent-stop', run }
+//            { id, type: 'agent-remove', run }  { id, type: 'agent-folder', folder }   (see "Agents" below)
 // Responses: { id, ok: true, version, claude: { path, version }, gh: { path, version } | null }  (ping)
 //            { id, ok: true, data }                                        (gh: what `gh … --json` printed, trimmed)
 //            { id, ok: true, text, model, usage }                          (prompt)
 //              usage: { input, output, cacheRead, cacheWrite, costUsd, ms } as Claude Code reports them
+//            { id, ok: true, run } | { id, ok: true, runs }                 (agents: a run's state, see agentState)
 //            { id, ok: false, code, message }   code: no-cli | auth | model | rate | timeout | bad-request | other
 //                                               gh: no-gh | gh-auth | gh-not-found
 //
 // No dependencies beyond Node.js 18+.
 
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, rmSync, statSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, rmSync, statSync, realpathSync, openSync, closeSync, appendFileSync, existsSync, renameSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
-import { join, dirname, delimiter } from 'node:path';
+import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.4.0';
+export const VERSION = '1.5.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -67,7 +71,7 @@ function searchDirs(env) {
   const home = homedir();
   const extra = WIN
     ? [join(home, '.local', 'bin'), join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm'), join(home, '.claude', 'local'),
-      join(env.ProgramFiles || 'C:\\Program Files', 'GitHub CLI')]
+      join(env.ProgramFiles || 'C:\\Program Files', 'GitHub CLI'), join(env.ProgramFiles || 'C:\\Program Files', 'Git', 'cmd')]
     : [join(home, '.local', 'bin'), join(home, '.claude', 'local'), join(home, '.npm-global', 'bin'), join(home, '.volta', 'bin'),
       join(home, '.bun', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'];
   return [...String(env.PATH || env.Path || '').split(delimiter).filter(Boolean), ...extra];
@@ -157,7 +161,7 @@ async function ping() {
   if (r.error) return { ok: false, ...NO_CLI, message: `${NO_CLI.message} (${r.error.code || r.error.message})`, gh };
   if (r.timedOut) return { ok: false, code: 'timeout', message: 'Claude Code didn’t answer `claude --version` in time.', gh };
   if (r.code !== 0) return { ok: false, ...classify(r.err || r.out), gh };
-  return { ok: true, version: VERSION, claude: { path: claude, version: r.out.trim().split('\n')[0] }, gh };
+  return { ok: true, version: VERSION, agents: true, claude: { path: claude, version: r.out.trim().split('\n')[0] }, gh };
 }
 
 /* ---------- GitHub CLI ---------- */
@@ -343,11 +347,475 @@ export async function handle(msg) {
     else if (msg.type === 'ping') res = await ping();
     else if (msg.type === 'prompt') res = await prompt(msg);
     else if (msg.type === 'gh') res = await ghRead(msg);
+    else if (msg.type === 'agent-start') res = await agentStart(msg.run);
+    else if (msg.type === 'agent-status') res = agentStatus(msg.ids);
+    else if (msg.type === 'agent-reply') res = await agentReply(msg.run, msg.text);
+    else if (msg.type === 'agent-stop') res = agentStop(msg.run);
+    else if (msg.type === 'agent-remove') res = await agentRemove(msg.run);
+    else if (msg.type === 'agent-folder') res = await agentFolder(msg.folder);
     else res = { ok: false, code: 'bad-request', message: `Unknown request “${String(msg.type).slice(0, 40)}”.` };
   } catch (e) {
     res = { ok: false, code: 'other', message: `The helper failed: ${e?.message || e}` };
   }
   return id === undefined ? res : { id, ...res };
+}
+
+/* ---------- Agents ---------- */
+// An agent run is one Claude Code session with tools, working on a task the person delegated from Tab
+// Desk. It must outlive this helper (Chrome starts the helper per message and ends it when Tab Desk
+// disconnects), so `agent-start` starts a *runner*: this same script with --agent-run <dir>, detached from
+// Chrome, which runs `claude -p` with the stream-json output, turns the stream into short steps, and
+// writes them to state.json. Tab Desk reads state.json with `agent-status`.
+//
+// A run's folder, <helper folder>/agents/<id>/ (TABDESK_AGENTS_DIR overrides it):
+//   run.json     what was asked (folder, model, effort, level, limits, session id, worktree)
+//   system.txt   the agent's instructions, plus where it works (appended to Claude Code's own prompt)
+//   prompt.txt   the task; reply.txt the person's last reply
+//   events.jsonl Claude Code's stream, as it printed it
+//   state.json   what Tab Desk shows (see agentState)
+//   stop         written by agent-stop, so the runner (or a later status) knows it was stopped on purpose
+//   work/        the git worktree the run works in
+//
+// The person's own checkout is never touched: each run gets a worktree on a new branch tabdesk/<id>,
+// from the pull request's branch when the task has one, else from the folder's current commit.
+
+export const AGENT_LEVELS = ['read', 'edit', 'push'];
+export const AGENT_STATUSES = ['starting', 'running', 'done', 'needs_you', 'failed', 'stopped'];
+const LIVE = new Set(['starting', 'running']);
+const RUN_ID_RE = /^[a-z0-9]{6,40}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MAX_STEPS = 200;
+const MAX_TASK = 40000;
+const MAX_RESULT = 12000;
+export const NEEDS_YOU_RE = /^\s*\**NEEDS YOU:?\**:?\s*(.+)$/im;
+
+export const agentsDir = (env = process.env) => env.TABDESK_AGENTS_DIR || join(HERE, 'agents');
+const runDir = id => join(agentsDir(), id);
+const readJson = p => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+/** Write a file whole: to a temp file, then renamed, so a reader never sees half of it. */
+function writeJson(p, obj) {
+  const tmp = `${p}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(obj), 'utf8');
+  try { renameSync(tmp, p); } catch { writeFileSync(p, JSON.stringify(obj), 'utf8'); try { rmSync(tmp, { force: true }); } catch {} }
+}
+
+/** "~/code/x" and "~" become absolute paths; anything relative is refused (Chrome starts us in an odd folder). */
+export function expandFolder(f, home = homedir()) {
+  let p = String(f || '').trim();
+  if (!p) return '';
+  if (p === '~') p = home;
+  else if (p.startsWith('~/') || p.startsWith('~\\')) p = join(home, p.slice(2));
+  return isAbsolute(p) ? resolve(p) : '';
+}
+const isDir = p => { try { return statSync(p).isDirectory(); } catch { return false; } };
+
+/**
+ * What the agent may do without asking, as Claude Code flags. Print mode can't ask, so anything not
+ * allowed is denied and shows up as a denied step. Claude Code's rules match commands as written: a
+ * guard against mistakes, not a sandbox.
+ */
+export function permissionArgs(level) {
+  const READ_CMDS = ['gh pr view *', 'gh pr diff *', 'gh pr checks *', 'gh pr list *', 'gh run view *', 'gh run list *', 'gh issue view *', 'gh issue list *',
+    'git log *', 'git diff *', 'git show *', 'git status *', 'git branch *', 'git fetch *', 'git blame *', 'ls *', 'cat *', 'head *', 'tail *', 'wc *', 'find *', 'grep *', 'rg *'];
+  if (level === 'read') {
+    return ['--permission-mode', 'dontAsk', '--allowedTools', ['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch', 'TodoWrite', ...READ_CMDS.map(c => `Bash(${c})`)].join(','),
+      '--disallowedTools', 'Edit,Write,NotebookEdit'];
+  }
+  const always = ['gh pr merge *', 'gh repo delete *', 'gh release *', 'git push --force *', 'git push -f *', 'git push * --force*', 'git push * -f', 'git push * +*',
+    'git push * main', 'git push * master', 'git push * HEAD:main', 'git push * HEAD:master', 'git push * *:main', 'git push * *:master', 'rm -rf /*', 'rm -rf ~*'];
+  const deny = level === 'push' ? always : [...always, 'git push *', 'git push', 'gh pr close *'];
+  return ['--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Grep,Glob,Edit,Write,NotebookEdit,WebFetch,WebSearch,TodoWrite,Task,Bash',
+    '--disallowedTools', deny.map(c => `Bash(${c})`).join(',')];
+}
+
+/** The `claude` arguments for a run (first start) or a reply (resume). */
+export function agentArgs({ model, effort, sessionId, resume = false, systemFile, budget = 0, name = '', level = 'edit' }) {
+  if (!EFFORTS.includes(effort)) effort = DEFAULT_EFFORT;
+  const args = ['-p', '--model', model, '--effort', effort, '--output-format', 'stream-json', '--verbose',
+    resume ? '--resume' : '--session-id', sessionId, '--append-system-prompt-file', systemFile, ...permissionArgs(level)];
+  if (budget > 0) args.push('--max-budget-usd', String(Math.round(budget * 100) / 100));
+  if (name && !resume) args.push('--name', String(name).replace(/[\r\n"]/g, ' ').slice(0, 80));
+  return args;
+}
+
+const cut1 = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+/** A path as the person reads it: relative to where the agent works. */
+const relPath = (p, cwd) => { const s = String(p || ''); if (!cwd || !isAbsolute(s)) return s; const r = relative(cwd, s); return r && !r.startsWith('..') ? r : s; };
+
+/** One tool call as a step: { kind, text }. */
+export function stepOfTool(name, input = {}, cwd = '') {
+  const i = input || {};
+  switch (name) {
+    case 'Read': return { kind: 'read', text: `Read ${relPath(i.file_path, cwd)}` };
+    case 'Edit': case 'MultiEdit': return { kind: 'edit', text: `Edited ${relPath(i.file_path, cwd)}`, file: relPath(i.file_path, cwd) };
+    case 'Write': return { kind: 'edit', text: `Wrote ${relPath(i.file_path, cwd)}`, file: relPath(i.file_path, cwd) };
+    case 'NotebookEdit': return { kind: 'edit', text: `Edited ${relPath(i.notebook_path, cwd)}`, file: relPath(i.notebook_path, cwd) };
+    case 'Bash': return { kind: 'run', text: `Ran ${cut1(i.command, 160)}`, cmd: cut1(i.command, 160) };
+    case 'Grep': return { kind: 'search', text: `Searched for “${cut1(i.pattern, 60)}”${i.path ? ` in ${relPath(i.path, cwd)}` : ''}` };
+    case 'Glob': return { kind: 'search', text: `Looked for files ${cut1(i.pattern, 60)}` };
+    case 'WebFetch': return { kind: 'web', text: `Opened ${cut1(i.url, 120)}` };
+    case 'WebSearch': return { kind: 'web', text: `Searched the web for “${cut1(i.query, 80)}”` };
+    case 'TodoWrite': {
+      const todos = Array.isArray(i.todos) ? i.todos : [];
+      const now = todos.find(t => t.status === 'in_progress');
+      return { kind: 'plan', text: now ? `Working on: ${cut1(now.content || now.activeForm, 120)}` : `Planned ${todos.length} ${todos.length === 1 ? 'step' : 'steps'}` };
+    }
+    case 'Task': case 'Agent': return { kind: 'other', text: `Asked a helper agent: ${cut1(i.description || i.prompt, 100)}` };
+    default: return { kind: 'other', text: `Used ${cut1(name, 40)}` };
+  }
+}
+
+/** The question in an agent's last message ("NEEDS YOU: …"), or ''. */
+export function needsYouOf(text) { return (NEEDS_YOU_RE.exec(String(text || ''))?.[1] || '').trim().slice(0, 1000); }
+
+/** A fresh state for a run. */
+export function agentState(run, patch = {}) {
+  return { id: run.id, status: 'starting', sessionId: run.sessionId, cwd: run.cwd, folder: run.folder, worktree: run.worktree || '', branch: run.branch || '',
+    steps: [], now: '', files: [], result: '', question: '', error: '', costUsd: 0, turns: 0, denied: 0, startedAt: Date.now(), endedAt: 0, updatedAt: Date.now(), ...patch };
+}
+
+/**
+ * Fold one stream-json event into the run's state (returns a new state). Tool calls become steps; a tool
+ * result marks its step failed when it errored; the final `result` gives the summary, cost and turns.
+ */
+export function foldEvent(st, ev, now = Date.now()) {
+  if (!ev || typeof ev !== 'object') return st;
+  const s = { ...st, updatedAt: now };
+  const push = step => {
+    s.steps = [...s.steps, { at: now, ...step }].slice(-MAX_STEPS);
+  };
+  if (ev.type === 'system' && ev.subtype === 'init') {
+    if (ev.session_id) s.sessionId = ev.session_id;
+    if (ev.model) s.model = ev.model;
+    s.status = 'running';
+    return s;
+  }
+  if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
+    s.status = 'running';
+    for (const c of ev.message.content) {
+      if (c?.type === 'tool_use') {
+        const step = stepOfTool(c.name, c.input, s.cwd);
+        if (step.file && !s.files.includes(step.file)) s.files = [...s.files, step.file].slice(-100);
+        push({ kind: step.kind, text: cut1(step.text, 200), tool: c.id || '' });
+        s.now = cut1(step.kind === 'run' ? `Running ${step.cmd}` : step.text, 200);
+      } else if (c?.type === 'text' && String(c.text || '').trim()) {
+        s.lastText = String(c.text).slice(0, MAX_RESULT);
+        push({ kind: 'say', text: cut1(c.text, 200) });
+        s.now = 'Thinking…';
+      }
+    }
+    return s;
+  }
+  if (ev.type === 'user' && ev.message && Array.isArray(ev.message.content)) {
+    for (const c of ev.message.content) {
+      if (c?.type !== 'tool_result' || !c.tool_use_id) continue;
+      const denied = /permission|denied|not allowed|requires approval/i.test(typeof c.content === 'string' ? c.content : JSON.stringify(c.content || ''));
+      if (!c.is_error) continue;
+      s.steps = s.steps.map(x => (x.tool === c.tool_use_id ? { ...x, failed: true, denied: denied || undefined } : x));
+      if (denied) s.denied = (s.denied || 0) + 1;
+    }
+    s.now = 'Thinking…';
+    return s;
+  }
+  if (ev.type === 'result' || ('result' in ev && 'num_turns' in ev && 'session_id' in ev)) {
+    s.costUsd = Math.max(0, +ev.total_cost_usd || 0) + (st.costBefore || 0);
+    s.turns = (+ev.num_turns || 0) + (st.turnsBefore || 0);
+    const text = String(ev.result ?? s.lastText ?? '').slice(0, MAX_RESULT);
+    s.result = text;
+    s.final = { isError: !!ev.is_error, subtype: String(ev.subtype || ''), status: ev.api_error_status ?? null };
+    return s;
+  }
+  return s;
+}
+
+/** How a finished run ended, from its final state: { status, error, question }. */
+export function settle(st, { stopped = '', code = 0, stderr = '' } = {}) {
+  if (stopped) return { status: 'stopped', error: stopped, question: '' };
+  const f = st.final;
+  if (!f) {
+    const why = classify(stderr || st.result).message;
+    return { status: 'failed', error: code ? why : `Claude Code ended without a result. ${why}`.trim(), question: '' };
+  }
+  if (/max_budget|budget/i.test(f.subtype)) return { status: 'failed', error: 'It hit its usage limit and stopped.', question: '' };
+  if (/max_turns/i.test(f.subtype)) return { status: 'failed', error: 'It hit its turn limit and stopped.', question: '' };
+  if (f.isError) return { status: 'failed', error: classify(st.result, f.status).message, question: '' };
+  const q = needsYouOf(st.result);
+  return q ? { status: 'needs_you', error: '', question: q } : { status: 'done', error: '', question: '' };
+}
+
+const alive = pid => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+/** A run's state for Tab Desk. A run whose runner died without saying so (a crash, a restart) is settled here. */
+function readState(id) {
+  if (!RUN_ID_RE.test(String(id || ''))) return null;
+  const dir = runDir(id);
+  const st = readJson(join(dir, 'state.json'));
+  if (!st) return null;
+  if (LIVE.has(st.status) && !alive(st.pid) && Date.now() - (st.updatedAt || 0) > 5000) {
+    const stopped = existsSync(join(dir, 'stop'));
+    const out = { ...st, status: stopped ? 'stopped' : 'failed', error: stopped ? 'Stopped by you.' : 'The agent’s process ended unexpectedly (was the computer restarted?). Reply to continue it.', now: '', endedAt: Date.now(), pid: 0 };
+    writeJson(join(dir, 'state.json'), out);
+    return out;
+  }
+  return st;
+}
+
+export function agentStatus(ids) {
+  const runs = {};
+  for (const id of (Array.isArray(ids) ? ids : []).slice(0, 50)) runs[String(id)] = readState(id);
+  return { ok: true, runs };
+}
+
+async function git(args, cwd, timeout = 60000) {
+  const g = findCommand('git', [process.env.TABDESK_GIT], process.env);
+  if (!g) return { code: -1, out: '', err: 'git not found' };
+  const r = await run(g, args, { cwd, timeout });
+  return r.error ? { code: -1, out: '', err: String(r.error.message || r.error) } : r;
+}
+
+/** owner/name from a GitHub remote address, or ''. */
+export function repoOfRemote(url) {
+  const m = /github\.com[:/]([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?\/?$/.exec(String(url || '').trim());
+  return m ? `${m[1]}/${m[2]}` : '';
+}
+
+/** Is `folder` there, a git repo, and which GitHub repo is it? */
+export async function agentFolder(folder) {
+  const p = expandFolder(folder);
+  if (!p) return { ok: true, exists: false, path: '', message: 'Use a full path, like ~/code/app or /Users/you/code/app.' };
+  if (!isDir(p)) return { ok: true, exists: false, path: p, message: 'That folder doesn’t exist on this computer.' };
+  const top = await git(['rev-parse', '--show-toplevel'], p, 20000);
+  if (top.code !== 0) return { ok: true, exists: true, path: p, git: false, repo: '' };
+  const remote = await git(['remote', 'get-url', 'origin'], p, 20000);
+  const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'], p, 20000);
+  return { ok: true, exists: true, path: p, git: true, top: top.out.trim(), repo: remote.code === 0 ? repoOfRemote(remote.out) : '', branch: branch.code === 0 ? branch.out.trim() : '' };
+}
+
+/** Where the agent works, for its instructions. */
+export function whereText({ cwd, worktree, branch, base, top, level }) {
+  const lines = ['', '# Where you work'];
+  if (worktree) {
+    lines.push(`You work in a separate git worktree at ${cwd}, on a new branch ${branch}, made from ${base}. The person's own checkout is at ${top}: don't change anything there.`);
+    if (/^origin\//.test(base)) {
+      const pr = base.slice(7);
+      lines.push(level === 'push' ? `This is the pull request's branch. To update the pull request, commit and push with: git push origin HEAD:${pr}` : `This is the pull request's branch. Commit your changes here; you can't push.`);
+    } else if (level === 'push') lines.push(`To share your work, push this branch (git push -u origin ${branch}) and say so in your summary. Don't push to main or master.`);
+    lines.push('Dependencies (like node_modules or a virtualenv) aren’t installed in a new worktree. Install them first if you need to build or test.');
+  } else lines.push(`You work in ${cwd}.`);
+  return lines.join('\n');
+}
+
+const BRANCH_OK = b => typeof b === 'string' && /^[A-Za-z0-9_./-]{1,200}$/.test(b) && !b.includes('..') && !b.startsWith('-') && !b.endsWith('.lock');
+
+/** Spawn the runner for run `dir`, detached from Chrome and from this helper. Returns its pid. */
+function spawnRunner(dir, { reply = false } = {}) {
+  const out = openSync(join(dir, 'runner.log'), 'a');
+  try {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--agent-run', dir, ...(reply ? ['--reply'] : [])],
+      { cwd: dir, env: childEnv(), detached: true, stdio: ['ignore', out, out], windowsHide: true });
+    child.unref();
+    return child.pid || 0;
+  } finally { closeSync(out); }
+}
+
+/**
+ * Start a run. run: { id, folder, model, effort, level, worktree, branch, system, task, minutes, usd, name }.
+ * Makes the worktree, writes the run's files and starts the runner. Replies { ok, run: state }.
+ */
+export async function agentStart(r) {
+  if (!r || typeof r !== 'object' || !RUN_ID_RE.test(String(r.id || ''))) return { ok: false, code: 'bad-request', message: 'Bad agent run.' };
+  const model = String(r.model || 'sonnet').trim();
+  if (!MODEL_RE.test(model)) return { ok: false, code: 'model', message: 'That model name isn’t valid. Try “sonnet”.' };
+  const level = AGENT_LEVELS.includes(r.level) ? r.level : 'edit';
+  const task = String(r.task || '').trim();
+  if (!task) return { ok: false, code: 'bad-request', message: 'Write a task for the agent.' };
+  if (task.length + String(r.system || '').length > MAX_TASK) return { ok: false, code: 'bad-request', message: 'The task and instructions are too long.' };
+  const folder = expandFolder(r.folder);
+  if (!folder || !isDir(folder)) return { ok: false, code: 'folder', message: folder ? `The folder ${folder} doesn’t exist on this computer.` : 'Pick a folder for the agent to work in (a full path, like ~/code/app).' };
+  if (!findClaude()) return { ok: false, ...NO_CLI };
+  const dir = runDir(r.id);
+  if (existsSync(dir)) return { ok: false, code: 'bad-request', message: 'That run already exists.' };
+  mkdirSync(dir, { recursive: true });
+
+  let cwd = folder, worktree = '', branch = '', base = '', top = '', note = '';
+  if (r.worktree !== false) {
+    const t = await git(['rev-parse', '--show-toplevel'], folder, 20000);
+    if (t.code === 0) {
+      top = t.out.trim();
+      base = 'HEAD';
+      if (BRANCH_OK(r.branch)) {
+        const f = await git(['fetch', 'origin', r.branch], top, 90000);
+        if (f.code === 0) base = `origin/${r.branch}`;
+        else note = `Couldn’t fetch the branch ${r.branch} (${cut1(f.err || f.out, 160)}), so the worktree starts from your current commit.`;
+      }
+      branch = `tabdesk/${r.id}`;
+      worktree = join(dir, 'work');
+      const w = await git(['worktree', 'add', '-b', branch, worktree, base], top, 120000);
+      if (w.code !== 0) {
+        try { rmSync(dir, { recursive: true, force: true }); } catch {}
+        return { ok: false, code: 'git', message: `Couldn’t make a worktree for the agent: ${cut1(w.err || w.out, 300)}` };
+      }
+      // Work in the same subfolder of the worktree as the folder you picked.
+      const sub = relative(top, folder);
+      cwd = sub && !sub.startsWith('..') ? join(worktree, sub) : worktree;
+    }
+  }
+  const sessionId = randomUUID();
+  const minutes = Math.min(24 * 60, Math.max(1, Math.round(+r.minutes || 60)));
+  const usd = Math.min(1000, Math.max(0, +r.usd || 0));
+  const effort = EFFORTS.includes(r.effort) ? r.effort : DEFAULT_EFFORT;
+  const rec = { id: r.id, folder, top, cwd, worktree, branch, base, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now() };
+  writeJson(join(dir, 'run.json'), rec);
+  writeFileSync(join(dir, 'system.txt'), `${String(r.system || '')}\n${whereText(rec)}\n`, 'utf8');
+  writeFileSync(join(dir, 'prompt.txt'), task, 'utf8');
+  const st = agentState(rec, { model, note });
+  writeJson(join(dir, 'state.json'), st);
+  const pid = spawnRunner(dir);
+  const out = { ...st, pid };
+  writeJson(join(dir, 'state.json'), out);
+  return { ok: true, run: out };
+}
+
+/** Continue a run that isn't running, with the person's reply (claude --resume). */
+export async function agentReply(id, text) {
+  const t = String(text || '').trim();
+  if (!t) return { ok: false, code: 'bad-request', message: 'Write a reply first.' };
+  if (t.length > MAX_TASK) return { ok: false, code: 'bad-request', message: 'That reply is too long.' };
+  const st = readState(id);
+  if (!st) return { ok: false, code: 'gone', message: 'The helper no longer has this run.' };
+  if (LIVE.has(st.status)) return { ok: false, code: 'busy', message: 'The agent is still working. Stop it first, or wait for it.' };
+  const dir = runDir(id);
+  const rec = readJson(join(dir, 'run.json'));
+  if (!rec || !UUID_RE.test(String(st.sessionId || rec.sessionId))) return { ok: false, code: 'gone', message: 'This run can’t be continued.' };
+  if (!isDir(rec.cwd)) return { ok: false, code: 'folder', message: `Its folder ${rec.cwd} is gone, so it can’t continue.` };
+  writeFileSync(join(dir, 'reply.txt'), t, 'utf8');
+  try { rmSync(join(dir, 'stop'), { force: true }); } catch {}
+  const next = { ...st, status: 'starting', now: '', error: '', question: '', final: undefined, endedAt: 0, updatedAt: Date.now(), costBefore: st.costUsd || 0, turnsBefore: st.turns || 0,
+    steps: [...(st.steps || []), { at: Date.now(), kind: 'you', text: cut1(t, 200) }].slice(-MAX_STEPS) };
+  writeJson(join(dir, 'state.json'), next);
+  const pid = spawnRunner(dir, { reply: true });
+  const out = { ...next, pid };
+  writeJson(join(dir, 'state.json'), out);
+  return { ok: true, run: out };
+}
+
+/** Stop a run: mark it stopped on purpose, then signal its runner (which stops claude). */
+export function agentStop(id) {
+  if (!RUN_ID_RE.test(String(id || ''))) return { ok: false, code: 'bad-request', message: 'Bad agent run.' };
+  const dir = runDir(id);
+  const st = readJson(join(dir, 'state.json'));
+  if (!st) return { ok: false, code: 'gone', message: 'The helper no longer has this run.' };
+  writeFileSync(join(dir, 'stop'), String(Date.now()), 'utf8');
+  if (LIVE.has(st.status) && st.pid) {
+    // Windows has no signals a process can catch: end the runner and everything it started.
+    if (WIN) { try { spawn('taskkill', ['/pid', String(st.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } catch {} }
+    else { try { process.kill(st.pid, 'SIGTERM'); } catch {} }
+  }
+  return { ok: true, run: readState(id) || st };
+}
+
+/**
+ * Forget a run: remove its worktree (never forced, so uncommitted work stays and the reply says where)
+ * and its files. The branch tabdesk/<id> stays, with any commits on it.
+ */
+export async function agentRemove(id) {
+  if (!RUN_ID_RE.test(String(id || ''))) return { ok: false, code: 'bad-request', message: 'Bad agent run.' };
+  const dir = runDir(id);
+  const st = readState(id);
+  if (st && LIVE.has(st.status)) return { ok: false, code: 'busy', message: 'Stop the agent before removing it.' };
+  const rec = readJson(join(dir, 'run.json'));
+  let kept = '';
+  if (rec?.worktree && isDir(rec.worktree)) {
+    const w = await git(['worktree', 'remove', rec.worktree], rec.top || rec.folder, 60000);
+    if (w.code !== 0) kept = rec.worktree;
+  }
+  try {
+    if (kept) { for (const f of ['run.json', 'system.txt', 'prompt.txt', 'reply.txt', 'events.jsonl', 'state.json', 'stop', 'runner.log']) rmSync(join(dir, f), { force: true }); }
+    else rmSync(dir, { recursive: true, force: true });
+  } catch {}
+  return { ok: true, kept, branch: rec?.branch || '' };
+}
+
+/** Start claude for the runner, streaming. Same Windows shim handling as run(). */
+function spawnStreaming(cmd, args, { cwd, input }) {
+  const shell = WIN && /\.(cmd|bat)$/i.test(cmd);
+  const child = shell
+    ? spawn(winQuote(cmd), args.map(winQuote), { cwd, env: childEnv(), shell: true, windowsHide: true })
+    : spawn(cmd, args, { cwd, env: childEnv(), windowsHide: true, detached: !WIN });
+  child.stdin.on('error', () => {});
+  child.stdin.end(input);
+  return child;
+}
+function killTree(child, sig = 'SIGTERM') {
+  if (!child?.pid) return;
+  try { if (!WIN) process.kill(-child.pid, sig); else child.kill(sig); } catch { try { child.kill(sig); } catch {} }
+}
+
+/** The runner: run claude for one run (or one reply) to the end, keeping state.json up to date. */
+export async function runAgent(dir, { reply = false } = {}) {
+  const rec = readJson(join(dir, 'run.json'));
+  if (!rec) { process.exitCode = 1; return; }
+  const statePath = join(dir, 'state.json');
+  let st = readJson(statePath) || agentState(rec);
+  st = { ...st, pid: process.pid, status: 'starting', updatedAt: Date.now() };
+  let lastWrite = 0, pendingWrite = null;
+  const save = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastWrite < 1000) { if (!pendingWrite) pendingWrite = setTimeout(() => { pendingWrite = null; save(true); }, 1000); return; }
+    lastWrite = now;
+    writeJson(statePath, st);
+  };
+  save(true);
+  const claude = findClaude();
+  if (!claude) { st = { ...st, status: 'failed', error: NO_CLI.message, endedAt: Date.now(), pid: 0 }; save(true); return; }
+  const input = readFileSync(join(dir, reply ? 'reply.txt' : 'prompt.txt'), 'utf8');
+  const args = agentArgs({ model: rec.model, effort: rec.effort, sessionId: st.sessionId || rec.sessionId, resume: reply, systemFile: join(dir, 'system.txt'), budget: rec.usd, name: `Tab Desk · ${rec.name}`, level: rec.level });
+  let child;
+  try { child = spawnStreaming(claude, args, { cwd: rec.cwd, input }); } catch (e) {
+    st = { ...st, status: 'failed', error: `${NO_CLI.message} (${e.code || e.message})`, endedAt: Date.now(), pid: 0 }; save(true); return;
+  }
+  st = { ...st, claudePid: child.pid || 0 };
+  let stopped = '';
+  const stop = why => {
+    if (stopped) return;
+    stopped = why;
+    st = { ...st, now: 'Stopping…' }; save(true);
+    killTree(child, 'SIGTERM');
+    setTimeout(() => killTree(child, 'SIGKILL'), 5000).unref();
+  };
+  process.on('SIGTERM', () => stop('Stopped by you.'));
+  process.on('SIGINT', () => stop('Stopped by you.'));
+  const limit = setTimeout(() => stop(`It reached its ${rec.minutes} min limit and was stopped.`), rec.minutes * 60000);
+  limit.unref();
+  // A stop request written while we were starting.
+  const poll = setInterval(() => { if (existsSync(join(dir, 'stop'))) stop('Stopped by you.'); }, 2000);
+  poll.unref();
+  let buf = '', err = '';
+  const events = join(dir, 'events.jsonl');
+  child.stdout.on('data', d => {
+    const text = String(d);
+    try { appendFileSync(events, text); } catch {}
+    buf += text;
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      let ev = null;
+      try { ev = JSON.parse(line); } catch { continue; }
+      st = foldEvent(st, ev);
+      save();
+    }
+  });
+  child.stderr.on('data', d => { if (err.length < 64 * 1024) err += d; });
+  const code = await new Promise(res => { child.on('close', c => res(c)); child.on('error', e => { err += String(e.message || e); res(-1); }); });
+  if (buf.trim()) { try { st = foldEvent(st, JSON.parse(buf.trim())); } catch {} }
+  clearTimeout(limit); clearInterval(poll); clearTimeout(pendingWrite);
+  if (!stopped && existsSync(join(dir, 'stop'))) stopped = 'Stopped by you.';
+  const end = settle(st, { stopped, code, stderr: err });
+  st = { ...st, ...end, now: '', endedAt: Date.now(), updatedAt: Date.now(), pid: 0, claudePid: 0 };
+  delete st.lastText;
+  save(true);
 }
 
 /* ---------- native messaging framing ---------- */
@@ -395,4 +863,8 @@ function main() {
 }
 
 const isMain = (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
-if (isMain) main();
+if (isMain) {
+  const at = process.argv.indexOf('--agent-run');
+  if (at > 0) runAgent(process.argv[at + 1], { reply: process.argv.includes('--reply') });
+  else main();
+}

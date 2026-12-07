@@ -22,6 +22,7 @@ import * as AI from './lib/ai.js';
 import { pickElement } from './lib/picker.js';
 import { readerFor, pagesLikePattern } from './lib/reading.js';
 import { watchRuleFor, cleanPick } from './lib/ai-core.js';
+import * as AG from './agents-ui.js';
 
 const GROUPS_KEY = 'boardGroups';
 const META_KEY = 'boardMeta';
@@ -73,6 +74,7 @@ export async function initBoard(c) {
     lastEvery = W.cleanEvery(got[W.EVERY_KEY]);
     access = await AI.hasPageAccess().catch(() => false);
   } catch (e) { console.error('Board storage failed to load', e); }
+  await AG.initAgents({ ...c, openCard: id => { if (openId !== id) toggleRow(id); } }).catch(e => console.error('Agents failed to start', e));
   // Watchers saved by older versions watched several tabs: split them, one per tab (redrawn on the change).
   W.migrateWatchers().catch(e => console.error('Watchers failed to migrate', e));
   const away = awayFor(meta.lastActive);
@@ -99,7 +101,7 @@ export async function initBoard(c) {
   noteActivity();
 }
 
-const editing = () => !!document.activeElement?.closest?.('.b-detail textarea, .w-sheet');
+const editing = () => !!document.activeElement?.closest?.('.b-detail textarea, .w-sheet, .ag-reply, .ag-sheet');
 const entryOf = name => entries[name] || {};
 function setEntry(name, e) { entries[name] = e; dirty.add(name); saveSoon(); }
 function saveSoon() {
@@ -184,13 +186,15 @@ export function boardCounts() {
     you: live.filter(r => r.v?.verdict === 'needs_you' && !r.v.ack).length,
     ready: live.filter(r => r.v?.verdict === 'ready').length,
     watched: new Set(watchers.filter(w => w.state === 'on').map(w => w.group)).size,
+    agents: AG.workingCount(),
   };
 }
 export function countsHtml() {
-  const { you, ready, watched } = boardCounts();
+  const { you, ready, watched, agents } = boardCounts();
   const parts = [you ? `<b class="b-you">${you} need${you === 1 ? 's' : ''} you</b>` : 'Nothing needs you'];
   if (ready) parts.push(`<span class="b-ready-n">${ready} ready to move on</span>`);
   if (watched) parts.push(`${watched} watched`);
+  if (agents) parts.push(`${agents} ${agents === 1 ? 'agent' : 'agents'} working`);
   return parts.join(' · ');
 }
 
@@ -262,8 +266,9 @@ export function renderBoard({ columns = false } = {}) {
           ${ctx.PRUI ? ctx.PRUI.badgesHtml(r.g.tabs, openId === r.g.id ? { compact: ctx.PANEL, max: Infinity, maxRuns: Infinity } : { compact: ctx.PANEL, max: 3, moreAct: 'b-open' }) : ''}
           ${verdictHtml(r)}
           ${watchChips(r)}
+          ${AG.rowChip(r.name)}
         </div>
-        <span class="b-btns">${needs ? `<button class="b-ack" data-act="b-ack" type="button" title="Acknowledge: nothing for you to do here. The flag goes until the AI finds something new (A)" aria-label="Acknowledge ${esc(r.name)}">${ICON.check}</button>` : ''}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${running}</span>` : ''}</button>`).join('')}</span>
+        <span class="b-btns">${AG.delegateButton({ compact: true })}${needs ? `<button class="b-ack" data-act="b-ack" type="button" title="Acknowledge: nothing for you to do here. The flag goes until the AI finds something new (A)" aria-label="Acknowledge ${esc(r.name)}">${ICON.check}</button>` : ''}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${running}</span>` : ''}</button>`).join('')}</span>
       </div>`;
       if (openId === r.g.id) h += detail(r);
     }
@@ -317,6 +322,7 @@ function detail(r) {
   const lost = ai ? r.watchers.filter(w => !r.g.tabs.some(t => W.watchesTab(w, t))) : [];
   return `<div class="b-detail" data-bgid="${r.g.id}" data-lane="${r.stage}">
     <div class="b-now"><p class="b-now-say">${head}${esc(said)}${when}</p><p class="b-now-stage">${stageLine}</p></div>
+    ${AG.cardSection(r.name)}
     ${r.placed ? '' : `<div class="b-place"><label class="b-label" for="bplace-${r.g.id}">Which stage is it in?</label>
       <select id="bplace-${r.g.id}" data-bplace="${r.g.id}">${LANES.map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
       <span class="b-saved">New tasks start in ${esc(LANE_LABEL[LANES[0]])}. Place it once; after that, drag it one stage at a time.</span></div>`}
@@ -324,6 +330,7 @@ function detail(r) {
     ${lost.length ? `<div><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}
     <div class="b-moves">
       ${ai && next ? `<button class="btn sm ghost" data-act="b-check" type="button" title="Ask now whether it’s ready for ${esc(LANE_LABEL[next])}">${ctx.AIUI.sparkIcon()}Check now</button>` : ''}
+      <button class="btn sm ghost" data-act="ag-delegate" type="button" title="Hand a task on this group to an agent">${AG.botIcon()}Delegate</button>
       <span class="grow"></span>
       <button class="btn sm ghost" data-act="b-tabs" type="button" title="Open the group page">${ctx.ICON.go}Group page</button></div>
   </div>`;
@@ -501,6 +508,23 @@ export function openWatchForTab(tabId) {
   if (!r) return false;
   selId = r.g.id;
   openWatch(r, null, { tabId });
+  return true;
+}
+
+/** The Delegate sheet for the task holding tab `tabId` (right-click › Delegate to an agent). Returns false when no task holds it. */
+export function openDelegateForTab(tabId) {
+  if (!rows.length) rows = buildRows();
+  return AG.openDelegateForTab(tabId, rows);
+}
+
+/** Open the card of the task an agent run works on (a notification click). */
+export function openRunCard(runId) {
+  if (!rows.length) rows = buildRows();
+  const run = AG.allRuns().find(x => x.id === runId);
+  const r = run && rows.find(x => x.name === run.group);
+  if (!r) return false;
+  if (openId !== r.g.id) toggleRow(r.g.id);
+  requestAnimationFrame(() => document.querySelector(`.ag-run[data-run="${runId}"]`)?.scrollIntoView({ block: 'center' }));
   return true;
 }
 
@@ -683,6 +707,7 @@ function openWatch(r, w = null, { tabId = null } = {}) {
 export function handleBoardAction(a, el, e) {
   const id = +(el.closest('[data-bgid]')?.dataset.bgid ?? NaN);
   const r = rowOf(id);
+  if (a.startsWith('ag-')) { if (r) selId = id; return AG.handleAgentAction(a, el, e, r); }
   switch (a) {
     case 'b-btn': e.stopPropagation(); return runButton(r, +el.dataset.bi || 0), true;
     case 'b-move': return setLane(id, el.dataset.to, el.textContent.trim()), true;

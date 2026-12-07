@@ -1,0 +1,185 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  permissionArgs, agentArgs, stepOfTool, foldEvent, settle, needsYouOf, agentState, repoOfRemote, expandFolder, whereText,
+  agentStart, agentStatus, agentReply, agentStop, agentRemove, agentFolder, handle,
+} from '../native-host/tab-desk-claude-host.mjs';
+
+const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude-agent.mjs');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+test('permission levels: read can’t edit or push, edit can’t push, push can’t force or touch main', () => {
+  const read = permissionArgs('read');
+  assert.equal(read[read.indexOf('--permission-mode') + 1], 'dontAsk');
+  assert.match(read[read.indexOf('--disallowedTools') + 1], /Edit,Write/);
+  assert.doesNotMatch(read[read.indexOf('--allowedTools') + 1], /Bash,|Bash$|git push/);
+  const edit = permissionArgs('edit');
+  assert.equal(edit[edit.indexOf('--permission-mode') + 1], 'acceptEdits');
+  assert.match(edit[edit.indexOf('--disallowedTools') + 1], /Bash\(git push \*\)/);
+  const push = permissionArgs('push');
+  const deny = push[push.indexOf('--disallowedTools') + 1];
+  assert.doesNotMatch(deny, /Bash\(git push \*\),/, 'push may push');
+  assert.match(deny, /git push --force/);
+  assert.match(deny, /git push \* main/);
+  assert.match(deny, /gh pr merge/);
+});
+
+test('agentArgs: a new session gets its id and name, a reply resumes it; effort and budget pass through', () => {
+  const a = agentArgs({ model: 'sonnet', effort: 'high', sessionId: 'S', systemFile: '/tmp/s.txt', budget: 3, name: 'Tab Desk · CI fixer', level: 'push' });
+  assert.deepEqual(a.slice(0, 9), ['-p', '--model', 'sonnet', '--effort', 'high', '--output-format', 'stream-json', '--verbose', '--session-id']);
+  assert.ok(a.includes('--append-system-prompt-file'));
+  assert.equal(a[a.indexOf('--max-budget-usd') + 1], '3');
+  assert.equal(a[a.indexOf('--name') + 1], 'Tab Desk · CI fixer');
+  const r = agentArgs({ model: 'sonnet', effort: 'nope', sessionId: 'S', resume: true, systemFile: 'x', level: 'read' });
+  assert.equal(r[r.indexOf('--resume') + 1], 'S');
+  assert.equal(r[r.indexOf('--effort') + 1], 'medium');
+  assert.ok(!r.includes('--name') && !r.includes('--max-budget-usd'));
+});
+
+test('steps: tool calls read as short sentences, paths relative to where it works', () => {
+  assert.deepEqual(stepOfTool('Read', { file_path: '/w/src/a.ts' }, '/w'), { kind: 'read', text: 'Read src/a.ts' });
+  assert.equal(stepOfTool('Edit', { file_path: '/w/src/a.ts' }, '/w').file, 'src/a.ts');
+  assert.equal(stepOfTool('Bash', { command: 'npm test -- retry' }).text, 'Ran npm test -- retry');
+  assert.equal(stepOfTool('TodoWrite', { todos: [{ content: 'Fix it', status: 'in_progress' }] }).text, 'Working on: Fix it');
+  assert.equal(stepOfTool('Mystery', {}).text, 'Used Mystery');
+});
+
+test('foldEvent and settle: a stream becomes steps, files, a result and a status', () => {
+  let s = agentState({ id: 'abcdef', sessionId: 'S', cwd: '/w', folder: '/f' }, { startedAt: 1 });
+  s = foldEvent(s, { type: 'system', subtype: 'init', session_id: 'S2', model: 'm' });
+  assert.equal(s.status, 'running');
+  assert.equal(s.sessionId, 'S2');
+  s = foldEvent(s, { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't', name: 'Edit', input: { file_path: '/w/x.js' } }] } });
+  assert.deepEqual(s.files, ['x.js']);
+  assert.equal(s.now, 'Edited x.js');
+  s = foldEvent(s, { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'b', name: 'Bash', input: { command: 'git push' } }] } });
+  assert.equal(s.now, 'Running git push');
+  s = foldEvent(s, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'b', is_error: true, content: 'Permission denied for this command' }] } });
+  assert.equal(s.steps.at(-1).failed, true);
+  assert.equal(s.denied, 1);
+  s = foldEvent(s, { type: 'result', is_error: false, subtype: 'success', result: 'All good.', num_turns: 3, total_cost_usd: 0.5, session_id: 'S2' });
+  assert.equal(s.costUsd, 0.5);
+  assert.deepEqual(settle(s), { status: 'done', error: '', question: '' });
+  assert.deepEqual(settle({ ...s, result: 'Hmm.\nNEEDS YOU: Which key?' }), { status: 'needs_you', error: '', question: 'Which key?' });
+  assert.equal(settle({ ...s, final: { subtype: 'error_max_budget_usd' } }).status, 'failed');
+  assert.equal(settle(s, { stopped: 'Stopped by you.' }).status, 'stopped');
+  assert.equal(settle({ ...s, final: undefined }, { code: 1, stderr: 'Please run /login' }).error.includes('signed in'), true);
+  assert.equal(needsYouOf('**NEEDS YOU:** pick one'), 'pick one');
+  assert.equal(needsYouOf('All done.'), '');
+});
+
+test('folders and remotes', () => {
+  assert.equal(expandFolder('~/code/x', '/home/me'), '/home/me/code/x');
+  assert.equal(expandFolder('code/x', '/home/me'), '', 'relative paths are refused');
+  assert.equal(repoOfRemote('git@github.com:acme/pay.git'), 'acme/pay');
+  assert.equal(repoOfRemote('https://github.com/acme/pay'), 'acme/pay');
+  assert.equal(repoOfRemote('https://gitlab.com/acme/pay'), '');
+  const w = whereText({ cwd: '/r/work', worktree: '/r/work', branch: 'tabdesk/x', base: 'origin/fix', top: '/code/pay', level: 'push' });
+  assert.match(w, /git push origin HEAD:fix/);
+  assert.match(whereText({ cwd: '/r/work', worktree: '/r/work', branch: 'tabdesk/x', base: 'origin/fix', top: '/code/pay', level: 'edit' }), /can.t push/);
+});
+
+/** A git repo with one commit and an origin that has a branch "fix/retry". */
+function makeRepo() {
+  const root = mkdtempSync(join(tmpdir(), 'td-agent-'));
+  const origin = join(root, 'origin.git'), repo = join(root, 'repo');
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe' }).toString();
+  execFileSync('git', ['init', '-q', '--bare', origin]);
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  g(repo, 'config', 'user.email', 't@t'); g(repo, 'config', 'user.name', 't');
+  writeFileSync(join(repo, 'a.txt'), 'hi\n');
+  g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'one');
+  g(repo, 'remote', 'add', 'origin', origin);
+  g(repo, 'push', '-q', 'origin', 'main');
+  g(repo, 'checkout', '-qb', 'fix/retry'); writeFileSync(join(repo, 'b.txt'), 'b\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'two'); g(repo, 'push', '-q', 'origin', 'fix/retry');
+  g(repo, 'checkout', '-q', 'main');
+  return { root, repo };
+}
+
+async function until(id, ok, ms = 15000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const st = agentStatus([id]).runs[id];
+    if (st && ok(st)) return st;
+    if (Date.now() > end) throw new Error(`Timed out; last state ${JSON.stringify(st)}`);
+    await sleep(150);
+  }
+}
+
+test('a run works in its own worktree on the PR branch, reports steps, can be replied to and removed', async () => {
+  chmodSync(FAKE, 0o755);
+  const { root, repo } = makeRepo();
+  process.env.TABDESK_AGENTS_DIR = join(root, 'agents');
+  process.env.TABDESK_CLAUDE = FAKE;
+  process.env.FAKE_CLAUDE_LOG = join(root, 'claude.log');
+  const f = await agentFolder(repo);
+  assert.equal(f.git, true);
+  assert.equal(f.branch, 'main');
+  assert.equal((await agentFolder('/nope/never')).exists, false);
+
+  const r = await handle({ id: 1, type: 'agent-start', run: { id: 'run0001', folder: repo, model: 'sonnet', effort: 'high', level: 'push', branch: 'fix/retry', system: 'You fix CI.', task: 'Fix the test, ask me', minutes: 5, usd: 2, name: 'CI fixer' } });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(r.run.branch, 'tabdesk/run0001');
+  const st = await until('run0001', s => !['starting', 'running'].includes(s.status));
+  assert.equal(st.status, 'needs_you', st.error);
+  assert.equal(st.question, 'Where should STRIPE_TEST_KEY come from?');
+  assert.ok(st.steps.some(x => x.text === 'Read a.txt'));
+  assert.ok(st.steps.some(x => x.text === 'Wrote notes.txt'));
+  assert.ok(st.steps.some(x => x.failed && x.denied), 'the denied push shows as a denied step');
+  assert.deepEqual(st.files, ['notes.txt']);
+  assert.equal(st.costUsd, 0.12);
+  // It worked in the worktree, on the PR's commit, and never in the person's checkout.
+  assert.ok(existsSync(join(st.worktree, 'notes.txt')));
+  assert.ok(existsSync(join(st.worktree, 'b.txt')), 'made from origin/fix/retry');
+  assert.ok(!existsSync(join(repo, 'notes.txt')));
+  const sys = readFileSync(join(root, 'agents', 'run0001', 'system.txt'), 'utf8');
+  assert.match(sys, /You fix CI\.[\s\S]*git push origin HEAD:fix\/retry/);
+  const first = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_LOG, 'utf8').trim().split('\n')[0]);
+  assert.equal(first.args[first.args.indexOf('--model') + 1], 'sonnet');
+  assert.equal(first.args[first.args.indexOf('--effort') + 1], 'high');
+
+  // Reply: the same session, resumed.
+  const rp = await agentReply('run0001', 'Skip the e2e run');
+  assert.equal(rp.ok, true, rp.message);
+  const st2 = await until('run0001', s => s.status === 'done');
+  assert.ok(st2.steps.some(x => x.kind === 'you' && x.text === 'Skip the e2e run'));
+  assert.ok(Math.abs(st2.costUsd - 0.24) < 1e-9, 'cost adds up across replies');
+  const second = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_LOG, 'utf8').trim().split('\n')[1]);
+  assert.equal(second.args[second.args.indexOf('--resume') + 1], st.sessionId);
+
+  // Remove: the worktree has an untracked file, so it's kept (never forced) and the reply says where.
+  const rm = await agentRemove('run0001');
+  assert.equal(rm.kept, st.worktree);
+  assert.equal(agentStatus(['run0001']).runs.run0001, null);
+});
+
+test('a run can be stopped, a failed run says why, and bad requests are refused', async () => {
+  chmodSync(FAKE, 0o755);
+  const { root, repo } = makeRepo();
+  process.env.TABDESK_AGENTS_DIR = join(root, 'agents');
+  process.env.TABDESK_CLAUDE = FAKE;
+  const r = await agentStart({ id: 'run0002', folder: repo, model: 'haiku', level: 'edit', task: 'sleep please', minutes: 5 });
+  assert.equal(r.ok, true, r.message);
+  await until('run0002', s => s.status === 'running' && s.steps.length >= 3);
+  agentStop('run0002');
+  const st = await until('run0002', s => s.status === 'stopped');
+  assert.equal(st.error, 'Stopped by you.');
+  assert.equal((await agentRemove('run0002')).kept, st.worktree, 'notes.txt is uncommitted, so the worktree stays');
+
+  const f = await agentStart({ id: 'run0003', folder: repo, model: 'haiku', level: 'edit', task: 'fail now', worktree: false });
+  assert.equal(f.ok, true);
+  const fs = await until('run0003', s => s.status === 'failed');
+  assert.match(fs.error, /busy|overloaded/i);
+  assert.ok(existsSync(join(repo, 'notes.txt')), 'without a worktree it works in the folder itself');
+
+  assert.equal((await agentStart({ id: 'BAD ID', folder: repo, task: 'x' })).code, 'bad-request');
+  assert.equal((await agentStart({ id: 'run0004', folder: join(root, 'missing'), task: 'x' })).code, 'folder');
+  assert.equal((await agentStart({ id: 'run0005', folder: repo, task: '' })).code, 'bad-request');
+  assert.equal((await agentStart({ id: 'run0006', folder: repo, task: 'x', model: 'a b' })).code, 'model');
+  assert.equal((await agentReply('run0003', '')).code, 'bad-request');
+});

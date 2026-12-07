@@ -7,6 +7,8 @@ import { currentLanes } from './lib/board.js';
 import { LANES_KEY } from './lib/lanes.js';
 import { presetsPanelHtml, wirePresets } from './watch-presets-ui.js';
 import { loadPresets, savePresets } from './lib/watch.js';
+import { agentsPanelHtml, wireAgents, botIcon } from './agents-ui.js';
+import { loadAgents, saveAgents } from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
 import {
   groupKey, chooseEngine, DEFAULT_MODEL, DEFAULT_CLAUDE_MODEL, DEFAULT_CLAUDE_CODE_MODEL, CLAUDE_CODE_MODEL_RE, CLAUDE_EFFORTS, DEFAULT_CLAUDE_EFFORT, claudeCodeInstallCommand, CLOUDS, cloudOf, cloudConsent, usageSummary, USAGE_PROVIDERS, consentKey, MAX_INSTRUCTIONS, MAX_RULES,
@@ -1008,7 +1010,7 @@ function ruleCount(pattern) {
 }
 
 const TAB_KEY = 'tabdesk.settingsTab';
-const lastTab = () => { try { const t = localStorage.getItem(TAB_KEY); return ['board', 'instructions', 'performance', 'usage'].includes(t) ? t : 'general'; } catch { return 'general'; } };
+const lastTab = () => { try { const t = localStorage.getItem(TAB_KEY); return ['board', 'agents', 'instructions', 'performance', 'usage'].includes(t) ? t : 'general'; } catch { return 'general'; } };
 
 export async function openAiSettings(opts = {}) {
   const { focus, newRule, rulesFor: forUrl } = opts;
@@ -1021,6 +1023,7 @@ export async function openAiSettings(opts = {}) {
   const saved = await AI.insightCount();
   const strip = await getTabStrip();
   const watchPresets = await loadPresets().catch(() => []);
+  const agentDefs = await loadAgents().catch(() => []);
   const groupRows = Object.entries(s.groups);
   const rules = [...s.rules];
   if (newRule != null && !rules.some(r => r.pattern === newRule)) rules.push({ pattern: newRule, instructions: '' });
@@ -1031,6 +1034,7 @@ export async function openAiSettings(opts = {}) {
       <nav class="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
         <button class="settings-tab" role="tab" id="setTab-general" data-tab="general" aria-controls="setPanel-general" aria-selected="${tab === 'general'}" tabindex="${tab === 'general' ? 0 : -1}" type="button">${IC.gear}<span>General</span></button>
         <button class="settings-tab" role="tab" id="setTab-board" data-tab="board" aria-controls="setPanel-board" aria-selected="${tab === 'board'}" tabindex="${tab === 'board' ? 0 : -1}" type="button">${IC.lanes}<span>Stages</span></button>
+        <button class="settings-tab" role="tab" id="setTab-agents" data-tab="agents" aria-controls="setPanel-agents" aria-selected="${tab === 'agents'}" tabindex="${tab === 'agents' ? 0 : -1}" type="button">${botIcon()}<span>Agents</span></button>
         <button class="settings-tab" role="tab" id="setTab-instructions" data-tab="instructions" aria-controls="setPanel-instructions" aria-selected="${tab === 'instructions'}" tabindex="${tab === 'instructions' ? 0 : -1}" type="button">${IC.note}<span>Summary instructions</span></button>
         <button class="settings-tab" role="tab" id="setTab-performance" data-tab="performance" aria-controls="setPanel-performance" aria-selected="${tab === 'performance'}" tabindex="${tab === 'performance' ? 0 : -1}" type="button">${IC.gauge}<span>Performance</span></button>
         <button class="settings-tab" role="tab" id="setTab-usage" data-tab="usage" aria-controls="setPanel-usage" aria-selected="${tab === 'usage'}" tabindex="${tab === 'usage' ? 0 : -1}" type="button">${IC.chart}<span>Usage</span></button>
@@ -1122,6 +1126,10 @@ export async function openAiSettings(opts = {}) {
       ${presetsPanelHtml()}
       </section>
 
+      <section class="settings-panel" role="tabpanel" id="setPanel-agents" aria-labelledby="setTab-agents" ${tab === 'agents' ? '' : 'hidden'}>
+      ${agentsPanelHtml()}
+      </section>
+
       <section class="settings-panel" role="tabpanel" id="setPanel-instructions" aria-labelledby="setTab-instructions" ${tab === 'instructions' ? '' : 'hidden'}>
       <h3 class="first">How the prompt is built ${info('how the prompt is built')}</h3>
       ${hint(`<p>Every tab summary starts with a fixed base prompt that asks for JSON in the order <code>facts</code>, <code>summary</code>. After it comes one set of instructions, the most specific one: a matching page rule, else the group’s, else the general instructions below, else the default ones. They replace each other; they don’t add up.</p>`)}
@@ -1206,6 +1214,7 @@ export async function openAiSettings(opts = {}) {
     });
     const lanesEd = wireLanes(box, currentLanes(), { esc, toast: ctx.toast });
     const presetsEd = wirePresets(box, watchPresets, { esc, toast: ctx.toast });
+    const agentsEd = wireAgents(box, agentDefs, { esc, toast: ctx.toast });
     const removedGroups = new Set();
     const wireRule = el => {
       const pat = el.querySelector('.ai-rule-pat');
@@ -1345,6 +1354,10 @@ export async function openAiSettings(opts = {}) {
       if (lanesOut.error) { ctx.toast(esc(lanesOut.error)); return; }
       const presetsOut = presetsEd.collect();
       if (presetsOut.error) { ctx.toast(esc(presetsOut.error)); return; }
+      const agentsOut = agentsEd.collect();
+      if (agentsOut.error) { ctx.toast(esc(agentsOut.error)); return; }
+      // Agents run through the Claude Code helper: ask for native messaging inside the click.
+      if (agentsEd.changed() && agentsOut.agents.length) AI.requestNativeAccess();
       const cloud = box.querySelector('input[name=aiCloud]:checked')?.value || 'gemini';
       const ccModel = $b('#aiModel-claudecode').value.trim() || DEFAULT_CLAUDE_CODE_MODEL;
       if (!CLAUDE_CODE_MODEL_RE.test(ccModel)) { ctx.toast('The Claude Code model name can only have letters, numbers, dots, dashes and colons.'); return; }
@@ -1400,6 +1413,7 @@ export async function openAiSettings(opts = {}) {
       // Every Tab Desk page applies the new lanes when this is stored (board-ui.js loadLanes).
       if (lanesEd.changed()) await chrome.storage.local.set({ [LANES_KEY]: lanesOut.lanes });
       if (presetsEd.changed()) await savePresets(presetsOut.presets);
+      if (agentsEd.changed()) await saveAgents(agentsOut.agents);
       await AI.saveSettings({
         enabled: $b('#aiEnabled').checked,
         keepLoaded: $b('#aiKeepLoaded').checked,

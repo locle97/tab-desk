@@ -123,7 +123,7 @@ function setView(v) {
 /** A view as a URL hash for the full page ("group=12", "inbox", "workspaces"), and back. */
 function viewHash(v) { return v?.kind === 'group' ? `group=${v.id}` : v && v.kind !== 'dashboard' ? v.kind : ''; }
 function viewFromHash(h = '') {
-  if (/^watch=\d+$/.test(h)) return { kind: 'dashboard' };
+  if (/^(watch|delegate)=\d+$/.test(h) || /^agent=[a-z0-9]+$/.test(h)) return { kind: 'dashboard' };
   const m = /^group=(\d+)$/.exec(h);
   if (m) return groupById(+m[1]) ? { kind: 'group', id: +m[1] } : null;
   return ['inbox', 'workspaces', 'dashboard'].includes(h) ? { kind: h } : null;
@@ -791,7 +791,7 @@ function handleAction(act, row, e) {
   const g = card ? groupById(+card.dataset.card) : view.kind === 'group' ? groupById(view.id) : null;
   const ws = () => workspaces.find(w => w.id === act.closest('[data-wid]').dataset.wid);
   if (a.startsWith('pr-') && PRUI.handlePrAction(a, act, e)) return;
-  if (a.startsWith('b-') && B.handleBoardAction(a, act, e)) return;
+  if ((a.startsWith('b-') || a.startsWith('ag-')) && B.handleBoardAction(a, act, e)) return;
   switch (a) {
     case 'select':
       e.stopPropagation();
@@ -1200,6 +1200,14 @@ start();
 
 /** "More options…" from the page's right-click menu (#watch=<tab id>): the board's Watch sheet for that tab. */
 function watchFromHash(h = '') {
+  // Delegate to an agent… from the right-click menu, and a click on an agent's notification.
+  const d = /^delegate=(\d+)$/.exec(h), ag = /^agent=([a-z0-9]+)$/.exec(h);
+  if ((d || ag) && !PANEL) {
+    if (!boardMode()) { dash.view = 'board'; saveDash(); renderMain(); }
+    if (d && !B.openDelegateForTab(+d[1])) toast('Put this tab in a group to delegate a task on it.');
+    if (ag && !B.openRunCard(ag[1])) toast('That agent’s task isn’t open any more.');
+    return;
+  }
   const m = /^watch=(\d+)$/.exec(h);
   if (!m || PANEL) return;
   if (!boardMode()) { dash.view = 'board'; saveDash(); renderMain(); }

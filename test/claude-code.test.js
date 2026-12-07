@@ -131,7 +131,7 @@ process.stdin.on('data', d => input += d).on('end', () => {
     { id: 3, type: 'prompt', model: 'bad name!', user: 'x' },
     { id: 4, type: 'bogus' },
   ], { TABDESK_CLAUDE: fake, TABDESK_GH: join(dir, 'no-gh') });
-  assert.deepEqual({ ...res[0], gh: undefined }, { id: 1, ok: true, version: '1.4.0', claude: { path: fake, version: '9.9.9 (Claude Code)' }, gh: undefined });
+  assert.deepEqual({ ...res[0], gh: undefined }, { id: 1, ok: true, version: '1.5.0', agents: true, claude: { path: fake, version: '9.9.9 (Claude Code)' }, gh: undefined });
   assert.deepEqual(res[1], { id: 2, ok: true, text: '{"summary":"Fake answer."}', model: 'claude-haiku-5-5',
     usage: { input: 5, output: 40, cacheRead: 600, cacheWrite: 2700, costUsd: 0.0006, ms: 3100 } });
   assert.equal(res[2].code, 'model');
