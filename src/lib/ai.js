@@ -1128,6 +1128,29 @@ export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '
   return { ...r, sig, engine, ...seen };
 }
 
+/**
+ * What a change watcher (no AI) reads of its tab this time: the element you picked for it, else the one
+ * saved on your page rule for pages like it, else a built-in reader's parts, else the whole page (as for
+ * an AI watcher, see reading.js). No AI and no consent needed: the text never leaves this computer.
+ * Returns { text, read } or { unreadable: reason } or { pickLost: label } (the picked part isn't on the
+ * page, so nothing is compared: reading the whole page instead would look like a change).
+ */
+export async function changeRead(tab, { pick = null } = {}) {
+  const access = await hasPageAccess();
+  if (!access) throw new AiError('Watching needs page access. Allow it in Settings › General › Privacy.', 'access');
+  const url = tab.url || tab.pendingUrl || '';
+  const settings = await getSettings().catch(() => null);
+  const rule = settings ? watchRuleFor(settings, url) : null;
+  const p = cleanPick(pick) || cleanPick(rule?.pick);
+  const reader = p ? null : readerFor(url);
+  const how = p ? { sels: p.sels } : reader ? { reader: readerSpec(reader) } : null;
+  const page = await extractTab(tab, { access, how });
+  if (p && page.pickLost) return { pickLost: p.label };
+  // A picked part that is empty now (a badge that went away) is a reading too.
+  if (!page.readable && !(page.picked && page.reason === 'empty')) return { unreadable: page.reason || 'unreadable' };
+  return { text: page.text || '', read: page.picked ? 'picked' : reader && (page.readerHit || !reader.roots) ? reader.id : 'page' };
+}
+
 /** Start the on-device model download. Call from a click. */
 /**
  * Drafts instructions for a page rule by filling in INSTRUCTION_TEMPLATE from one example page.

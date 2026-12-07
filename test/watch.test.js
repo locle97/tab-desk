@@ -233,3 +233,56 @@ test('a watcher keeps what the AI last saw to tell it what changed, passes its p
   await W.removeWatcher(w2.id);
   assert.equal(store[`watchSnap:${w2.id}`], undefined);
 });
+
+test('a change watcher never asks the AI: first read is the baseline, a change notifies and settles', async () => {
+  const w = await W.startWatcher({ group: 'Pay', tabId: 1, url: 'https://claude.ai/code/1', mode: 'change', every: 30, giveUp: 0, pick: { sels: ['#st'], label: 'span: “Status”' } });
+  assert.equal(w.mode, 'change');
+  assert.equal(w.guide, 'Any change in span: “Status”');
+  const notes = [];
+  const n = async (_, t, m) => notes.push([t, m]);
+  const ai = async () => assert.fail('no AI call');
+  let text = 'Building', picks = [];
+  const read = async (_, { pick }) => { picks.push(pick); return { text, read: 'picked' }; };
+  await W.runCheck(w.id, { notifyFn: n, check: ai, read });
+  await W.runCheck(w.id, { notifyFn: n, check: ai, read });
+  let cur = (await W.listWatchers())[0];
+  assert.deepEqual([cur.state, cur.checks, notes.length], ['on', 2, 0]);
+  assert.deepEqual(picks[0].sels, ['#st']);
+  // The picked part is gone for a moment: nothing compared, no notification.
+  await W.runCheck(w.id, { notifyFn: n, check: ai, read: async () => ({ pickLost: 'span: “Status”' }) });
+  assert.match((await W.listWatchers())[0].error, /isn’t on the page/);
+  text = 'Ready';
+  await W.runCheck(w.id, { notifyFn: n, check: ai, read });
+  cur = (await W.listWatchers())[0];
+  assert.equal(cur.state, 'met');
+  assert.equal(alarms.has(`watch:${w.id}`), false);
+  assert.equal(notes[0][0], 'Pay: changed');
+  assert.match(notes[0][1], /^Now “Ready” \(was “Building”\)\. Watched for/);
+  assert.equal(store[W.SNAP_PREFIX + w.id], undefined);
+});
+
+test('a repeating change watcher notifies on every change and keeps going; words only when it starts saying them', async () => {
+  const w = await W.startWatcher({ group: 'Pay', tabId: 1, url: 'https://claude.ai/code/1', mode: 'change', repeat: true, match: 'failed', every: 60 });
+  const notes = [];
+  let text = '0 failed';
+  const run = () => W.runCheck(w.id, { notifyFn: async (_, t) => notes.push(t), check: async () => assert.fail('no AI'), read: async () => ({ text, read: 'page' }) });
+  await run();
+  assert.deepEqual(notes, ['Pay: it says “failed”'], 'already says it');
+  text = '1 failed'; await run();
+  assert.equal(notes.length, 1, 'still says it: no news');
+  text = 'all passed'; await run();
+  text = '2 failed'; await run();
+  const cur = (await W.listWatchers())[0];
+  assert.deepEqual([cur.state, cur.changes, notes.length], ['on', 2, 2]);
+  assert.ok(alarms.has(`watch:${w.id}`));
+});
+
+test('change and AI watchers on the same tab are separate; the last way of checking is remembered', async () => {
+  await start();
+  await W.startWatcher({ group: 'Pay', tabId: 1, url: 'https://claude.ai/code/1', mode: 'change' });
+  await W.startWatcher({ group: 'Pay', tabId: 1, url: 'https://claude.ai/code/1', mode: 'change' });
+  assert.equal((await W.listWatchers()).length, 2);
+  assert.equal(await W.loadLastMode(), 'change');
+  await W.saveLastMode('ai');
+  assert.equal(await W.loadLastMode(), 'ai');
+});

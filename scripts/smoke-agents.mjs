@@ -133,6 +133,8 @@ try {
   await page.dispatchEvent('#agFolder', 'change');
   await page.waitForFunction(() => /acme\/payments/.test(document.querySelector('#agFolderMsg').textContent));
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'delegate-sheet.png') });
+  assert.equal(await page.isChecked('#agWorktree'), false, 'the worktree is off until you tick it');
+  await page.check('#agWorktree');
   await page.click('[data-m=ok]');
   await page.waitForSelector('.ag-run');
   step('Delegate sheet: agent, task, the PR and run from the tabs, folder checked against the PR’s repo');

@@ -203,7 +203,7 @@ export async function openDelegate(r) {
         <div class="w-field"><span class="w-label">Model</span><select id="agModel">${modelOpts(pick)}</select>
           <select id="agEffort" aria-label="Effort"><option value="">Effort: ${pick.effort ? `${esc(pick.effort)} (agent default)` : 'from Settings'}</option>${CLAUDE_EFFORTS.map(x => `<option value="${x}">Effort: ${x}</option>`).join('')}</select></div>
       </div>
-      <label class="w-check"><input type="checkbox" id="agWorktree" checked><span>Work in a separate copy (a git worktree on a new branch), so it never touches files you’re editing${c.prs[0]?.head ? `. It starts from the PR’s branch <code>${esc(c.prs[0].head)}</code>` : ''}.</span></label>
+      <label class="w-check"><input type="checkbox" id="agWorktree"><span>Work in a separate copy (a git worktree on a new branch), so it never touches files you’re editing${c.prs[0]?.head ? `. It starts from the PR’s branch <code>${esc(c.prs[0].head)}</code>` : ''}.</span></label>
     </div>
     <div class="dialog-foot"><span class="w-hint ag-perm" id="agPerm"></span><span class="grow"></span><button class="btn" data-m="cancel" type="button">Cancel</button><button class="btn primary" data-m="ok" type="button">Start agent</button></div>`,
   box => {
@@ -266,7 +266,7 @@ export async function openDelegate(r) {
 
 export function agentsPanelHtml() {
   return `<h3 class="first">Agents</h3>
-    <p class="ai-muted ai-small">Hand a task to an agent from a task’s <b>Delegate</b> button. Each run is a Claude Code session on this computer, through the Claude Code helper (Settings › General › Cloud), with your Claude Code sign-in. It works in a separate git worktree, keeps going with Chrome closed, and notifies you when it’s done or needs you. Usage counts toward that Claude account.</p>
+    <p class="ai-muted ai-small">Hand a task to an agent from a task’s <b>Delegate</b> button. Each run is a Claude Code session on this computer, through the Claude Code helper (Settings › General › Cloud), with your Claude Code sign-in. It works in the folder you pick (or in a separate git worktree when you tick that in the Delegate sheet), keeps going with Chrome closed, and notifies you when it’s done or needs you. Usage counts toward that Claude account.</p>
     <div class="ag-list" id="agList"></div>
     <div class="wp-foot"><button class="link ai-small" id="agAdd" type="button">+ Add an agent</button><button class="link ai-small" id="agReset" type="button">Add the starter agents</button></div>
     <p class="ai-muted ai-small">What it may do is enforced with Claude Code’s own permission rules: a guard against mistakes, not a sandbox. Anything not allowed is refused, never asked (nobody is there to answer).</p>`;

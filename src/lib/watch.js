@@ -20,10 +20,18 @@
 // A watcher is 'on' (checking, shown blue) until its goal settles: 'met' (green), 'failed' (red),
 // 'needs_you' (orange) or 'stopped' (gave up, too many errors, or you stopped it). A settled watcher
 // checks no more; resumeWatcher() starts it again with the same words.
+// A watcher with mode: 'change' never asks the AI (see reading.js changeCheck): each check compares the
+// text it reads (the picked part, or the page) with the last check and notifies when it changed, or when
+// it starts saying `match`. ignoreNumbers: numbers and times don't count as a change. repeat: it keeps
+// watching after it notifies (changes counts them) instead of settling 'met'. Its guide is generated
+// (changeGuide) so the board shows what it watches. Because no AI runs, it works with AI turned off and
+// always runs in the service worker.
+//   watchMode:     'change' | 'ai', the way of checking you last picked in the Watch sheet
 //   stageVerdicts: { [group name]: { stage, verdict, reason, at, by, move? } }  (also written by stage checks)
 
 import * as AI from './ai.js';
-import { cleanPick } from './ai-core.js';
+import { cleanPick, fnv } from './ai-core.js';
+import { changeCheck, changeText, changeGuide, snapOf } from './reading.js';
 
 export const WATCH_KEY = 'watchers';
 export const VERDICT_KEY = 'stageVerdicts';
@@ -37,6 +45,13 @@ export const PRESETS_KEY = 'watchPresets';
 export const MAX_PRESETS = 10;
 export const EVERY_KEY = 'watchEvery';
 export const EVERY_DEFAULT = 60;
+export const MODE_KEY = 'watchMode';
+export const MAX_MATCH = 120;
+export const isChange = w => w?.mode === 'change';
+/** The way of checking you last picked: 'change' (no AI) or 'ai'. Nothing saved yet gives 'change'. */
+export const cleanMode = raw => (raw === 'ai' ? 'ai' : 'change');
+export async function loadLastMode() { return cleanMode((await chrome.storage.local.get(MODE_KEY))[MODE_KEY]); }
+export async function saveLastMode(m) { const v = cleanMode(m); await chrome.storage.local.set({ [MODE_KEY]: v }); return v; }
 export const SNAP_PREFIX = 'watchSnap:';
 const snapKey = id => SNAP_PREFIX + id;
 const dropSnap = id => chrome.storage.local.remove(snapKey(id)).catch(() => {});
@@ -131,7 +146,10 @@ export function writeVerdict(name, v) {
   return run;
 }
 
-/** Start watching one tab. w: { group, groupId, tabId, url, guide, kind, stage, every, giveUp, notify, askStage, move, pick }. */
+/**
+ * Start watching one tab. w: { group, groupId, tabId, url, guide, kind, stage, every, giveUp, notify, askStage, move, pick }
+ * for an AI watcher, or { mode: 'change', match, ignoreNumbers, repeat, pick, ... } for a change watcher (no guide needed).
+ */
 export async function startWatcher(w) {
   const now = Date.now();
   const id = `${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -143,11 +161,15 @@ export async function startWatcher(w) {
   };
   const pick = cleanPick(w.pick);
   if (pick) rec.pick = pick;
+  if (w.mode === 'change') {
+    const match = String(w.match || '').replace(/\s+/g, ' ').trim().slice(0, MAX_MATCH);
+    Object.assign(rec, { mode: 'change', match, ignoreNumbers: !!w.ignoreNumbers, repeat: !!w.repeat, changes: 0, kind: 'custom', askStage: false, move: false, guide: changeGuide({ match, pick }) });
+  }
   // A tab can have several watchers. A new one replaces one on the same tab that asks the same thing
   // (the same words, or a second "ready for the next stage" watcher), running or settled, and a task
   // keeps at most MAX_PER_TASK running across its tabs.
   const sameTab = x => (rec.tabId != null && x.tabId === rec.tabId) || (!!rec.url && x.url === rec.url);
-  const same = x => x.group === rec.group && sameTab(x) && (rec.kind === 'stage' ? x.kind === 'stage' : x.kind === 'custom' && x.guide === rec.guide);
+  const same = x => x.group === rec.group && sameTab(x) && (rec.kind === 'stage' ? x.kind === 'stage' : x.kind === 'custom' && isChange(x) === isChange(rec) && x.guide === rec.guide);
   const dropped = [];
   await edit(list => {
     let out = list.filter(x => (same(x) ? (dropped.push(x.id), false) : true));
@@ -191,6 +213,8 @@ export async function resumeWatcher(id) {
     if (w.id !== id) return w;
     const g = giveUpOf(w);
     rec = { ...w, state: 'on', giveUp: g, until: g ? now + g * 1000 : 0, since: now, errors: 0, error: '', notified: '', seen: false };
+    // A change watcher reads the page afresh and compares from there.
+    if (isChange(w)) Object.assign(rec, { lastSig: '', changes: 0 });
     return rec;
   }));
   if (rec) await schedule(rec);
@@ -235,7 +259,7 @@ const fmtTime = s => (s >= 3600 ? `${Math.round(s / 3600)} h` : `${Math.round(s 
  * Run one check of watcher `id`. Throws an AiError with code 'no-local' when the on-device model is the
  * engine and can't run here (the caller hands the check to a Tab Desk page). Returns the watcher.
  */
-export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } = {}) {
+export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck, read = AI.changeRead } = {}) {
   const w = (await listWatchers()).find(x => x.id === id);
   if (!w || w.state !== 'on') { await chrome.alarms.clear(alarmName(id)).catch(() => {}); return w; }
   const now = Date.now();
@@ -251,6 +275,7 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
     await chrome.alarms.clear(alarmName(id)).catch(() => {});
     return updateWatcher(id, { state: 'stopped', reason: TAB_CLOSED, lastCheck: now, seen: false });
   }
+  if (isChange(w)) return changeStep(w, tab, now, { notifyFn, read });
   const tabs = [tab];
   const guide = w.kind === 'stage' ? `It is ready to move on to the next stage. The rule: ${w.guide}` : w.guide;
   let r;
@@ -259,13 +284,7 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
     r = await check({ name: w.group, guide, tabs, lastSig: w.lastSig, previous: w.reason, pick: w.pick || null, snap });
   } catch (e) {
     if (e?.code === 'no-local') throw e;
-    const errors = (w.errors || 0) + 1;
-    if (errors >= MAX_ERRORS) {
-      await chrome.alarms.clear(alarmName(id)).catch(() => {});
-      if (w.notify) await notifyFn(w, `${w.group}: watching stopped`, e?.message || String(e));
-      return updateWatcher(id, { state: 'stopped', reason: e?.message || String(e), errors, lastCheck: now });
-    }
-    return updateWatcher(id, { errors, lastCheck: now, error: e?.message || String(e) });
+    return failed(w, e, now, notifyFn);
   }
   // Follow the tab: its id after a restart, its address when it navigates.
   const at = tab ? { tabId: tab.id, url: tab.url || tab.pendingUrl || w.url } : {};
@@ -290,6 +309,54 @@ export async function runCheck(id, { notifyFn = notify, check = AI.watchCheck } 
     return updateWatcher(id, { ...patch, state: r.state, notified: r.reason || '', seen: false });
   }
   return updateWatcher(id, patch);
+}
+
+/** Count an error; a few in a row stop the watcher. */
+async function failed(w, e, now, notifyFn) {
+  const errors = (w.errors || 0) + 1;
+  if (errors >= MAX_ERRORS) {
+    await chrome.alarms.clear(alarmName(w.id)).catch(() => {});
+    if (w.notify) await notifyFn(w, `${w.group}: watching stopped`, e?.message || String(e));
+    return updateWatcher(w.id, { state: 'stopped', reason: e?.message || String(e), errors, lastCheck: now });
+  }
+  return updateWatcher(w.id, { errors, lastCheck: now, error: e?.message || String(e) });
+}
+
+/**
+ * One check of a change watcher: read the text, compare it with the last check, notify when it changed
+ * (or started saying its words). No AI call, ever. The first check only notes what the text is.
+ */
+async function changeStep(w, tab, now, { notifyFn, read }) {
+  const id = w.id;
+  let r;
+  try { r = await read(tab, { pick: w.pick || null }); } catch (e) { return failed(w, e, now, notifyFn); }
+  const at = { tabId: tab.id, url: tab.url || tab.pendingUrl || w.url };
+  const base = { lastCheck: now, checks: w.checks + 1, errors: 0, ...at };
+  // Nothing to compare this time: the tab is asleep, or the picked part isn't on the page right now.
+  if (r.unreadable) return updateWatcher(id, { ...base, error: 'Chrome has this tab asleep or unreadable. It checks again next time.' });
+  if (r.pickLost) return updateWatcher(id, { ...base, read: 'picked', pickLost: r.pickLost, error: `The part you picked (${r.pickLost}) isn’t on the page right now.` });
+  const opts = { ignoreNumbers: !!w.ignoreNumbers };
+  const sig = fnv(changeText(r.text, opts));
+  const first = !w.lastSig;
+  const seen = { read: r.read || 'page', pickLost: '', error: '' };
+  if (!first && sig === w.lastSig) return updateWatcher(id, { ...base, ...seen });
+  const prev = first ? null : (await chrome.storage.local.get(snapKey(id)))[snapKey(id)] ?? '';
+  const c = changeCheck({ prev, next: r.text, match: w.match || '', ignoreNumbers: opts.ignoreNumbers, repeat: !!w.repeat });
+  await chrome.storage.local.set({ [snapKey(id)]: snapOf(r.text) });
+  const patch = { ...base, ...seen, lastSig: sig, reason: c.reason || w.reason };
+  if (!c.met) return updateWatcher(id, patch);
+  const title = w.match ? `${w.group}: it says “${w.match.length > 40 ? `${w.match.slice(0, 39)}…` : w.match}”` : `${w.group}: changed`;
+  const note = { ...w, ...at, state: 'met' };
+  if (w.repeat) {
+    const changes = (w.changes || 0) + 1;
+    if (w.notify) await notifyFn(note, title, c.reason);
+    return updateWatcher(id, { ...patch, changes, lastChange: now, notified: c.reason });
+  }
+  await chrome.alarms.clear(alarmName(id)).catch(() => {});
+  await dropSnap(id);
+  const mins = Math.max(1, Math.round((now - (w.since || w.created)) / 60000));
+  if (w.notify) await notifyFn(note, title, `${c.reason} Watched for ${mins} min, ${w.checks + 1} checks.`);
+  return updateWatcher(id, { ...patch, state: 'met', notified: c.reason, seen: false });
 }
 
 /**
