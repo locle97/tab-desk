@@ -1,0 +1,73 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  cleanAgent, cleanAgents, DEFAULT_AGENTS, buildSystem, buildTask, contextLines, newRunId, mergeState, trimRuns, terminalCommand, runMeta, chipText, notification, MAX_RUNS,
+} from '../src/lib/agents.js';
+
+test('agents: nothing saved gives the starter agents; an empty list stays empty; bad values are cleaned', () => {
+  assert.deepEqual(cleanAgents(undefined).map(a => a.name), DEFAULT_AGENTS.map(a => a.name));
+  assert.deepEqual(cleanAgents([]), []);
+  const a = cleanAgent({ name: ' Fixer ', model: 'opus; rm -rf /', level: 'root', effort: 'huge', minutes: 99999, usd: -4 }, 2);
+  assert.equal(a.name, 'Fixer');
+  assert.equal(a.model, 'sonnet', 'only plain model names');
+  assert.equal(a.level, 'edit');
+  assert.equal(a.effort, '', 'unknown effort falls back to the Settings one');
+  assert.equal(a.minutes, 1440);
+  assert.equal(a.usd, 0);
+  const two = cleanAgents([{ name: 'A' }, { name: 'a' }, { name: '' }, { name: 'B', id: 'x' }, { name: 'C', id: 'x' }]);
+  assert.deepEqual(two.map(x => x.name), ['A', 'B', 'C'], 'names are unique (case-insensitive), nameless ones dropped');
+  assert.notEqual(two[1].id, two[2].id, 'ids are unique');
+});
+
+test('the system prompt carries the agent’s words, its permission rule and the NEEDS YOU rule', () => {
+  const s = buildSystem(cleanAgent({ name: 'CI fixer', instructions: 'Fix CI.', level: 'push' }));
+  assert.match(s, /“CI fixer”/);
+  assert.match(s, /Fix CI\./);
+  assert.match(s, /Never push to main or master/);
+  assert.match(s, /NEEDS YOU:/);
+  assert.match(buildSystem(cleanAgent({ name: 'R', level: 'read' })), /can’t edit files or push/);
+  assert.match(buildSystem(cleanAgent({ name: 'E', level: 'edit' })), /can’t push/);
+});
+
+test('the prompt is the task, then the task’s addresses (not page text)', () => {
+  const t = buildTask('Fix the check.', { group: 'Incident 4821', items: [
+    { kind: 'pr', repo: 'acme/pay', number: 139, url: 'https://github.com/acme/pay/pull/139', head: 'fix/retry', base: 'main', title: 'Retry webhooks' },
+    { kind: 'run', repo: 'acme/pay', run: '88231', url: 'https://github.com/acme/pay/actions/runs/88231' },
+    { kind: 'tab', title: 'Logs', url: 'https://logs.example/x' },
+  ] });
+  assert.equal(t.split('\n')[0], 'Fix the check.');
+  assert.match(t, /From Tab Desk, task “Incident 4821”:/);
+  assert.match(t, /Pull request #139 in acme\/pay: https:\/\/github\.com\/acme\/pay\/pull\/139 \(branch fix\/retry into main\), “Retry webhooks”/);
+  assert.match(t, /Actions run 88231/);
+  assert.match(t, /A tab: “Logs” https:\/\/logs\.example\/x/);
+  assert.equal(buildTask('Just this.'), 'Just this.');
+  assert.deepEqual(contextLines([{ kind: 'summary', title: 'T', summary: 'S' }]), ['- Tab Desk’s summary of “T”: S']);
+});
+
+test('run ids, merged state, trimming and the terminal command', () => {
+  assert.match(newRunId(), /^[a-z0-9]{6,24}$/);
+  const r = mergeState({ id: 'x', name: 'A', status: 'starting' }, { status: 'running', steps: Array.from({ length: 120 }, (_, i) => ({ at: i, kind: 'run', text: `step ${i}`, tool: 't' })), secret: 1 });
+  assert.equal(r.status, 'running');
+  assert.equal(r.steps.length, 80, 'only the last steps are stored');
+  assert.equal(r.steps[0].tool, undefined);
+  assert.equal(r.secret, undefined);
+  const many = Array.from({ length: MAX_RUNS + 5 }, (_, i) => ({ id: `r${i}`, created: i, status: i === 0 ? 'running' : 'done' }));
+  const kept = trimRuns(many);
+  assert.equal(kept.length, MAX_RUNS);
+  assert.ok(kept.some(x => x.id === 'r0'), 'the oldest run is kept while it works');
+  assert.equal(terminalCommand({ cwd: "/w/it's", sessionId: 'S' }), "cd '/w/it'\\''s' && claude --resume S");
+  assert.equal(terminalCommand({ cwd: 'C:\\w', sessionId: 'S' }, 'win'), 'cd /d "C:\\w" && claude --resume S');
+  assert.equal(terminalCommand({}), '');
+});
+
+test('what the row, the card and the notification say', () => {
+  const now = 10 * 60000;
+  assert.equal(runMeta({ status: 'running', created: 0, costUsd: 0.414 }, now), 'Working for 10 min · $0.41 so far');
+  assert.equal(runMeta({ status: 'done', created: 0, endedAt: 6 * 60000, costUsd: 0.63 }, now), 'Finished 4 min ago · 6 min · $0.63');
+  assert.equal(chipText({ name: 'CI fixer', status: 'running', now: 'Running npm test' }), 'CI fixer · running npm test');
+  assert.equal(chipText({ name: 'CI fixer', status: 'needs_you' }), 'CI fixer needs you');
+  const n = notification({ name: 'CI fixer', group: 'Incident', status: 'needs_you', question: 'Which key?' });
+  assert.deepEqual(n, { title: 'CI fixer needs you · Incident', message: 'Which key?' });
+  assert.equal(notification({ name: 'A', status: 'done', result: 'Fixed it.\nNEEDS YOU: nothing' }).message, 'Fixed it.');
+  assert.equal(notification({ name: 'A', status: 'failed', error: 'Out of budget.' }).message, 'Out of budget.');
+});

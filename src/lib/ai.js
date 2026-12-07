@@ -670,6 +670,9 @@ function askHelper(msg, { signal, timeout = 150000 } = {}) {
   });
 }
 
+/** Send one request to the helper (agents use this). Rejects with an AiError when Chrome can't reach it. */
+export const helperRequest = (msg, opts) => askHelper(msg, opts);
+
 async function runClaudeCode({ model, effort, system, user, signal, onChunk, meter }) {
   const reply = await askHelper(claudeCodeRequest({ model, system, user, effort }), { signal });
   if (reply?.usage && meter) {

@@ -119,7 +119,7 @@ try {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-verdicts.png') });
   await page.click(`${brow('Incident 4821')} .b-ack`);
   await page.waitForSelector(`${brow('Incident 4821')}:not(.needs)`);
-  assert.equal(await page.$$eval(`${brow('Incident 4821')} .b-act`, bs => bs.map(b => b.textContent.trim())).then(x => x.join()), 'Watch');
+  assert.equal(await page.$$eval(`${brow('Incident 4821')} .b-act:not(.ag-deleg)`, bs => bs.map(b => b.textContent.trim())).then(x => x.join()), 'Watch');
   step('verdicts: Ready marks the row, Needs you flags it until acknowledged');
 
   // The opened card: what's going on, the tabs to jump to, no history or move buttons.
@@ -662,7 +662,8 @@ try {
   await expandAll();
   const activeG = await activateIn(0);
   let st = [];
-  for (let k = 0; k < 30; k++) { st = await stripState(); if (st.some(g => g.collapsed)) break; await page.waitForTimeout(100); }
+  // Each group collapses with its own call: wait until every other group has.
+  for (let k = 0; k < 30; k++) { st = await stripState(); if (st.every(g => g.collapsed === (g.id !== activeG))) break; await page.waitForTimeout(100); }
   for (const g of st) assert.equal(g.collapsed, g.id !== activeG, `group ${g.id} collapsed only if it isn't the active tab's group`);
   await sw.evaluate(() => chrome.storage.local.set({ tabStripSettings: { collapseOthers: false } }));
   await expandAll();

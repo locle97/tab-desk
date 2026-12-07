@@ -1,0 +1,136 @@
+// Agent runs: starting, following, replying to, stopping and forgetting them, through the Claude Code
+// helper (native-host/, "Agents"). The helper keeps each run's state in a file; this keeps a copy in
+// chrome.storage.local (agentRuns) so every Tab Desk page and the side panel show it, and notifies you
+// when a run finishes, needs you or fails. A Chrome alarm ("agents", every 30 s while a run works) asks
+// the helper even with Tab Desk closed; an open page with a running run asks every few seconds.
+
+import * as AI from './ai.js';
+import {
+  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, cleanAgents, buildSystem, buildTask, newRunId, mergeState, trimRuns, notification,
+} from './agents.js';
+
+export const ALARM = 'agents';
+
+export async function loadAgents() { return cleanAgents((await chrome.storage.local.get(AGENTS_KEY))[AGENTS_KEY]); }
+export async function saveAgents(list) { const out = cleanAgents(list); await chrome.storage.local.set({ [AGENTS_KEY]: out }); return out; }
+export async function listRuns() { return (await chrome.storage.local.get(RUNS_KEY))[RUNS_KEY] || []; }
+export async function loadFolders() { return (await chrome.storage.local.get(FOLDERS_KEY))[FOLDERS_KEY] || {}; }
+
+let chain = Promise.resolve();
+/** Read-modify-write of the run list, one at a time in this context. */
+function edit(fn) {
+  const run = chain.then(async () => {
+    const list = await listRuns();
+    const out = trimRuns(await fn(list));
+    await chrome.storage.local.set({ [RUNS_KEY]: out });
+    return out;
+  });
+  chain = run.catch(() => {});
+  return run;
+}
+
+class AgentError extends Error { constructor(message, code = 'other') { super(message); this.code = code; } }
+const OLD_HELPER = 'The Claude Code helper is too old for agents. Run its install script again (Settings › General › Cloud › Claude Code › Install the helper).';
+
+async function ask(msg, timeout = 60000) {
+  const reply = await AI.helperRequest(msg, { timeout });
+  if (reply?.ok) return reply;
+  if (reply?.code === 'bad-request' && /Unknown request/.test(reply.message || '')) throw new AgentError(OLD_HELPER, 'host');
+  throw new AgentError(reply?.message || 'The helper couldn’t do that.', reply?.code || 'other');
+}
+
+export async function ensureAlarm() { await chrome.alarms.create(ALARM, { delayInMinutes: 0.1, periodInMinutes: 0.5 }); }
+
+/** Is this folder there, and which repo is it? { exists, path, git, repo, branch, message }. */
+export async function checkFolder(folder) { return ask({ type: 'agent-folder', folder }, 30000); }
+
+/**
+ * Start a run. o: { agent, group, groupId, task, items, folder, model, effort, branch, worktree, repo, prUrl }.
+ * Returns the stored run. Throws AgentError with a plain message.
+ */
+export async function startRun(o) {
+  const running = (await listRuns()).filter(r => LIVE.has(r.status));
+  if (running.length >= MAX_RUNNING) throw new AgentError(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`, 'busy');
+  if (running.some(r => r.group === o.group)) throw new AgentError('An agent is already working on this task. Stop it first, or reply to it when it’s done.', 'busy');
+  const settings = await AI.getSettings();
+  const a = o.agent;
+  const effort = o.effort || a.effort || settings.claudeCodeEffort || 'medium';
+  const id = newRunId();
+  const reply = await ask({ type: 'agent-start', run: {
+    id, folder: o.folder, model: o.model || a.model, effort, level: a.level, worktree: o.worktree !== false, branch: o.branch || '',
+    system: buildSystem(a), task: buildTask(o.task, { group: o.group, items: o.items }), minutes: a.minutes, usd: a.usd, name: a.name,
+  } }, 240000);
+  const rec = mergeState({
+    id, agentId: a.id, name: a.name, color: a.color, level: a.level, group: o.group, groupId: o.groupId ?? null, task: String(o.task).trim(), folder: o.folder,
+    model: o.model || a.model, effort, minutes: a.minutes, usd: a.usd, prUrl: o.prUrl || '', created: Date.now(), seen: false,
+  }, reply.run);
+  await edit(list => [rec, ...list.filter(r => r.id !== id)]);
+  if (o.repo && o.folder) {
+    const f = await loadFolders();
+    await chrome.storage.local.set({ [FOLDERS_KEY]: { ...f, [o.repo]: o.folder } });
+  }
+  await ensureAlarm();
+  return rec;
+}
+
+/** Notify once per settled run (the id names the run and when it ended, so two pages make one notification). */
+export async function notifyRun(run) {
+  const { title, message } = notification(run);
+  try {
+    await chrome.notifications.create(`agent:${run.id}:${run.endedAt || 0}`, {
+      type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title, message: message || ' ', priority: run.status === 'needs_you' ? 2 : 1,
+      buttons: [{ title: run.status === 'needs_you' ? 'Reply' : 'Open task' }],
+    });
+  } catch (e) { console.error('Notification failed', e); }
+}
+export const runOfNotification = id => String(id).split(':')[1] || '';
+
+/**
+ * Ask the helper about the runs that are working (and `ids`), store what changed, and notify for each run
+ * that settled since. Stops the alarm when nothing works any more. Returns the run list.
+ */
+export async function refreshRuns({ ids = [], notify = true } = {}) {
+  const list = await listRuns();
+  const want = [...new Set([...list.filter(r => LIVE.has(r.status)).map(r => r.id), ...ids])];
+  if (!want.length) { await chrome.alarms.clear(ALARM).catch(() => {}); return list; }
+  let reply;
+  try { reply = await ask({ type: 'agent-status', ids: want }, 30000); } catch (e) { console.warn('Agent status failed', e); return list; }
+  const settled = [];
+  const out = await edit(cur => cur.map(r => {
+    if (!want.includes(r.id)) return r;
+    const st = reply.runs?.[r.id];
+    if (st === null && LIVE.has(r.status)) return { ...r, status: 'failed', error: 'The helper no longer has this run.', endedAt: Date.now(), now: '' };
+    if (!st || (st.updatedAt === r.updatedAt && st.status === r.status)) return r;
+    const next = mergeState(r, st);
+    if (LIVE.has(r.status) && !LIVE.has(next.status)) { next.seen = false; settled.push(next); }
+    return next;
+  }));
+  if (notify) for (const r of settled) await notifyRun(r);
+  if (!out.some(r => LIVE.has(r.status))) await chrome.alarms.clear(ALARM).catch(() => {});
+  return out;
+}
+
+export async function stopRun(id) {
+  const reply = await ask({ type: 'agent-stop', run: id });
+  await edit(list => list.map(r => (r.id === id ? mergeState({ ...r, now: 'Stopping…' }, reply.run) : r)));
+  setTimeout(() => refreshRuns({ ids: [id] }).catch(() => {}), 2500);
+}
+
+/** Continue a settled run with your reply: the same Claude Code session. */
+export async function replyRun(id, text) {
+  const running = (await listRuns()).filter(r => LIVE.has(r.status));
+  if (running.length >= MAX_RUNNING) throw new AgentError(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`, 'busy');
+  const reply = await ask({ type: 'agent-reply', run: id, text }, 60000);
+  await edit(list => list.map(r => (r.id === id ? mergeState({ ...r, seen: false, question: '', error: '' }, reply.run) : r)));
+  await ensureAlarm();
+}
+
+/** Forget a run (Dismiss): the helper removes its worktree unless it has uncommitted changes. Returns { kept, branch }. */
+export async function dismissRun(id) {
+  let res = { kept: '', branch: '' };
+  try { res = await ask({ type: 'agent-remove', run: id }, 90000); } catch (e) { if (e.code === 'busy') throw e; console.warn('Removing the run failed', e); }
+  await edit(list => list.filter(r => r.id !== id));
+  return res;
+}
+
+export const markSeen = id => edit(list => list.map(r => (r.id === id ? { ...r, seen: true } : r)));

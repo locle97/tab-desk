@@ -6,6 +6,8 @@ import { getTabStrip, groupsToCollapse } from './lib/tab-strip.js';
 import { runCheck, stopWatchersForTab, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher, loadPresets, loadLastEvery, startWatcher, PRESETS_KEY } from './lib/watch.js';
 import { getSettings, PAGE_ORIGINS } from './lib/ai.js';
 import { UNTITLED } from './lib/model.js';
+import { ALARM as AGENT_ALARM, refreshRuns, runOfNotification, listRuns, ensureAlarm as ensureAgentAlarm } from './lib/agent-runs.js';
+import { LIVE as AGENT_LIVE } from './lib/agents.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
 
@@ -44,6 +46,7 @@ function buildMenus() {
     add({ id: 'watch:sel', parentId: 'watch', title: 'Tell me when: “%s”', contexts: ['selection'] });
     add({ id: 'watch:sep', parentId: 'watch', type: 'separator', contexts: PAGE_CONTEXTS });
     add({ id: 'watch:more', parentId: 'watch', title: 'More options…', contexts: PAGE_CONTEXTS });
+    add({ id: 'delegate', title: 'Delegate to an agent…', contexts: PAGE_CONTEXTS });
   }).catch(e => console.error('Menus failed', e));
   return menuChain;
 }
@@ -54,6 +57,7 @@ chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'open-dashboard') openDashboard({ windowId: tab?.windowId });
   else if (String(info.menuItemId).startsWith('watch:')) watchFromMenu(info, tab).catch(e => console.error('Watch from the menu failed', e));
+  else if (info.menuItemId === 'delegate' && tab?.id >= 0) openDashboard({ view: `delegate=${tab.id}`, windowId: tab.windowId });
 });
 
 /** A short Chrome notification from the right-click watch (no buttons). */
@@ -120,6 +124,8 @@ chrome.tabs.onActivated.addListener(info => { collapseOtherGroups(info).catch(e 
 // on-device model is the engine and can't run here, an open Tab Desk page runs the check instead.
 
 chrome.alarms.onAlarm.addListener(async alarm => {
+  // Agents (lib/agent-runs.js): ask the helper how the working runs are going; notify when one settles.
+  if (alarm.name === AGENT_ALARM) { refreshRuns().catch(e => console.error('Agent check failed', e)); return; }
   const id = idOfAlarm(alarm.name);
   if (!id) return;
   try {
@@ -132,9 +138,19 @@ chrome.alarms.onAlarm.addListener(async alarm => {
 // A watcher watches one tab: closing that tab stops it.
 chrome.tabs.onRemoved.addListener((tabId, info) => { stopWatchersForTab(tabId, info).catch(e => console.error(e)); });
 chrome.runtime.onStartup.addListener(() => { ensureAlarms().catch(e => console.error(e)); });
+// A run may have kept working while Chrome was closed: check on it again.
+const agentsOnStart = () => listRuns().then(l => l.some(r => AGENT_LIVE.has(r.status)) && ensureAgentAlarm()).catch(() => {});
+chrome.runtime.onStartup.addListener(agentsOnStart);
+chrome.runtime.onInstalled.addListener(agentsOnStart);
 chrome.runtime.onInstalled.addListener(() => { ensureAlarms().catch(e => console.error(e)); });
-chrome.notifications.onClicked.addListener(id => { if (id.startsWith('watch:')) openWatched(id).catch(() => {}); chrome.notifications.clear(id); });
+const openAgentRun = id => openDashboard({ view: `agent=${runOfNotification(id)}` }).catch(() => {});
+chrome.notifications.onClicked.addListener(id => {
+  if (id.startsWith('watch:')) openWatched(id).catch(() => {});
+  if (id.startsWith('agent:')) openAgentRun(id);
+  chrome.notifications.clear(id);
+});
 chrome.notifications.onButtonClicked.addListener((id, index) => {
+  if (id.startsWith('agent:')) openAgentRun(id);
   if (id.startsWith('watch:')) {
     if (buttonOf(id, index) === 'resume') resumeWatcher(idOfNotification(id)).catch(e => console.error(e));
     else openWatched(id).catch(() => {});

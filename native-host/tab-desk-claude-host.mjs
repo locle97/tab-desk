@@ -71,7 +71,7 @@ function searchDirs(env) {
   const home = homedir();
   const extra = WIN
     ? [join(home, '.local', 'bin'), join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm'), join(home, '.claude', 'local'),
-      join(env.ProgramFiles || 'C:\\Program Files', 'GitHub CLI')]
+      join(env.ProgramFiles || 'C:\\Program Files', 'GitHub CLI'), join(env.ProgramFiles || 'C:\\Program Files', 'Git', 'cmd')]
     : [join(home, '.local', 'bin'), join(home, '.claude', 'local'), join(home, '.npm-global', 'bin'), join(home, '.volta', 'bin'),
       join(home, '.bun', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'];
   return [...String(env.PATH || env.Path || '').split(delimiter).filter(Boolean), ...extra];
