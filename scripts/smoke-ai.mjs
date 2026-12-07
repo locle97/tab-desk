@@ -570,7 +570,9 @@ try {
   await page.click('[data-cloud=claude] [data-keytest]');
   await page.waitForFunction(() => /Claude API key was rejected/.test(document.querySelector('[data-cloud=claude] .ai-key-msg')?.textContent || ''));
   await page.fill('#aiKey-claude', 'claude-key');
-  if (SHOTS) { await page.locator('#aiKey-claude').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'ai-settings-claude.png') }); }
+  assert.equal(await page.inputValue('#aiEffort-claude'), 'medium', 'medium effort by default');
+  await page.selectOption('#aiEffort-claude', 'high');
+  if (SHOTS) { await page.$eval('#aiEffort-claude', el => el.scrollIntoView({ block: 'center' })); await page.screenshot({ path: join(SHOTS, 'ai-settings-claude.png') }); }
   await page.click('[data-m=ok]');
   await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Settings saved'));
   const keys = await page.evaluate(() => chrome.storage.local.get(['aiGeminiKey', 'aiClaudeKey']));
@@ -588,6 +590,8 @@ try {
   assert.ok(f.headers['anthropic-version']);
   assert.equal(f.body.model, 'claude-haiku-5-5');
   assert.equal(f.body.stream, true);
+  assert.equal(f.body.output_config.effort, 'high', 'the effort from Settings');
+  assert.deepEqual(f.body.thinking, { type: 'adaptive' });
   assert.deepEqual(f.body.output_config.format.schema.required, ['facts', 'summary']);
   assert.match(f.body.messages[0].content, /purple-otter/);
   // Group sentence from Claude too, labeled as Claude.
@@ -617,6 +621,8 @@ try {
   await page.click('#ccTest');
   await page.waitForFunction(() => /Connected\./.test(document.querySelector('#ccMsg')?.textContent || ''), null, { timeout: 30000 });
   assert.match(await page.textContent('#ccMsg'), /9\.9\.9 \(Claude Code\) answered with claude-haiku-5-5/);
+  assert.equal(await page.inputValue('#aiEffort-claudecode'), 'medium');
+  await page.selectOption('#aiEffort-claudecode', 'xhigh');
   if (SHOTS) { await page.locator('[data-cloud=claudecode]').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'ai-settings-claude-code.png') }); }
   await page.click('[data-m=ok]');
   await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Settings saved'));
@@ -631,7 +637,7 @@ try {
   assert.equal(ccCall.args[ccCall.args.indexOf('--model') + 1], 'haiku');
   assert.match(ccCall.sys, /^You look at one browser tab/);
   assert.match(ccCall.input, /purple-otter/, 'the page text reaches claude on stdin');
-  assert.equal(ccCall.args[ccCall.args.indexOf('--effort') + 1], 'low');
+  assert.equal(ccCall.args[ccCall.args.indexOf('--effort') + 1], 'xhigh', 'the effort from Settings reaches claude -p');
   await page.click('[data-act=ai-group]');
   await page.waitForFunction(() => /^This group is about Claude Code testing\.$/.test(document.querySelector('[data-sum^="group:"] .ai-gtext')?.textContent || ''));
   assert.match(await page.textContent('[data-sum^="group:"]'), /Claude Code/);

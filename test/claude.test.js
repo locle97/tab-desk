@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeSettings, claudeRequest, claudeHeaders, parseClaudeSse, claudeError, cloudOf, cloudModel, cloudConsent, consentKey,
-  DEFAULT_CLAUDE_MODEL, DEFAULT_MODEL, CLOUDS, parseInsight,
+  DEFAULT_CLAUDE_MODEL, DEFAULT_MODEL, CLOUDS, parseInsight, CLAUDE_EFFORTS,
 } from '../src/lib/ai-core.js';
 
 test('normalizeSettings: cloud defaults to Gemini, Claude Haiku is the default Claude model', () => {
@@ -38,15 +38,16 @@ test('claudeHeaders: key in a header, API version, and the browser-access header
   assert.equal(h['anthropic-dangerous-direct-browser-access'], 'true');
 });
 
-test('claudeRequest streams with thinking off and asks for JSON with a closed schema', () => {
+test('claudeRequest streams with adaptive thinking at the chosen effort and asks for JSON with a closed schema', () => {
   const r = claudeRequest({ model: 'claude-haiku-5-5', system: 's', user: 'u', json: true });
   assert.equal(r.url, 'https://api.anthropic.com/v1/messages');
   assert.equal(r.body.model, 'claude-haiku-5-5');
   assert.equal(r.body.stream, true);
   assert.equal(r.body.system, 's');
   assert.deepEqual(r.body.messages, [{ role: 'user', content: 'u' }]);
-  assert.deepEqual(r.body.thinking, { type: 'disabled' });
-  assert.equal(r.body.output_config.effort, 'low');
+  assert.deepEqual(r.body.thinking, { type: 'adaptive' }, 'Sonnet 5.5 and Opus 5.5 refuse thinking: disabled');
+  assert.equal(r.body.output_config.effort, 'medium', 'medium by default: low was too shallow for watch checks');
+  assert.equal(r.body.max_tokens, 16000, 'room for thinking');
   const f = r.body.output_config.format;
   assert.equal(f.type, 'json_schema');
   assert.equal(f.schema.additionalProperties, false);
@@ -85,4 +86,17 @@ test('claudeError maps statuses to friendly messages', () => {
   assert.equal(claudeError(400, { error: { type: 'invalid_request_error', message: 'Your credit balance is too low' } }).code, 'key');
   assert.match(claudeError(400, { error: { message: 'Bad thing' } }).message, /^Claude: Bad thing/);
   assert.match(claudeError(400, 'not json').message, /\(400\)/);
+});
+
+test('claude effort: a setting per Claude path, medium by default, passed through to requests', () => {
+  const s = normalizeSettings({});
+  assert.equal(s.claudeEffort, 'medium');
+  assert.equal(s.claudeCodeEffort, 'medium');
+  assert.equal(normalizeSettings({ claudeEffort: 'high', claudeCodeEffort: 'max' }).claudeEffort, 'high');
+  assert.equal(normalizeSettings({ claudeEffort: 'high', claudeCodeEffort: 'max' }).claudeCodeEffort, 'max');
+  assert.equal(normalizeSettings({ claudeEffort: 'turbo' }).claudeEffort, 'medium');
+  for (const e of CLAUDE_EFFORTS) assert.equal(claudeRequest({ model: 'm', system: 's', user: 'u', effort: e }).body.output_config.effort, e);
+  assert.equal(claudeRequest({ model: 'm', system: 's', user: 'u', effort: 'low' }).body.max_tokens, 16000);
+  assert.equal(claudeRequest({ model: 'm', system: 's', user: 'u', effort: 'max' }).body.max_tokens, 32000);
+  assert.equal(claudeRequest({ model: 'm', system: 's', user: 'u', effort: 'bogus' }).body.output_config.effort, 'medium');
 });

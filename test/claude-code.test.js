@@ -33,7 +33,8 @@ test('settings: Claude Code is a cloud choice with its own model and consent, an
 });
 
 test('claudeCodeRequest and errors: Chrome errors and helper replies become plain messages', () => {
-  assert.deepEqual(claudeCodeRequest({ model: 'haiku', system: 's', user: 'u' }), { type: 'prompt', model: 'haiku', system: 's', user: 'u' });
+  assert.deepEqual(claudeCodeRequest({ model: 'haiku', system: 's', user: 'u' }), { type: 'prompt', model: 'haiku', system: 's', user: 'u', effort: 'medium' });
+  assert.equal(claudeCodeRequest({ model: 'haiku', system: 's', user: 'u', effort: 'high' }).effort, 'high');
   assert.equal(CLAUDE_CODE_HOST, 'com.tabdesk.claude_code');
   let e = claudeCodeError({ chromeError: 'Specified native messaging host not found.' });
   assert.equal(e.code, 'host');
@@ -67,7 +68,9 @@ test('host: native messaging framing round-trips, including split chunks and uni
 
 test('host: runs claude with no tools, no MCP servers, no saved session and the system prompt in a file', () => {
   const args = claudeArgs({ model: 'haiku', systemFile: '/tmp/s.txt' });
-  assert.deepEqual(args.slice(0, 7), ['-p', '--model', 'haiku', '--effort', 'low', '--output-format', 'json']);
+  assert.deepEqual(args.slice(0, 7), ['-p', '--model', 'haiku', '--effort', 'medium', '--output-format', 'json']);
+  assert.equal(claudeArgs({ model: 'sonnet', systemFile: '/tmp/s.txt', effort: 'xhigh' })[4], 'xhigh');
+  assert.equal(claudeArgs({ model: 'sonnet', systemFile: '/tmp/s.txt', effort: 'x; rm -rf /' })[4], 'medium', 'only known efforts reach the command line');
   assert.equal(args[args.indexOf('--tools') + 1], '');
   assert.ok(args.includes('--strict-mcp-config') && args.includes('--no-session-persistence'));
   assert.equal(args[args.indexOf('--system-prompt-file') + 1], '/tmp/s.txt');
@@ -128,7 +131,7 @@ process.stdin.on('data', d => input += d).on('end', () => {
     { id: 3, type: 'prompt', model: 'bad name!', user: 'x' },
     { id: 4, type: 'bogus' },
   ], { TABDESK_CLAUDE: fake, TABDESK_GH: join(dir, 'no-gh') });
-  assert.deepEqual({ ...res[0], gh: undefined }, { id: 1, ok: true, version: '1.3.0', claude: { path: fake, version: '9.9.9 (Claude Code)' }, gh: undefined });
+  assert.deepEqual({ ...res[0], gh: undefined }, { id: 1, ok: true, version: '1.4.0', claude: { path: fake, version: '9.9.9 (Claude Code)' }, gh: undefined });
   assert.deepEqual(res[1], { id: 2, ok: true, text: '{"summary":"Fake answer."}', model: 'claude-haiku-5-5',
     usage: { input: 5, output: 40, cacheRead: 600, cacheWrite: 2700, costUsd: 0.0006, ms: 3100 } });
   assert.equal(res[2].code, 'model');

@@ -588,8 +588,8 @@ async function streamGemini({ key, model, system, user, signal, onChunk, json = 
   return acc;
 }
 
-async function streamClaude({ key, model, system, user, signal, onChunk, json = false, meter }, retried = false) {
-  const { url, body } = claudeRequest({ model, system, user, json });
+async function streamClaude({ key, model, effort, system, user, signal, onChunk, json = false, meter }, retried = false) {
+  const { url, body } = claudeRequest({ model, system, user, json, effort });
   let res;
   try {
     res = await fetch(url, { method: 'POST', headers: claudeHeaders(key), body: JSON.stringify(body), signal });
@@ -601,7 +601,7 @@ async function streamClaude({ key, model, system, user, signal, onChunk, json = 
     const err = claudeError(res.status, await res.text().catch(() => ''), res.headers.get('retry-after'));
     if ((err.code === 'rate' || res.status === 529) && !retried && err.retry <= 10) {
       await new Promise(r => setTimeout(r, Math.max(1, err.retry) * 1000));
-      return streamClaude({ key, model, system, user, signal, onChunk, json, meter }, true);
+      return streamClaude({ key, model, effort, system, user, signal, onChunk, json, meter }, true);
     }
     throw new AiError(err.message, err.code);
   }
@@ -670,8 +670,8 @@ function askHelper(msg, { signal, timeout = 150000 } = {}) {
   });
 }
 
-async function runClaudeCode({ model, system, user, signal, onChunk, meter }) {
-  const reply = await askHelper(claudeCodeRequest({ model, system, user }), { signal });
+async function runClaudeCode({ model, effort, system, user, signal, onChunk, meter }) {
+  const reply = await askHelper(claudeCodeRequest({ model, system, user, effort }), { signal });
   if (reply?.usage && meter) {
     const { input, output, cacheRead, cacheWrite, costUsd } = reply.usage;
     Object.assign(meter, { input, output, cacheRead, cacheWrite, costUsd });
@@ -693,7 +693,7 @@ async function runClaudeCode({ model, system, user, signal, onChunk, meter }) {
 export async function testClaudeCode(model) {
   const ping = await askHelper({ type: 'ping' }, { timeout: 40000 });
   if (!ping?.ok) { const e = claudeCodeError({ reply: ping }); throw new AiError(e.message, e.code); }
-  const reply = await askHelper(claudeCodeRequest({ model, system: 'Reply with the single word OK.', user: 'Say OK.' }), { timeout: 150000 });
+  const reply = await askHelper(claudeCodeRequest({ model, effort: 'low', system: 'Reply with the single word OK.', user: 'Say OK.' }), { timeout: 150000 });
   if (!reply?.ok) { const e = claudeCodeError({ reply }); throw new AiError(e.message, e.code); }
   return { helper: ping.version, claude: ping.claude?.version || '', model: reply.model || model };
 }
@@ -701,9 +701,9 @@ export async function testClaudeCode(model) {
 /** One call to the cloud the settings pick (Gemini, Claude or Claude Code), with that cloud's key and model. */
 async function streamCloud(settings, opts) {
   const model = cloudModel(settings);
-  if (settings.cloud === 'claudecode') return runClaudeCode({ model, ...opts });
+  if (settings.cloud === 'claudecode') return runClaudeCode({ model, effort: settings.claudeCodeEffort, ...opts });
   const key = await getApiKey(settings.cloud);
-  return settings.cloud === 'claude' ? streamClaude({ key, model, ...opts }) : streamGemini({ key, model, ...opts });
+  return settings.cloud === 'claude' ? streamClaude({ key, model, effort: settings.claudeEffort, ...opts }) : streamGemini({ key, model, ...opts });
 }
 
 export async function testApiKey(key, cloud = 'gemini') {

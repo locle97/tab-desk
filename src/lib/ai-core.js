@@ -5,6 +5,10 @@ export const ON_DEVICE_LANGS = ['en', 'es', 'ja', 'de', 'fr'];
 export const DEFAULT_MODEL = 'gemini-flash-latest';
 export const DEFAULT_CLAUDE_MODEL = 'claude-haiku-5-5';
 export const DEFAULT_CLAUDE_CODE_MODEL = 'haiku';
+// How hard Claude thinks before it answers (the API's output_config.effort, Claude Code's --effort).
+// Low was fast but too shallow for watch and stage checks; medium is Haiku 5.5's own default.
+export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const DEFAULT_CLAUDE_EFFORT = 'medium';
 export const MAX_GROUP_TABS = 20;
 export const MAX_LOCAL_GROUP_TABS = 12;
 export const MAX_INSTRUCTIONS = 2000;
@@ -20,6 +24,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   model: DEFAULT_MODEL,      // Gemini model
   claudeModel: DEFAULT_CLAUDE_MODEL,
   claudeCodeModel: DEFAULT_CLAUDE_CODE_MODEL, // passed to `claude -p --model`: an alias (haiku, sonnet) or a full name
+  claudeEffort: DEFAULT_CLAUDE_EFFORT,     // Claude API effort, one of CLAUDE_EFFORTS
+  claudeCodeEffort: DEFAULT_CLAUDE_EFFORT, // passed to `claude -p --effort`
   general: '',             // instructions for every summary
   groups: {},              // { [normalized group name]: instructions }
   rules: [],               // [{ pattern, instructions }] for pages whose URL matches
@@ -45,6 +51,8 @@ export function normalizeSettings(s) {
   out.claudeModel = out.claudeModel.trim();
   out.claudeCodeModel = String(out.claudeCodeModel ?? '').trim();
   if (!CLAUDE_CODE_MODEL_RE.test(out.claudeCodeModel)) out.claudeCodeModel = DEFAULT_CLAUDE_CODE_MODEL;
+  if (!CLAUDE_EFFORTS.includes(out.claudeEffort)) out.claudeEffort = DEFAULT_CLAUDE_EFFORT;
+  if (!CLAUDE_EFFORTS.includes(out.claudeCodeEffort)) out.claudeCodeEffort = DEFAULT_CLAUDE_EFFORT;
   delete out.length;
   out.keepLoaded = out.keepLoaded === true;
   out.presets = out.presets !== false;
@@ -629,24 +637,30 @@ const closed = schema => ({ ...schema, additionalProperties: false });
 
 /**
  * A streaming Messages API request. json: true asks for {facts, summary}.
- * Short, simple answers: thinking off and low effort keep them fast and cheap.
+ * Adaptive thinking with the chosen effort: current models (Haiku 5.5, Sonnet 5.5, Opus 5.5) think by
+ * default, and Sonnet 5.5 and Opus 5.5 refuse thinking: disabled. Thinking counts toward max_tokens,
+ * so the cap leaves room for it; it costs only what is used.
  */
-export function claudeRequest({ model, system, user, json = false }) {
-  const output = { effort: 'low' };
+export function claudeRequest({ model, system, user, json = false, effort = DEFAULT_CLAUDE_EFFORT }) {
+  if (!CLAUDE_EFFORTS.includes(effort)) effort = DEFAULT_CLAUDE_EFFORT;
+  const output = { effort };
   if (json) output.format = { type: 'json_schema', schema: closed(INSIGHT_SCHEMA) };
   return {
     url: CLAUDE_URL,
     body: {
       model,
-      max_tokens: 1024,
+      max_tokens: claudeMaxTokens(effort),
       stream: true,
       system,
       messages: [{ role: 'user', content: user }],
-      thinking: { type: 'disabled' },
+      thinking: { type: 'adaptive' },
       output_config: output,
     },
   };
 }
+
+/** Room for thinking plus a short answer: more at the top efforts, which think longest. */
+export const claudeMaxTokens = effort => (effort === 'xhigh' || effort === 'max' ? 32000 : 16000);
 
 /** Feed Claude SSE text in; returns {texts, rest, blocked, error}. Keep `rest` for the next call. */
 export function parseClaudeSse(buffer) {
@@ -703,8 +717,9 @@ export const CLAUDE_CODE_MODEL_RE = /^[A-Za-z0-9._:\[\]-]{1,80}$/;
  * The message for the helper. It runs `claude -p` with the system prompt and the user text, with no
  * tools. There is no structured-output option, so the prompt's own "Reply with JSON only" carries the shape.
  */
-export function claudeCodeRequest({ model, system, user }) {
-  return { type: 'prompt', model, system, user };
+export function claudeCodeRequest({ model, system, user, effort = DEFAULT_CLAUDE_EFFORT }) {
+  if (!CLAUDE_EFFORTS.includes(effort)) effort = DEFAULT_CLAUDE_EFFORT;
+  return { type: 'prompt', model, system, user, effort };
 }
 
 /**
