@@ -153,6 +153,13 @@ try {
   assert.ok((await page.textContent('.dialog-head h2')).includes(firstTitle), 'the sheet is for that one tab');
   assert.deepEqual(await page.$$eval('.w-tabs [data-tid]:checked', ns => ns.map(n => +n.dataset.tid)), [firstTid]);
   assert.equal(await page.$$eval('.w-tabs input', ns => ns.every(n => n.type === 'radio')), true, 'one tab per watcher');
+  // A new watcher compares the text (no AI) until you pick the AI once.
+  assert.equal(await page.getAttribute('#wMode [data-v=change]', 'aria-pressed'), 'true', 'text changes (no AI) first');
+  assert.equal(await page.isVisible('#wMatch'), true);
+  assert.equal(await page.isVisible('#wGuide'), false, 'no AI words in the text compare');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet-change.png') });
+  await page.click('#wMode [data-v=ai]');
+  assert.equal(await page.isVisible('#wMatch'), false);
   await page.click('.w-chip:has-text("CI passes or fails")');
   assert.match(await page.inputValue('#wGuide'), /Every check or pipeline run has finished/);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet.png') });
@@ -206,6 +213,26 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 0);
   step('the Watch sheet remembers the check interval you picked last');
 
+  // A change watcher (no AI): compares the text of the tab at each check, and notifies when it changes.
+  await page.evaluate(() => { window.__realReq = chrome.permissions.request; chrome.permissions.request = async () => true; });
+  const logsTid = await page.evaluate(async () => (await chrome.tabs.query({ url: '*://127.0.0.1/logs' }))[0].id);
+  await page.hover(`.b-detail .b-tabrow[data-tid="${logsTid}"]`);
+  await page.click(`.b-detail .b-tabrow[data-tid="${logsTid}"] [data-act=b-watch]`);
+  await page.waitForSelector('.w-sheet');
+  assert.equal(await page.getAttribute('#wMode [data-v=change]', 'aria-pressed'), 'true');
+  await page.fill('#wMatch', 'ready');
+  await page.check('#wIgnoreNum');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet-change-words.png') });
+  await page.click('[data-m=ok]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.b-row .b-watch')].some(n => n.textContent.includes('It says “ready”')));
+  const chW = await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1));
+  assert.deepEqual([chW.mode, chW.match, chW.ignoreNumbers, chW.repeat, chW.guide], ['change', 'ready', true, false, 'It says “ready”']);
+  const chId = chW.id;
+  if (SHOTS) { if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`); await page.waitForSelector('.b-wlist li'); await page.screenshot({ path: join(SHOTS, 'board-change-watcher.png') }); }
+  await page.evaluate(async id => { const W = await import('./lib/watch.js'); await W.removeWatcher(id); chrome.permissions.request = window.__realReq; }, chId);
+  await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 0);
+  step('the Watch sheet starts a change watcher (no AI) with words to wait for; it shows on the row');
+
   // A watcher whose goal settles stops checking and shows its color; Watch again starts it again.
   await page.evaluate(async () => {
     const W = await import('./lib/watch.js');
@@ -246,6 +273,7 @@ try {
   if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
   await page.click(`${brow('Incident 4821')} .b-act.watch`);
   await page.waitForSelector('.w-sheet');
+  await page.click('#wMode [data-v=ai]');
   const chipNames = await page.$$eval('#wPresets .w-chip', ns => ns.map(n => n.textContent));
   assert.ok(chipNames.includes('PR approved') && !chipNames.includes('Agent finishes'), chipNames.join(', '));
   await page.click('.w-chip:has-text("PR approved")');

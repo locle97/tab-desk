@@ -80,3 +80,36 @@ test('the watch prompt says how the page was read, what changed, and leaves an o
   assert.match(pageBlocks([{ title: 't', url: 'u', text: 'all', pickLost: 'div' }], 6000), /The part the person picked \(div\) isn’t on the page now/);
   assert.equal(readNote({}), '');
 });
+
+import { changeCheck, changeSummary, changeGuide, changeText } from '../src/lib/reading.js';
+
+test('change check: the first read is the baseline; any change after it notifies, spacing never counts', () => {
+  assert.deepEqual(changeCheck({ prev: null, next: 'Building' }), { changed: false, met: false, reason: 'Watching for a change.' });
+  assert.equal(changeCheck({ prev: 'Building', next: '  Building \n' }).met, false);
+  const c = changeCheck({ prev: 'Building', next: 'Ready' });
+  assert.equal(c.met, true);
+  assert.equal(c.reason, 'Now “Ready” (was “Building”).');
+  assert.equal(changeCheck({ prev: '3 unread', next: '4 unread' }).met, true, 'a badge count is a change');
+  assert.equal(changeCheck({ prev: 'Updated 3 min ago', next: 'Updated 4 min ago', ignoreNumbers: true }).met, false, 'unless numbers are ignored');
+  assert.equal(changeText('A  b\n1', { ignoreNumbers: true }), 'a b #');
+});
+
+test('change check with words: notifies once it says them; a repeating watcher only when it starts saying them', () => {
+  assert.equal(changeCheck({ prev: null, next: 'Status: open', match: 'merged' }).met, false);
+  assert.match(changeCheck({ prev: null, next: 'x', match: 'merged' }).reason, /Waiting for it to say “merged”/);
+  const m = changeCheck({ prev: 'Status: open', next: 'Status: Merged\nby bot', match: 'merged' });
+  assert.equal(m.met, true);
+  assert.equal(m.reason, 'It says “merged” now: “Status: Merged”.');
+  assert.equal(changeCheck({ prev: null, next: 'Merged', match: 'merged' }).met, true, 'already says it: notify at once');
+  assert.equal(changeCheck({ prev: 'Merged 1', next: 'Merged 2', match: 'merged', repeat: true }).met, false, 'repeat: still says it is no news');
+  assert.match(changeCheck({ prev: 'open', next: 'draft', match: 'merged' }).reason, /doesn’t say “merged” yet/);
+});
+
+test('change summary: short text whole, long text as new and gone lines', () => {
+  assert.equal(changeSummary('2', ''), 'It’s empty now (was “2”).');
+  const long = n => Array.from({ length: 8 }, (_, i) => `Line number ${i} of a long timeline with plenty of words`).concat(n).join('\n');
+  assert.equal(changeSummary(long([]), long(['Alice approved these changes'])), 'New: “Alice approved these changes”.');
+  assert.match(changeSummary(long(['Check running']), long([])), /^Gone: “Check running”\.$/);
+  assert.equal(changeGuide({}), 'Any change on the page');
+  assert.equal(changeGuide({ match: 'Ready', pick: { label: 'span: “Status”' } }), 'It says “Ready” in span: “Status”');
+});

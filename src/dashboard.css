@@ -1124,3 +1124,8 @@ body.panel .card-prs { padding: 8px 12px 0; }
 .ag-colors .grow { flex: 1; }
 .ag-color { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
 .ag-color[aria-pressed="true"] { border-color: var(--ink); }
+/* Watch sheet: how it checks */
+.w-sheet [data-mode][hidden] { display: none !important; }
+.w-sheet input[type=text] { width: 100%; font: inherit; font-size: 13px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
+.w-opt { font-weight: 400; color: var(--faint); }
+.w-seg button:disabled { opacity: .5; cursor: not-allowed; }

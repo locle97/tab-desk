@@ -942,6 +942,33 @@ try {
   await dp.reload();
   step('the element picker: point, widen with ↑, click; the watcher then reads only that part, and the whole page when it is gone');
 
+  // A change watcher (no AI) on the picked part: the first check is the baseline, a change notifies.
+  {
+    const run = () => page.evaluate(async id => { const W = await import('./lib/watch.js'); await W.runCheck(id, { notifyFn: async (w, t, m) => { window.__note = [t, m]; }, check: async () => { throw new Error('no AI call'); } }); return (await chrome.storage.local.get('watchers')).watchers.find(x => x.id === id); }, chId);
+    const chId = await page.evaluate(async ({ u, pick }) => {
+      const W = await import('./lib/watch.js');
+      const [t] = await chrome.tabs.query({ url: u });
+      return (await W.startWatcher({ group: 'Deploy change', tabId: t.id, url: t.url, mode: 'change', pick, every: 60 })).id;
+    }, { u: U('/deploy'), pick: picked });
+    let w = await run();
+    assert.deepEqual([w.state, w.read, w.reason], ['on', 'picked', 'Watching for a change.'], JSON.stringify(w));
+    w = await run();
+    assert.equal(w.state, 'on', 'same text: no change');
+    deployStatus = 'Failed';
+    await dp.reload();
+    await page.bringToFront();
+    w = await run();
+    assert.equal(w.state, 'met');
+    const note = await page.evaluate(() => window.__note);
+    assert.equal(note[0], 'Deploy change: changed');
+    assert.match(note[1], /^Now “Status Failed on production” \(was “Status Ready on production”\)\./);
+    await page.evaluate(async id => { const W = await import('./lib/watch.js'); await W.removeWatcher(id); }, chId);
+    deployStatus = 'Ready';
+    await dp.reload();
+    await page.bringToFront();
+  }
+  step('a change watcher (no AI) reads the picked part of the real page and notifies with what changed');
+
   // The Watch sheet: pick a part of the page, keep it for pages like this one.
   await page.evaluate(async u => {
     const [t] = await chrome.tabs.query({ url: u });
@@ -956,6 +983,7 @@ try {
   await page.click('.b-detail .b-tabrow:first-child [data-act=b-watch]');
   await page.waitForSelector('#wRead [data-rd=pick]');
   assert.match(await page.textContent('#wRead'), /The whole page, with what changed since the last check\./);
+  await page.click('#wMode [data-v=ai]');
   await page.click('.w-chip:has-text("Deploy is live")');
   await page.click('#wRead [data-rd=pick]');
   await dp.waitForSelector('tab-desk-picker');
