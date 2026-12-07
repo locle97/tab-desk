@@ -9,13 +9,19 @@ import { presetsPanelHtml, wirePresets } from './watch-presets-ui.js';
 import { loadPresets, savePresets } from './lib/watch.js';
 import * as AI from './lib/ai.js';
 import {
-  groupKey, chooseEngine, DEFAULT_MODEL, DEFAULT_CLAUDE_MODEL, DEFAULT_CLAUDE_CODE_MODEL, CLAUDE_CODE_MODEL_RE, claudeCodeInstallCommand, CLOUDS, cloudOf, cloudConsent, usageSummary, USAGE_PROVIDERS, consentKey, MAX_INSTRUCTIONS, MAX_RULES,
+  groupKey, chooseEngine, DEFAULT_MODEL, DEFAULT_CLAUDE_MODEL, DEFAULT_CLAUDE_CODE_MODEL, CLAUDE_CODE_MODEL_RE, CLAUDE_EFFORTS, DEFAULT_CLAUDE_EFFORT, claudeCodeInstallCommand, CLOUDS, cloudOf, cloudConsent, usageSummary, USAGE_PROVIDERS, consentKey, MAX_INSTRUCTIONS, MAX_RULES,
   staleCheck, addMark, stableTitle, nextRefreshAt, REFRESH, EVERY_MIN, EVERY_MAX, insightKey, isReadableUrl, notLoaded, compilePattern, suggestPattern, rulesFor,
   INSTRUCTION_TEMPLATE, DEFAULT_TAB_INSTRUCTIONS, baseTabPrompt,
 } from './lib/ai-core.js';
+
 import { getTabStrip, saveTabStrip } from './lib/tab-strip.js';
 import { parseFields, factsLine, PRESETS } from './lib/fields.js';
 import { JEV_ORIGINS, JEV_KEY_PAGE, JEV_MIN_CONFIDENCE } from './lib/jev.js';
+
+const EFFORT_LABEL = { low: 'Low: fastest, cheapest', medium: 'Medium (default)', high: 'High: more careful', xhigh: 'Extra high', max: 'Max: most careful, slowest' };
+/** A select for Claude's effort level. */
+const effortField = (id, value, label) => `<label class="ai-field"><span>${label}</span><select id="${id}">${CLAUDE_EFFORTS.map(e => `<option value="${e}"${e === value ? ' selected' : ''}>${EFFORT_LABEL[e]}</option>`).join('')}</select></label>`;
+const EFFORT_HINT = 'How much Claude thinks before it answers. Higher effort makes watch and stage checks more reliable on tricky pages, but each call takes longer and uses more tokens.';
 
 const ORIGINS = { gemini: ['https://generativelanguage.googleapis.com/*'], claude: ['https://api.anthropic.com/*'] };
 const KEY_PAGE = { gemini: 'https://aistudio.google.com/apikey', claude: 'https://platform.claude.com/settings/keys' };
@@ -1057,12 +1063,14 @@ export async function openAiSettings(opts = {}) {
 
       <h3>Cloud <span class="ai-muted">(optional)</span></h3>
       ${radio('aiCloud', 'gemini', s.cloud, 'Gemini API', 'Google’s Gemini, with your key from Google AI Studio.')}
-      ${radio('aiCloud', 'claude', s.cloud, 'Claude Haiku', 'Anthropic’s Claude Haiku, with your key from the Claude Console.')}
+      ${radio('aiCloud', 'claude', s.cloud, 'Claude API', 'Anthropic’s Claude (Haiku by default, or Sonnet), with your key from the Claude Console.')}
       ${radio('aiCloud', 'claudecode', s.cloud, 'Claude Code (local)', 'Claude Code on this computer, with the account you’re signed in to it with. No API key; needs a small helper installed once.')}
       <div class="ai-cloud" data-cloud="claudecode" ${s.cloud === 'claudecode' ? '' : 'hidden'}>
       <div class="ai-status-line"><span class="ai-dot unavailable" id="ccDot"></span><span class="ai-cc-msg" id="ccMsg">Press Test connection to check the helper and your Claude Code sign-in.</span><button class="btn sm" id="ccTest" type="button">Test connection</button></div>
       <label class="ai-field"><span>Claude Code model</span><input id="aiModel-claudecode" type="text" spellcheck="false" value="${esc(s.claudeCodeModel)}" placeholder="${DEFAULT_CLAUDE_CODE_MODEL}"></label>
       <div class="ai-muted ai-small">An alias like <code>haiku</code> or <code>sonnet</code>, or a full model name. Haiku is fastest and uses the least of your plan.</div>
+      ${effortField('aiEffort-claudecode', s.claudeCodeEffort, 'Claude Code effort')}
+      <div class="ai-muted ai-small">${EFFORT_HINT} Needs helper 1.4 or later: run the install command below again if you installed it before.</div>
       <details class="ai-cc-install" ${ccWorked() ? '' : 'open'}><summary>Install the helper</summary>
         <p class="ai-small">Tab Desk can’t start programs on its own, so a small helper runs <code>claude -p</code> for it. It uses your existing Claude Code sign-in and never reads your credentials. You need <a href="https://nodejs.org" target="_blank" rel="noopener">Node.js 18+</a> and <a href="https://claude.com/claude-code" target="_blank" rel="noopener">Claude Code</a>, signed in (<code>claude</code> works in a terminal).</p>
         <p class="ai-small">In a terminal, from the Tab Desk folder (the one with <code>native-host</code> in it), run:</p>
@@ -1079,6 +1087,7 @@ export async function openAiSettings(opts = {}) {
       </div>
       <div class="ai-muted ai-small ai-key-msg">Get a key at <a href="${KEY_PAGE[c]}" target="_blank" rel="noopener">${c === 'claude' ? 'the Claude Console' : 'Google AI Studio'}</a>. It’s stored unencrypted in this Chrome profile only (not synced). ${c === 'claude' ? 'Use a key from a workspace with a spend limit.' : 'Use a key limited to the Gemini API.'}</div>
       <label class="ai-field"><span>${CLOUDS[c].name} model</span><input id="aiModel-${c}" type="text" spellcheck="false" value="${esc(c === 'claude' ? s.claudeModel : s.model)}" placeholder="${c === 'claude' ? DEFAULT_CLAUDE_MODEL : DEFAULT_MODEL}"></label>
+      ${c === 'claude' ? `${effortField('aiEffort-claude', s.claudeEffort, 'Claude effort')}<div class="ai-muted ai-small">${EFFORT_HINT}</div>` : ''}
       </div>`).join('')}
 
       <h3>GitHub</h3>
@@ -1401,6 +1410,8 @@ export async function openAiSettings(opts = {}) {
         claudeCodeModel: ccModel,
         model: $b('#aiModel-gemini').value.trim() || DEFAULT_MODEL,
         claudeModel: $b('#aiModel-claude').value.trim() || DEFAULT_CLAUDE_MODEL,
+        claudeEffort: $b('#aiEffort-claude').value || DEFAULT_CLAUDE_EFFORT,
+        claudeCodeEffort: $b('#aiEffort-claudecode').value || DEFAULT_CLAUDE_EFFORT,
         general: $b('#aiGeneral').value.trim(),
         groups,
         rules: rulesOut.filter(r => r.pattern && (r.instructions || r.fields || r.watch || r.pick)).map(({ el, pick, ...r }) => (pick ? { ...r, pick } : r)),

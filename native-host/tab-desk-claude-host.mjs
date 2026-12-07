@@ -7,7 +7,7 @@
 // back the answer. It never reads Claude Code's credentials; it only runs the `claude` command.
 //
 // Requests:  { id, type: 'ping' }
-//            { id, type: 'prompt', model, system, user }
+//            { id, type: 'prompt', model, system, user, effort }   effort: low | medium | high | xhigh | max
 //            { id, type: 'gh', kind: 'pr', repo: 'owner/name', number }   (a pull request, through the GitHub CLI)
 //            { id, type: 'gh', kind: 'run', repo: 'owner/name', run }     (an Actions run, with the failed log's tail)
 //            { id, type: 'gh', kind: 'badge', repo: 'owner/name', number } (a PR's checks, Sonar and review threads, for its badge)
@@ -28,7 +28,7 @@ import { join, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -129,10 +129,14 @@ export function classify(text, status) {
   return { code: 'other', message: line ? `Claude Code: ${line}` : 'Claude Code failed without saying why.' };
 }
 
-/** The `claude -p` arguments for one prompt. No tools, no MCP servers, no saved session, low effort: just an answer. */
-export function claudeArgs({ model, systemFile }) {
-  // --effort low: less thinking, so faster and cheaper; plenty for one sentence. (Thinking can't be turned off from the CLI.)
-  return ['-p', '--model', model, '--effort', 'low', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence',
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const DEFAULT_EFFORT = 'medium';
+
+/** The `claude -p` arguments for one prompt. No tools, no MCP servers, no saved session: just an answer. */
+export function claudeArgs({ model, systemFile, effort = DEFAULT_EFFORT }) {
+  // --effort comes from Tab Desk's settings (medium unless changed). Low was too shallow for watch checks.
+  if (!EFFORTS.includes(effort)) effort = DEFAULT_EFFORT;
+  return ['-p', '--model', model, '--effort', effort, '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence',
     '--system-prompt-file', systemFile];
 }
 
@@ -300,7 +304,7 @@ async function prompt(msg) {
   const systemFile = join(cwd, `system-${randomUUID()}.txt`);
   writeFileSync(systemFile, system || 'Follow the instructions in the message.', 'utf8');
   try {
-    const r = await run(claude, claudeArgs({ model, systemFile }), { input: user, cwd });
+    const r = await run(claude, claudeArgs({ model, systemFile, effort: msg.effort }), { input: user, cwd });
     if (r.error) return { ok: false, ...NO_CLI, message: `${NO_CLI.message} (${r.error.code || r.error.message})` };
     if (r.timedOut) return { ok: false, code: 'timeout', message: `Claude Code took longer than ${Math.round(TIMEOUT_MS / 1000)} seconds.` };
     let j = null;
