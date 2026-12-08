@@ -1,0 +1,34 @@
+# Components of this project. Each has a comp:<name> label on the board.
+components:
+  - name: board
+    label: comp:board
+    paths: ["src/board-ui.js", "src/lanes-ui.js", "src/lib/board.js", "src/lib/lanes.js", "src/lib/stage-ai.js"]
+    purpose: "The stage board: tasks, stage moves and the AI ready verdicts."
+  - name: dashboard
+    label: comp:dashboard
+    paths: ["src/dashboard.*", "src/panel.html", "src/background.js", "src/manifest.json", "src/lib/model.js", "src/lib/actions.js", "src/lib/workspaces.js", "src/lib/tab-strip.js"]
+    purpose: The page and side panel, tab and group actions, and saved workspaces.
+  - name: ai
+    label: comp:ai
+    paths: ["src/ai-ui.js", "src/lib/ai.js", "src/lib/ai-core.js", "src/lib/fields.js", "src/lib/jev.js"]
+    purpose: AI engines, summaries, instructions and page rules.
+  - name: watch
+    label: comp:watch
+    paths: ["src/lib/watch.js", "src/lib/picker.js", "src/lib/reading.js", "src/lib/run.js", "src/watch-presets-ui.js"]
+    purpose: Background tab watchers and reading page content.
+  - name: github
+    label: comp:github
+    paths: ["src/pr-ui.js", "src/lib/pr.js"]
+    purpose: Pull request and Actions run badges for tab groups.
+  - name: agents
+    label: comp:agents
+    paths: ["src/agents-ui.js", "src/lib/agents.js", "src/lib/agent-runs.js"]
+    purpose: Delegating tasks to local Claude Code agents and following their runs.
+  - name: native-host
+    label: comp:native-host
+    paths: ["native-host/**"]
+    purpose: The Node.js helper that runs Claude Code and gh, with install scripts.
+  - name: tests
+    label: comp:tests
+    paths: ["test/**", "scripts/**"]
+    purpose: Unit tests and browser-driven smoke scripts.
