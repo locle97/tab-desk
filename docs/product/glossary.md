@@ -16,3 +16,4 @@ Domain terms of this project.
 | Helper | The local Node.js program that lets the extension run Claude Code and the GitHub CLI through Chrome native messaging. |
 | Agent | A Claude Code session on the user's computer that works on a delegated task and reports back to its card. |
 | Jev | An optional classification model that makes the first, cheap decision on a watch or stage check. |
+| Delegate | Handing a task to an agent, a Claude Code session on the user's computer that works on it by itself. |
