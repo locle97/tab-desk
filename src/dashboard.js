@@ -82,14 +82,17 @@ chrome.runtime.onMessage.addListener(msg => {
 
 /* ---------- toast + running actions ---------- */
 let toastTimer = null;
-function toast(msg, undo = null) {
+/** A short message at the bottom. undo: a function for an Undo button. more: { label, run } for one more button. */
+function toast(msg, undo = null, more = null) {
   document.querySelectorAll('.toast').forEach(n => n.remove());
   clearTimeout(toastTimer);
   const el = document.createElement('div');
   el.className = 'toast';
   el.setAttribute('role', 'status');
-  el.innerHTML = `<span>${msg}</span>` + (undo ? '<button type="button">Undo</button>' : '');
-  const b = el.querySelector('button');
+  el.innerHTML = `<span>${msg}</span>` + (more ? `<button type="button" data-more>${esc(more.label)}</button>` : '') + (undo ? '<button type="button" data-undo>Undo</button>' : '');
+  const m = el.querySelector('[data-more]');
+  if (m) m.onclick = () => { el.remove(); more.run(); };
+  const b = el.querySelector('[data-undo]');
   if (b) b.onclick = async () => {
     el.remove();
     try { await undo(); toast('Undone'); } catch (e) { toast(`Couldn't undo: ${esc(e.message)}`); }
@@ -1211,7 +1214,7 @@ function watchFromHash(h = '') {
   const m = /^watch=(\d+)$/.exec(h);
   if (!m || PANEL) return;
   if (!boardMode()) { dash.view = 'board'; saveDash(); renderMain(); }
-  if (!B.openWatchForTab(+m[1])) toast('Put this tab in a group to watch it with more options, or use a quick prompt from its right-click menu.');
+  if (!B.openWatchForTab(+m[1])) toast('Put this tab in a group to watch it with more options, or pick a part from its right-click menu.');
 }
 
 /* ---------- resizable sidebar ---------- */

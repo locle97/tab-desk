@@ -3,8 +3,8 @@
 // tab when there is one.
 
 import { getTabStrip, groupsToCollapse } from './lib/tab-strip.js';
-import { runCheck, stopWatchersForTab, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher, loadPresets, loadLastEvery, startWatcher, PRESETS_KEY } from './lib/watch.js';
-import { getSettings, PAGE_ORIGINS } from './lib/ai.js';
+import { runCheck, stopWatchersForTab, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher, loadLastEvery, startWatcher } from './lib/watch.js';
+import { PAGE_ORIGINS } from './lib/ai.js';
 import { pickElement } from './lib/picker.js';
 import { cleanPick } from './lib/ai-core.js';
 import { UNTITLED } from './lib/model.js';
@@ -33,24 +33,20 @@ async function openDashboard({ palette = false, view = '', windowId } = {}) {
   await chrome.tabs.create({ url: PAGE + (hash ? `#${hash}` : ''), ...(windowId != null && { windowId }) });
 }
 
-// Right-click menus: "Open full dashboard" on the toolbar icon, and "Watch this tab" on any page with
-// your quick prompts (Settings › Stages) and your selected words for the AI; any change, a part you pick
-// on the page, or your selected words for a text compare with no AI; and More options… for the full sheet.
+// Right-click menus: "Open full dashboard" on the toolbar icon, and "Watch this tab" on any page: pick a
+// part to watch, any change on the page, or the page starting to say your selected words (all with no AI),
+// and More options… for the full Watch sheet.
 const PAGE_CONTEXTS = ['page', 'frame', 'selection', 'link', 'image'];
 let menuChain = Promise.resolve();
 function buildMenus() {
   menuChain = menuChain.then(async () => {
-    const presets = await loadPresets().catch(() => []);
     await chrome.contextMenus.removeAll();
     const add = o => chrome.contextMenus.create(o, () => void chrome.runtime.lastError);
     add({ id: 'open-dashboard', title: 'Open full dashboard', contexts: ['action'] });
     add({ id: 'watch', title: 'Watch this tab', contexts: PAGE_CONTEXTS });
-    presets.forEach((p, i) => add({ id: `watch:p${i}`, parentId: 'watch', title: p.label, contexts: PAGE_CONTEXTS }));
-    add({ id: 'watch:sel', parentId: 'watch', title: 'Tell me when: “%s”', contexts: ['selection'] });
-    add({ id: 'watch:sep0', parentId: 'watch', type: 'separator', contexts: PAGE_CONTEXTS });
-    add({ id: 'watch:ch-page', parentId: 'watch', title: 'Any change on the page (no AI)', contexts: PAGE_CONTEXTS });
-    add({ id: 'watch:ch-pick', parentId: 'watch', title: 'Pick a part to watch for a change (no AI)…', contexts: PAGE_CONTEXTS });
-    add({ id: 'watch:ch-sel', parentId: 'watch', title: 'When the page says “%s” (no AI)', contexts: ['selection'] });
+    add({ id: 'watch:pick', parentId: 'watch', title: 'Pick a part to watch…', contexts: PAGE_CONTEXTS });
+    add({ id: 'watch:page', parentId: 'watch', title: 'Any change on the page', contexts: PAGE_CONTEXTS });
+    add({ id: 'watch:sel', parentId: 'watch', title: 'When the page says “%s”', contexts: ['selection'] });
     add({ id: 'watch:sep', parentId: 'watch', type: 'separator', contexts: PAGE_CONTEXTS });
     add({ id: 'watch:more', parentId: 'watch', title: 'More options…', contexts: PAGE_CONTEXTS });
   }).catch(e => console.error('Menus failed', e));
@@ -58,7 +54,6 @@ function buildMenus() {
 }
 chrome.runtime.onInstalled.addListener(() => { buildMenus(); });
 chrome.runtime.onStartup.addListener(() => { buildMenus(); });
-chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[PRESETS_KEY]) buildMenus(); });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'open-dashboard') openDashboard({ windowId: tab?.windowId });
@@ -68,26 +63,6 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 /** A short Chrome notification from the right-click watch (no buttons). */
 function note(title, message) {
   chrome.notifications.create(`watchmenu:${Date.now()}`, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title, message, priority: 0 }, () => void chrome.runtime.lastError);
-}
-
-/** Start a watcher on the right-clicked tab with a quick prompt or the selected words, without opening Tab Desk. */
-async function watchFromMenu(info, tab) {
-  if (!tab?.id || tab.id < 0) return;
-  const which = String(info.menuItemId).slice(6);
-  if (which === 'more') return openDashboard({ view: `watch=${tab.id}`, windowId: tab.windowId });
-  // Ask for page access inside the click, before any await (already granted: no prompt).
-  const perm = chrome.permissions.request({ origins: PAGE_ORIGINS }).catch(() => false);
-  if (which.startsWith('ch-')) return changeFromMenu(which, info, tab, perm);
-  const settings = await getSettings();
-  if (!settings.enabled) return note('Watching needs the AI', 'Turn on AI summaries in Tab Desk › Settings › General first.');
-  if (!(await perm)) return note('Watching needs page access', 'Tab Desk reads the page to see when it happens. Allow page access to watch it.');
-  let guide = '', label = '';
-  if (which === 'sel') { guide = String(info.selectionText || '').trim(); label = guide.length > 40 ? `${guide.slice(0, 38).trim()}…` : guide; }
-  else { const p = (await loadPresets())[+which.slice(1)]; if (p) { guide = p.guide; label = p.label; } }
-  if (!guide) return;
-  const { group, groupId, url, every } = await menuTarget(tab);
-  await startWatcher({ group, groupId, tabId: tab.id, url, guide, kind: 'custom', every, giveUp: 4 * 3600, notify: true });
-  note(`Watching ${group}`, `${label}. You’ll get a notification when it happens, then it stops.`);
 }
 
 /** The task a right-clicked tab is watched as part of, and how often to check. */
@@ -101,24 +76,31 @@ async function menuTarget(tab) {
 }
 
 /**
- * A change watcher (no AI) from the right-click menu: any change on the page (or in the part saved on
- * your page rule for pages like it), a part you pick now, or the page starting to say the selected words.
- * Works with AI turned off.
+ * Start a watcher on the right-clicked tab without opening Tab Desk: a part you pick now (or the whole
+ * page from the picker), any change on the page (or in the part saved on your page rule for pages like
+ * it), or the page starting to say the selected words. No AI.
  */
-async function changeFromMenu(which, info, tab, perm) {
+async function watchFromMenu(info, tab) {
+  if (!tab?.id || tab.id < 0) return;
+  const which = String(info.menuItemId).slice(6);
+  if (which === 'more') return openDashboard({ view: `watch=${tab.id}`, windowId: tab.windowId });
+  // Ask for page access inside the click, before any await (already granted: no prompt).
+  const perm = chrome.permissions.request({ origins: PAGE_ORIGINS }).catch(() => false);
   if (!(await perm)) return note('Watching needs page access', 'Tab Desk reads the page to see when it changes. Allow page access to watch it.');
   let pick = null, match = '';
-  if (which === 'ch-pick') {
+  if (which === 'pick') {
     let got = null;
     try { got = await pickElement(tab); } catch { return note('Can’t pick on this page', 'Chrome keeps some pages closed to extensions.'); }
     if (!got) return; // You pressed Esc.
-    pick = cleanPick(got);
-    if (!pick) return note('Couldn’t watch that part', 'Tab Desk couldn’t make a way to find it again. Try the part around it (↑).');
+    if (!got.whole) {
+      pick = cleanPick(got);
+      if (!pick) return note('Couldn’t watch that part', 'Tab Desk couldn’t make a way to find it again. Try the part around it (↑).');
+    }
   }
-  if (which === 'ch-sel') { match = String(info.selectionText || '').trim(); if (!match) return; }
+  if (which === 'sel') { match = String(info.selectionText || '').trim(); if (!match) return; }
   const { group, groupId, url, every } = await menuTarget(tab);
-  const w = await startWatcher({ mode: 'change', pick, match, group, groupId, tabId: tab.id, url, every, giveUp: 4 * 3600, notify: true });
-  note(`Watching ${group}`, `${w.guide}. No AI: you’ll get a notification when it ${match ? 'says it' : 'changes'}, then it stops.`);
+  const w = await startWatcher({ pick, match, group, groupId, tabId: tab.id, url, every, notify: true });
+  note(`Watching ${group}`, `${w.guide}. You’ll get a notification when it ${match ? 'says it' : 'changes'}, then it stops.`);
 }
 
 chrome.commands.onCommand.addListener((command, tab) => {
@@ -152,20 +134,14 @@ async function collapseOtherGroups({ tabId, windowId }) {
 }
 chrome.tabs.onActivated.addListener(info => { collapseOtherGroups(info).catch(e => console.error(e)); });
 
-// Watchers (lib/watch.js): a Chrome alarm per running watcher wakes this worker for each check. When the
-// on-device model is the engine and can't run here, an open Tab Desk page runs the check instead.
+// Watchers (lib/watch.js): a Chrome alarm per running watcher wakes this worker for each check (no AI).
 
 chrome.alarms.onAlarm.addListener(async alarm => {
   // Agents (lib/agent-runs.js): ask the helper how the working runs are going; notify when one settles.
   if (alarm.name === AGENT_ALARM) { refreshRuns().catch(e => console.error('Agent check failed', e)); return; }
   const id = idOfAlarm(alarm.name);
   if (!id) return;
-  try {
-    await runCheck(id);
-  } catch (e) {
-    if (e?.code !== 'no-local') { console.error('Watch check failed', e); return; }
-    chrome.runtime.sendMessage({ type: 'watch-run', id }).catch(() => {});
-  }
+  await runCheck(id).catch(e => console.error('Watch check failed', e));
 });
 // A watcher watches one tab: closing that tab stops it.
 chrome.tabs.onRemoved.addListener((tabId, info) => { stopWatchersForTab(tabId, info).catch(e => console.error(e)); });

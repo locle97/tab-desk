@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readerFor, readerSpec, cleanPick, pagesLikePattern, lineDiff, changesText, snapOf, SNAP_MAX, readNote } from '../src/lib/reading.js';
 import { headTail, normalizeSettings, watchRuleFor } from '../src/lib/ai-core.js';
-import { pageBlocks, watchPrompt } from '../src/lib/stage-ai.js';
+import { pageBlocks, stagePrompt } from '../src/lib/stage-ai.js';
 
 test('built-in readers: agent chats, GitHub pull requests and Actions, deploy dashboards', () => {
   assert.equal(readerFor('https://claude.ai/code/session_01Abc').id, 'agent-chat');
@@ -61,18 +61,16 @@ test('long text keeps more of its end; a share of 1 keeps only the start', () =>
   assert.equal(headTail(t, 100, 1), t.slice(0, 100));
 });
 
-test('the watch prompt says how the page was read, what changed, and leaves an old summary out', () => {
+test('the stage prompt says how the page was read and leaves an old summary out', () => {
   const pages = [{
     title: 'Claude', url: 'https://claude.ai/code/1', summary: 'Old summary', text: `${'early '.repeat(3000)}LAST: Done.`,
     reader: { id: 'agent-chat', name: 'Agent chat', what: 'the end of the conversation, and whether a Stop button shows' }, head: 0.1, busy: false,
-    changes: 'New or changed lines:\n+ LAST: Done.',
   }];
-  const { system, user } = watchPrompt({ name: 'Pay', guide: 'Claude finished', pages, budget: 6000 });
-  assert.match(system, /between <page> and <changes> tags/);
+  const { system, user } = stagePrompt({ name: 'Pay', stage: { label: 'Build', who: 'agent', exit: 'Claude finished' }, next: 'Review', pages, budget: 6000 });
+  assert.match(system, /between <page> tags/);
   assert.doesNotMatch(user, /Old summary/);
   assert.match(user, /Read with the Agent chat reader: the end of the conversation/);
   assert.match(user, /Read by code: no Stop button is showing\./);
-  assert.match(user, /<changes>\nNew or changed lines:\n\+ LAST: Done\.\n<\/changes>/);
   assert.match(user, /LAST: Done\.\n<\/page>/, 'the end of the page is kept');
   assert.ok(user.length < 6600);
   const picked = pageBlocks([{ title: 't', url: 'u', text: 'Ready', picked: 'section: “Status”' }], 6000);

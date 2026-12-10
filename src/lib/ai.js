@@ -2,8 +2,7 @@
 // the on-device engines (Chrome's built-in Prompt API, falling back to the Summarizer API; both Gemini Nano)
 // and the optional cloud engine (Gemini API or Claude API with the user's own key, or Claude Code on this
 // computer through a native messaging helper).
-// Runs in the Tab Desk pages, and in the service worker for watchers (cloud engines there; the on-device
-// model only where Chrome offers it, else watch.js hands the check to an open Tab Desk page).
+// Runs in the Tab Desk pages, and in the service worker, where watchers read pages with changeRead (no AI).
 
 import {
   DEFAULT_SETTINGS, normalizeSettings, instructionsFor, watchRuleFor, chooseEngine, cleanText, langCode,
@@ -16,9 +15,9 @@ import {
   cloudReady, CLAUDE_CODE_HOST, claudeCodeRequest, claudeCodeError, addUsage,
 } from './ai-core.js';
 import { fieldPlanFor, foundAny, factsLine, fieldsBlock } from './fields.js';
-import { JEV_URL, JEV_ORIGINS, jevThreshold, JEV_BUDGET, JEV_USD_PER_TOKEN, jevRequest, jevStageRequest, JEV_STAGE_VERDICTS, parseJev, jevError, reasonPrompt, stageReasonPrompt, reasonOf, notYetLine } from './jev.js';
-import { cleanPick, readerFor, readerSpec, snapOf, lineDiff, changesText, WATCH_HEAD_SHARE } from './reading.js';
-import { pageBlocks, stagePrompt, watchPrompt, parseVerdict, STAGE_SCHEMA, WATCH_SCHEMA, VERDICTS, WATCH_STATES } from './stage-ai.js';
+import { JEV_URL, JEV_ORIGINS, jevThreshold, JEV_BUDGET, JEV_USD_PER_TOKEN, jevStageRequest, JEV_STAGE_VERDICTS, parseJev, jevError, stageReasonPrompt, reasonOf, notYetLine } from './jev.js';
+import { cleanPick, readerFor, readerSpec, WATCH_HEAD_SHARE } from './reading.js';
+import { pageBlocks, stagePrompt, parseVerdict, STAGE_SCHEMA, VERDICTS } from './stage-ai.js';
 
 const SETTINGS_KEY = 'aiSettings';
 const API_KEY = 'aiGeminiKey';
@@ -890,7 +889,7 @@ export async function summarizeGroup(group, opts = {}) {
   return groupInsights[groupKey(group.name)];
 }
 
-/* ---------- stage check and watch check ---------- */
+/* ---------- stage check ---------- */
 
 /** Whether the on-device model can run in this context (it can't in some service workers). */
 export const localHere = () => 'LanguageModel' in self;
@@ -908,7 +907,7 @@ async function askJson({ kind, system, user, schema, group, signal, engine, st }
   });
 }
 
-/** A plain-text answer (no JSON) from the engine: the watch reason after Jev decided. */
+/** A plain-text answer (no JSON) from the engine: the stage check's reason after Jev decided. */
 async function askText({ kind, system, user, group, signal, engine, st }) {
   if (engine === 'cloud') {
     return logged({ kind, engine: 'cloud', cloud: st.settings.cloud, model: cloudModel(st.settings), group, system, user },
@@ -921,10 +920,10 @@ async function askText({ kind, system, user, group, signal, engine, st }) {
   });
 }
 
-/* ---------- Jev: classify a watch check ---------- */
+/* ---------- Jev: classify a stage check ---------- */
 
 /** One call to Jev. Returns parseJev's answer; throws AiError. */
-async function askJev({ key, body, group, signal, kind = 'watch-jev', question = 'state', allowed }) {
+async function askJev({ key, body, group, signal, kind = 'stage-jev', question = 'verdict', allowed = JEV_STAGE_VERDICTS }) {
   const user = typeof body.state === 'string' ? body.state : JSON.stringify(body.state);
   return logged({ kind, engine: 'jev', model: body.model, group, system: body.questions[question].instructions, user }, async meter => {
     let res;
@@ -932,7 +931,7 @@ async function askJev({ key, body, group, signal, kind = 'watch-jev', question =
       res = await fetch(JEV_URL, { method: 'POST', signal, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     } catch (e) {
       if (e?.name === 'AbortError') throw e;
-      throw new AiError('Couldn’t reach Jev (api.typesafe.ai). Check your connection, and that Tab Desk may reach it (Settings › General › Watch and stage checks).', 'network');
+      throw new AiError('Couldn’t reach Jev (api.typesafe.ai). Check your connection, and that Tab Desk may reach it (Settings › General › Stage checks).', 'network');
     }
     const text = await res.text().catch(() => '');
     if (!res.ok) { const e = jevError(res.status, text); throw new AiError(e.message, e.code); }
@@ -945,8 +944,8 @@ async function askJev({ key, body, group, signal, kind = 'watch-jev', question =
 
 /** Test a Jev key with a tiny request. Returns { model } or throws AiError. */
 export async function testJev(key) {
-  const body = jevRequest({ name: 'Test', guide: 'The build passed.', state: 'Build #12: all checks passed.' });
-  const r = await askJev({ key, body, group: 'Test' });
+  const body = jevStageRequest({ name: 'Test', stage: { label: 'Build', exit: 'The build passed.' }, next: 'Review', state: 'Build #12: all checks passed.' });
+  const r = await askJev({ key, body, group: 'Test', question: 'verdict', allowed: JEV_STAGE_VERDICTS });
   return { model: r.model, state: r.state };
 }
 
@@ -986,16 +985,14 @@ export async function readRunBadge(p, { signal } = {}) {
 }
 
 /**
- * The tabs as the watch and stage prompts see them. Each page follows your most specific matching page
- * rule: its instructions and watch words go along, its page fields (or a built-in preset's) are read
- * fresh, and a rule set to read the fields only leaves the page text out (then the signature is the
- * fields alone, so a watcher wakes the AI only when they change).
- * What is read of the page (reading.js): the element you picked for the watcher (watch.pick), else the
- * one saved on the page rule, else a built-in reader's parts, else the whole page. With watch.snap (what
- * was read when the AI last answered), each page also carries what changed since then.
- * The tab's saved summary goes along only when its page can't be read: it can be older than the page.
+ * The tabs as the stage prompt sees them. Each page follows your most specific matching page rule: its
+ * instructions and stage-check words go along, its page fields (or a built-in preset's) are read fresh,
+ * and a rule set to read the fields only leaves the page text out (then the signature is the fields alone).
+ * What is read of the page (reading.js): the element saved on the page rule, else a built-in reader's
+ * parts, else the whole page. The tab's saved summary goes along only when its page can't be read: it can
+ * be older than the page.
  */
-async function promptPages(tabs, { withText, access, settings = null, watch = null }) {
+async function promptPages(tabs, { withText, access, settings = null }) {
   await loadInsights();
   const out = [];
   for (const t of tabs) {
@@ -1006,7 +1003,7 @@ async function promptPages(tabs, { withText, access, settings = null, watch = nu
     if (rule && (rule.instructions || rule.watch)) p.rule = { pattern: rule.pattern, instructions: rule.instructions, watch: rule.watch };
     if (withText && access) {
       const plan = settings ? fieldPlanFor(settings, url) : null;
-      const pick = cleanPick(watch?.pick) || cleanPick(rule?.pick);
+      const pick = cleanPick(rule?.pick);
       const reader = readerFor(url);
       const how = pick ? { sels: pick.sels, reader: readerSpec(reader) } : reader ? { reader: readerSpec(reader) } : null;
       const page = await extractTab(t, { access, fields: plan?.fields, how });
@@ -1022,8 +1019,6 @@ async function promptPages(tabs, { withText, access, settings = null, watch = nu
         if (pick && page.pickLost) p.pickLost = pick.label;
         p.head = page.picked ? WATCH_HEAD_SHARE : (p.reader ? reader.head : WATCH_HEAD_SHARE);
         if (page.busy != null) p.busy = page.busy;
-        p.snap = snapOf(page.text);
-        if (watch && watch.snap) p.changes = changesText(lineDiff(watch.snap, p.snap, { max: watch.changesMax || 4000 }));
         p.sig = contentSig(page) + (found ? fnv(JSON.stringify(page.fields)) : '') + (page.busy != null ? `:${page.busy ? 1 : 0}` : '');
       } else p.unreadable = page.reason || 'unreadable';
     }
@@ -1049,7 +1044,7 @@ export async function stageCheck(group, { stage, next, history = '', lastSig = '
   // Same pages, same stage, same decisions as last time: the last answer still holds, with no call at all.
   const sig = fnv(JSON.stringify([stage.label, stage.exit, next, String(history).replace(/\d+ (min|h) ago/g, ''), read.map(p => [p.url, p.title, p.sig || p.unreadable || p.summary || ''])]));
   if (lastSig && sig === lastSig && previous && VERDICTS.includes(previous.verdict)) return { verdict: previous.verdict, reason: previous.reason || '', at: Date.now(), engine: previous.engine || engine, sig, unchanged: true };
-  // Jev first, as for watch checks: "not yet" costs no AI call; a decided verdict gets its reason from your engine.
+  // Jev first: "not yet" costs no AI call; a decided verdict gets its reason from your engine.
   if (jevKey) {
     let j = null;
     try {
@@ -1077,61 +1072,9 @@ export async function stageCheck(group, { stage, next, history = '', lastSig = '
 }
 
 /**
- * One watch check: read the tabs and ask whether what you asked for happened.
- * pick: the element you picked for this watcher (reading.js), or null. snap: what was read when the AI
- * last answered, so the prompt can say what changed since.
- * Returns { state, reason, sig, unchanged, snap, pickLost, read } where unchanged means the pages didn't
- * change since `lastSig` (no AI call was made then), snap is what was read now, pickLost names the picked
- * element when it wasn't on the page, read says how the page was read ('picked' | reader id | 'page'),
- * or { state: 'failed', reason } when no watched tab is left.
- */
-export async function watchCheck({ name, guide, tabs, lastSig = '', previous = '', pick = null, snap = '', signal } = {}) {
-  if (!tabs.length) return { state: 'failed', reason: 'The tab you were watching was closed.', sig: '' };
-  const access = await hasPageAccess();
-  if (!access) throw new AiError('Watching needs page access. Allow it in Settings › General › Privacy.', 'access');
-  const st = await engineState();
-  const engine = pickEngine('tab', st.settings, st.local, st.hasKey);
-  const pages = await promptPages(tabs, { withText: true, access, settings: st.settings, watch: { pick, snap, changesMax: engine === 'local' ? 1500 : 4000 } });
-  const sig = fnv(JSON.stringify(pages.map(p => [p.url, p.sig || p.unreadable || ''])));
-  const seen = { snap: pages[0]?.snap || '', pickLost: pages.find(p => p.pickLost)?.pickLost || '', read: pages[0]?.picked ? 'picked' : pages[0]?.reader?.id || (pages[0]?.text ? 'page' : '') };
-  if (lastSig && sig === lastSig) return { unchanged: true, sig, ...seen };
-  if (pages.every(p => p.unreadable)) return { unchanged: true, sig, note: 'Chrome has the watched tabs asleep or unreadable.' };
-  if (engine === 'cloud' && !cloudConsent(st.settings)) throw new AiError(`Watching sends page text to ${CLOUDS[st.settings.cloud].name}. Summarize a tab once to agree, or use the on-device model.`, 'consent');
-  // Jev first: it decides the state cheaply. "Not yet" ends the check with no AI call; a decided state
-  // gets its one-sentence reason from your engine. When Jev isn't sure (or fails), the full AI check runs.
-  if (st.settings.watchJudge === 'jev') {
-    const key = await getJevKey();
-    if (key) {
-      let j = null;
-      try {
-        j = await askJev({ key, body: jevRequest({ name, guide, state: pageBlocks(pages, JEV_BUDGET) }), group: name, signal });
-      } catch (e) {
-        if (e?.name === 'AbortError') throw e;
-        console.warn('Jev failed; the AI decides this check', e);
-      }
-      if (j && j.confidence >= jevThreshold(st.settings)) {
-        if (j.state === 'not_yet') return { state: 'not_yet', reason: notYetLine(j.confidence), sig, engine: 'jev', confidence: j.confidence, ...seen };
-        const rp = reasonPrompt({ name, guide, state: j.state, pageText: pageBlocks(pages, engine === 'local' ? 6000 : 60000), lang: uiLang() });
-        let reason = '';
-        try { reason = reasonOf(await askText({ kind: 'watch-reason', ...rp, group: name, signal, engine, st }), j.state); } catch (e) {
-          if (e?.name === 'AbortError' || e?.code === 'no-local') throw e;
-          reason = reasonOf('', j.state);
-        }
-        return { state: j.state, reason, sig, engine: 'jev', confidence: j.confidence, ...seen };
-      }
-    }
-  }
-  const { system, user } = watchPrompt({ name, guide, pages, previous, lang: uiLang(), budget: engine === 'local' ? 6000 : 60000 });
-  const text = await askJson({ kind: 'watch', system, user, schema: WATCH_SCHEMA, group: name, signal, engine, st });
-  const r = parseVerdict(text, 'state', WATCH_STATES);
-  if (!r) throw new AiError('The AI’s answer wasn’t one of met, not yet, needs you or failed.', 'empty');
-  return { ...r, sig, engine, ...seen };
-}
-
-/**
- * What a change watcher (no AI) reads of its tab this time: the element you picked for it, else the one
- * saved on your page rule for pages like it, else a built-in reader's parts, else the whole page (as for
- * an AI watcher, see reading.js). No AI and no consent needed: the text never leaves this computer.
+ * What a watcher (no AI) reads of its tab this time: the element you picked for it, else the one saved
+ * on your page rule for pages like it, else a built-in reader's parts, else the whole page (see
+ * reading.js). No AI and no consent needed: the text never leaves this computer.
  * Returns { text, read } or { unreadable: reason } or { pickLost: label } (the picked part isn't on the
  * page, so nothing is compared: reading the whole page instead would look like a change).
  */
