@@ -3,7 +3,7 @@
 // Run with: npm run smoke   (needs the `playwright` package and a Chromium build)
 
 import { createServer } from 'node:http';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,15 @@ import assert from 'node:assert/strict';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 
-const EXT = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
+// A test copy of the extension with page access granted up front: headless Chromium can't answer the
+// permission prompt, and the Watch button's picker runs a script on the page.
+const EXT = mkdtempSync(join(tmpdir(), 'tabdesk-ext-'));
+cpSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src'), EXT, { recursive: true });
+{
+  const mf = JSON.parse(readFileSync(join(EXT, 'manifest.json'), 'utf8'));
+  mf.host_permissions = ['<all_urls>'];
+  writeFileSync(join(EXT, 'manifest.json'), JSON.stringify(mf, null, 2));
+}
 const SHOTS = process.env.SHOTS_DIR;
 
 const server = createServer((req, res) => {
@@ -142,150 +150,124 @@ try {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-card.png') });
   step('the opened card says what’s going on and lists its tabs in tab strip order; a tab click switches to it and highlights it, without moving it');
 
-  // Watch a task: the sheet, then a running watcher on the row with its alarm.
+  // Watch is a quick action: the picker opens on the tab, you click the part, and it's watched.
   if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
   assert.equal(await page.locator('.b-detail .b-label:text-is("Watching")').count(), 0, 'no separate Watching section');
-  const firstTid = +(await page.getAttribute('.b-detail .b-tabrow:first-child', 'data-tid'));
-  const firstTitle = (await page.textContent('.b-detail .b-tabrow:first-child .b-tab-line .t')).trim();
-  await page.hover('.b-detail .b-tabrow:first-child');
-  await page.click('.b-detail .b-tabrow:first-child [data-act=b-watch]');
-  await page.waitForSelector('.w-sheet');
-  assert.ok((await page.textContent('.dialog-head h2')).includes(firstTitle), 'the sheet is for that one tab');
-  assert.deepEqual(await page.$$eval('.w-tabs [data-tid]:checked', ns => ns.map(n => +n.dataset.tid)), [firstTid]);
-  assert.equal(await page.$$eval('.w-tabs input', ns => ns.every(n => n.type === 'radio')), true, 'one tab per watcher');
-  // A new watcher compares the text (no AI) until you pick the AI once.
-  assert.equal(await page.getAttribute('#wMode [data-v=change]', 'aria-pressed'), 'true', 'text changes (no AI) first');
-  assert.equal(await page.isVisible('#wMatch'), true);
-  assert.equal(await page.isVisible('#wGuide'), false, 'no AI words in the text compare');
-  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet-change.png') });
-  await page.click('#wMode [data-v=ai]');
-  assert.equal(await page.isVisible('#wMatch'), false);
-  await page.click('.w-chip:has-text("CI passes or fails")');
-  assert.match(await page.inputValue('#wGuide'), /Every check or pipeline run has finished/);
-  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet.png') });
-  await page.click('[data-m=cancel]');
-  const wTab = await page.evaluate(async () => {
-    const W = await import('./lib/watch.js');
-    const [t] = await chrome.tabs.query({ url: '*://127.0.0.1/*' });
-    await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: 'CI is green', stage: 'test', every: 60, giveUp: 3600 });
-    await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: W.DEFAULT_PRESETS[2].guide, stage: 'test', every: 300, giveUp: 3600 });
-    return t.id;
+  // Headless Chromium can't answer the page access prompt: say yes for it.
+  await page.evaluate(() => { window.__realReq = chrome.permissions.request; chrome.permissions.request = async () => true; });
+  const pageOf = path => ctx.pages().find(p => p.url() === B(path));
+  const quickWatch = async (path, pickIt) => {
+    const tid = await page.evaluate(async u => (await chrome.tabs.query({ url: u }))[0].id, B(path));
+    await page.hover(`.b-detail .b-tabrow[data-tid="${tid}"]`);
+    await page.click(`.b-detail .b-tabrow[data-tid="${tid}"] [data-act=b-watch]`);
+    const tp = pageOf(path);
+    await tp.waitForSelector('tab-desk-picker');
+    await pickIt(tp);
+    await page.bringToFront();
+    return tid;
+  };
+  // Point at the heading (the picker's own layer takes the clicks, so move the mouse there).
+  const pointAt = async (tp, sel) => { const b = await tp.locator(sel).boundingBox(); await tp.mouse.move(b.x + 10, b.y + b.height / 2); };
+  const incTid = await quickWatch('/incident', async tp => {
+    await pointAt(tp, 'h1');
+    if (SHOTS) await tp.screenshot({ path: join(SHOTS, 'watch-picker.png') });
+    await tp.mouse.down(); await tp.mouse.up();
   });
+  await page.waitForSelector('.toast:has-text("Watching")');
+  assert.match(await page.textContent('.toast'), /Watching h1: “\/incident” on “Page \/incident”\. You’ll get a notification when it changes\./);
+  assert.deepEqual(await page.$$eval('.toast button', ns => ns.map(n => n.textContent)), ['Options', 'Undo']);
+  await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 1);
+  if (SHOTS) { await page.waitForSelector('.b-wlist li'); await page.waitForTimeout(400); await page.screenshot({ path: join(SHOTS, 'board-quick-watch.png') }); }
+  let qw = await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1));
+  assert.deepEqual([qw.mode, qw.tabId, qw.pick.label, qw.guide, qw.every, qw.giveUp, qw.notify], ['change', incTid, 'h1: “/incident”', 'Any change in h1: “/incident”', 60, 4 * 3600, true]);
+  assert.ok((await sw.evaluate(async () => (await chrome.alarms.getAll()).map(a => a.name))).some(n => n === `watch:${qw.id}`), 'its alarm runs');
+  assert.match(await page.textContent(`${brow('Incident 4821')} .b-act.watch`), /Watch\s*1/);
+  step('Watch on a tab opens the picker on it; one click on a part starts a no-AI watcher with its alarm, and the toast offers Options and Undo');
+
+  // Esc cancels; Whole page from the picker watches all of it; a second watcher shows on the same tab.
+  await quickWatch('/incident', tp => tp.keyboard.press('Escape'));
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.length), 1, 'Esc starts nothing');
+  await quickWatch('/incident', tp => tp.click('tab-desk-picker >> button:has-text("Whole page")'));
+  await page.waitForSelector('.toast:has-text("Watching the page")');
   await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 2);
-  assert.match(await page.textContent(`${brow('Incident 4821')} .b-act.watch`), /Watch\s*2/);
-  if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
-  await page.waitForFunction(id => document.querySelectorAll(`.b-detail .b-tabrow[data-tid="${id}"] .b-wlist li`).length === 2, wTab);
-  assert.equal(await page.locator('.b-detail .b-wlist li').count(), 2, 'watchers show only on the tab they watch');
+  qw = await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1));
+  assert.deepEqual([qw.pick, qw.guide], [undefined, 'Any change on the page']);
+  await page.waitForFunction(id => document.querySelectorAll(`.b-detail .b-tabrow[data-tid="${id}"] .b-wlist li`).length === 2, incTid);
   assert.deepEqual(await page.$$eval('.b-detail .b-wlist li .b-dim', ns => ns.map(n => n.title === n.textContent && n.title.length > 0)), [true, true], 'hover shows a watcher’s whole line');
   assert.equal(await page.$$eval('.b-detail .b-wlist li', ns => ns.every(n => getComputedStyle(n.querySelector('.b-dim')).whiteSpace === 'nowrap')), true, 'the line stays one line');
-  assert.match(await page.getAttribute(`.b-detail .b-tabrow[data-tid="${wTab}"] .b-tabwatch`, 'title'), /2 running/);
-  if (SHOTS) { if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`); await page.waitForSelector('.b-wlist li'); await page.screenshot({ path: join(SHOTS, 'board-watchers.png') }); }
-  assert.ok((await sw.evaluate(async () => (await chrome.alarms.getAll()).map(a => a.name))).some(n => n.startsWith('watch:')));
-  for (let k = 0; k < 2; k++) {
-    await page.click(`${brow('Incident 4821')} .b-watch`);
-    await page.click('[data-m=wstop]');
-    await page.waitForFunction(n => document.querySelectorAll('.b-row .b-watch').length === n, 1 - k);
-  }
-  assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 0);
-  step('watch a tab from its row in the card: the sheet for that tab, two watchers shown on that tab’s row with their alarms, and Stop');
-
-  // The Watch sheet remembers the "Check every" you last picked (1 minute until you pick one).
-  const everyPressed = () => page.textContent('#wEvery [aria-pressed=true]').then(t => t.trim());
-  await page.hover('.b-detail .b-tabrow:first-child');
-  await page.click('.b-detail .b-tabrow:first-child [data-act=b-watch]');
-  await page.waitForSelector('.w-sheet');
-  assert.equal(await everyPressed(), '1 min', 'nothing picked yet: 1 minute');
-  await page.click('#wEvery button:has-text("5 min")');
-  // Headless Chromium can't answer the page access prompt: say yes for it.
-  const realRequest = await page.evaluateHandle(() => { const r = chrome.permissions.request; chrome.permissions.request = async () => true; return r; });
-  await page.click('[data-m=ok]');
+  assert.match(await page.getAttribute(`.b-detail .b-tabrow[data-tid="${incTid}"] .b-tabwatch`, 'title'), /2 running/);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-watchers.png') });
+  // Undo removes the one just started.
+  await page.click('.toast button:has-text("Undo")');
   await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 1);
-  assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchEvery')).watchEvery), 300);
-  assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1).every), 300);
-  await page.hover('.b-detail .b-tabrow:nth-child(2)');
-  await page.click('.b-detail .b-tabrow:nth-child(2) [data-act=b-watch]');
-  await page.waitForSelector('.w-sheet');
-  assert.equal(await everyPressed(), '5 min', 'a new watcher starts from the 5 minutes you picked last');
-  await page.click('[data-m=cancel]');
-  await page.evaluate(r => { chrome.permissions.request = r; }, realRequest);
-  await page.click(`${brow('Incident 4821')} .b-watch`);
-  await page.click('[data-m=wstop]');
-  await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 0);
-  step('the Watch sheet remembers the check interval you picked last');
+  step('Esc in the picker starts nothing; Whole page watches all of it; two watchers show on that tab’s row; Undo removes the new one');
 
-  // A change watcher (no AI): compares the text of the tab at each check, and notifies when it changes.
-  await page.evaluate(() => { window.__realReq = chrome.permissions.request; chrome.permissions.request = async () => true; });
-  const logsTid = await page.evaluate(async () => (await chrome.tabs.query({ url: '*://127.0.0.1/logs' }))[0].id);
-  await page.hover(`.b-detail .b-tabrow[data-tid="${logsTid}"]`);
-  await page.click(`.b-detail .b-tabrow[data-tid="${logsTid}"] [data-act=b-watch]`);
+  // Options (or a watcher's chip): the Watch sheet for that watcher. No AI anywhere in it.
+  await page.click(`${brow('Incident 4821')} .b-watch`);
   await page.waitForSelector('.w-sheet');
-  assert.equal(await page.getAttribute('#wMode [data-v=change]', 'aria-pressed'), 'true');
+  assert.match(await page.textContent('.dialog-head h2'), /Change a watcher on “Page \/incident”/);
+  assert.equal(await page.locator('#wMode, #wGuide, #wPresets, #wAsk, #wMove').count(), 0, 'no AI options');
+  assert.match(await page.textContent('#wRead'), /Only the part you picked: h1: “\/incident”\./);
+  assert.equal(await page.$$eval('.w-tabs input', ns => ns.every(n => n.type === 'radio')), true, 'one tab per watcher');
+  const everyPressed = () => page.textContent('#wEvery [aria-pressed=true]').then(t => t.trim());
+  assert.equal(await everyPressed(), '1 min', 'nothing picked yet: 1 minute');
   await page.fill('#wMatch', 'ready');
   await page.check('#wIgnoreNum');
-  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet-change-words.png') });
+  await page.click('#wEvery button:has-text("5 min")');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet.png') });
   await page.click('[data-m=ok]');
-  await page.waitForFunction(() => [...document.querySelectorAll('.b-row .b-watch')].some(n => n.textContent.includes('It says “ready”')));
-  const chW = await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1));
-  assert.deepEqual([chW.mode, chW.match, chW.ignoreNumbers, chW.repeat, chW.guide], ['change', 'ready', true, false, 'It says “ready”']);
-  const chId = chW.id;
-  if (SHOTS) { if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`); await page.waitForSelector('.b-wlist li'); await page.screenshot({ path: join(SHOTS, 'board-change-watcher.png') }); }
-  await page.evaluate(async id => { const W = await import('./lib/watch.js'); await W.removeWatcher(id); chrome.permissions.request = window.__realReq; }, chId);
+  await page.waitForFunction(() => [...document.querySelectorAll('.b-row .b-watch')].some(n => n.textContent.includes('It says “ready” in h1')));
+  const chW = await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers);
+  assert.equal(chW.length, 1, 'Update replaces the watcher');
+  assert.deepEqual([chW[0].mode, chW[0].match, chW[0].ignoreNumbers, chW[0].repeat, chW[0].every, chW[0].pick.label], ['change', 'ready', true, false, 300, 'h1: “/incident”']);
+  assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchEvery')).watchEvery), 300);
+  // The next quick watch checks as often as you last picked.
+  await quickWatch('/logs', async tp => { await pointAt(tp, 'h1'); await tp.mouse.down(); await tp.mouse.up(); });
+  await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 2);
+  assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1).every), 300, 'a new watcher starts from the 5 minutes you picked last');
+  await page.evaluate(async () => { const W = await import('./lib/watch.js'); for (const w of await W.listWatchers()) await W.removeWatcher(w.id); });
   await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 0);
-  step('the Watch sheet starts a change watcher (no AI) with words to wait for; it shows on the row');
+  assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 0);
+  step('Options and the chip open the Watch sheet (no AI): words to wait for, what counts, check interval, which the next Watch remembers');
 
-  // A watcher whose goal settles stops checking and shows its color; Watch again starts it again.
+  // A watcher that changed stops checking and shows green; Watch again starts it again.
   await page.evaluate(async () => {
     const W = await import('./lib/watch.js');
-    const [t] = await chrome.tabs.query({ url: '*://127.0.0.1/*' });
+    const [t] = await chrome.tabs.query({ url: '*://127.0.0.1/incident' });
     const quiet = { notifyFn: async () => {} };
-    const a = await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: W.DEFAULT_PRESETS[0].guide, every: 60, giveUp: 3600 });
-    const b = await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: W.DEFAULT_PRESETS[1].guide, every: 60, giveUp: 3600 });
-    await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: 'The rollback finished.', every: 60, giveUp: 3600 });
-    await W.runCheck(a.id, { ...quiet, check: async () => ({ state: 'needs_you', reason: 'Claude asks whether to run the migration.', sig: 'n' }) });
-    await W.runCheck(b.id, { ...quiet, check: async () => ({ state: 'met', reason: 'All 14 checks passed.', sig: 'm' }) });
+    const a = await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, pick: { sels: ['h1'], label: 'h1: “Status”' }, every: 60 });
+    await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, match: 'rolled back', every: 60 });
+    let text = 'Building';
+    const read = async () => ({ text, read: 'picked' });
+    await W.runCheck(a.id, { ...quiet, read });
+    text = 'Ready';
+    await W.runCheck(a.id, { ...quiet, read });
   });
-  await page.waitForSelector(`${brow('Incident 4821')} .b-watch.st-needs_you`);
   await page.waitForSelector(`${brow('Incident 4821')} .b-watch.st-met`);
   assert.match(await page.textContent(`${brow('Incident 4821')} .b-act.watch`), /Watch\s*1/, 'only the running one counts');
   assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 1, 'settled watchers have no alarm');
   if (SHOTS) { if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`); await page.waitForSelector('.b-wlist li.st-met'); await page.screenshot({ path: join(SHOTS, 'board-settled.png') }); }
-  await page.click(`${brow('Incident 4821')} .b-watch.st-needs_you`);
-  await page.waitForSelector('.w-result.st-needs_you');
-  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-again-sheet.png') });
+  await page.click(`${brow('Incident 4821')} .b-watch.st-met`);
+  await page.waitForSelector('.w-result.st-met');
+  assert.match(await page.textContent('.w-result'), /Now “Ready” \(was “Building”\)/);
   await page.click('[data-m=cancel]');
-  await page.click('.b-wlist li.st-needs_you [data-act=b-wresume]');
-  await page.waitForFunction(() => !document.querySelector('.b-watch.st-needs_you') && document.querySelectorAll('.b-wlist li.st-on').length === 2);
-  await page.click('.b-wlist li.st-met [data-act=b-wseen]');
-  await page.waitForFunction(() => !document.querySelector('.b-watch.st-met'));
-  await page.evaluate(async () => { const W = await import('./lib/watch.js'); for (const w of await W.listWatchers()) await W.removeWatcher(w.id); });
-  step('settled watchers stop and show green/orange; Watch again resumes, Dismiss hides');
+  await page.click('.b-wlist li.st-met [data-act=b-wresume]');
+  await page.waitForFunction(() => !document.querySelector('.b-watch.st-met') && document.querySelectorAll('.b-wlist li.st-on').length === 2);
+  await page.evaluate(async () => { const W = await import('./lib/watch.js'); const [w] = await W.listWatchers(); await W.stopWatcher(w.id); await W.updateWatcher(w.id, { seen: false }); });
+  await page.waitForSelector('.b-wlist li.st-stopped');
+  await page.click('.b-wlist li.st-stopped [data-act=b-wseen]');
+  await page.waitForFunction(() => !document.querySelector('.b-wlist li.st-stopped'));
+  await page.evaluate(async () => { const W = await import('./lib/watch.js'); for (const w of await W.listWatchers()) await W.removeWatcher(w.id); chrome.permissions.request = window.__realReq; });
+  step('a watcher that changed stops and shows green with what changed; Watch again resumes, Dismiss hides');
 
-  // Your own quick prompts (Settings › Stages) become the Watch sheet's Start from buttons.
+  // Settings has no Watch quick prompts any more (they were words for the AI).
   await page.click('#settingsBtn');
   await page.click('#setTab-board');
-  await page.click('#wpAdd');
-  await page.fill('.wp-row:last-child input', 'PR approved');
-  await page.fill('.wp-row:last-child textarea', 'The pull request is approved, or a reviewer asks for changes.');
-  await page.click('.wp-row:first-child [data-del]');
-  if (SHOTS) { await page.locator('#wpList').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'settings-quick-prompts.png') }); }
-  await page.click('[data-m=ok]');
-  await page.waitForSelector('#modal', { state: 'hidden' });
-  if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
-  await page.click(`${brow('Incident 4821')} .b-act.watch`);
-  await page.waitForSelector('.w-sheet');
-  await page.click('#wMode [data-v=ai]');
-  const chipNames = await page.$$eval('#wPresets .w-chip', ns => ns.map(n => n.textContent));
-  assert.ok(chipNames.includes('PR approved') && !chipNames.includes('Agent finishes'), chipNames.join(', '));
-  await page.click('.w-chip:has-text("PR approved")');
-  assert.match(await page.inputValue('#wGuide'), /reviewer asks for changes/);
-  await page.click('.w-chip[data-p=custom]');
-  await page.fill('#wGuide', 'The staging smoke tests pass. Stop if they fail.');
-  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet-custom.png') });
-  await page.click('#wSavePreset');
-  await page.waitForFunction(async () => (await chrome.storage.local.get('watchPresets')).watchPresets.some(p => p.label === 'The staging smoke tests'));
+  assert.equal(await page.locator('#wpList, #wpAdd').count(), 0);
   await page.click('[data-m=cancel]');
-  await page.evaluate(() => chrome.storage.local.remove('watchPresets'));
-  step('quick prompts: edit them in Settings, use them in the Watch sheet, save your own words as one');
+  await page.waitForSelector('#modal', { state: 'hidden' });
+  step('Settings › Stages has no Watch quick prompts');
 
   // Right-click › Watch this tab › More options… opens Tab Desk on #watch=<tab id>: the sheet for that tab.
   const logsId = await page.evaluate(async () => (await chrome.tabs.query({ url: '*://127.0.0.1/logs' }))[0].id);
@@ -293,7 +275,7 @@ try {
   await wp.goto(`chrome-extension://${extId}/dashboard.html#watch=${logsId}`);
   await wp.waitForSelector('.w-sheet');
   assert.match(await wp.textContent('.dialog-head h2'), /Page \/logs/);
-  assert.match(await wp.textContent('.dialog-head p'), /A tab in Incident 4821/);
+  assert.match(await wp.textContent('.dialog-head p'), /A tab in Incident 4821\. Tab Desk compares the text at every check/);
   assert.deepEqual(await wp.$$eval('.w-tabs [data-tid]:checked', ns => ns.map(n => +n.dataset.tid)), [logsId], 'only the right-clicked tab is picked');
   await wp.close();
   await page.bringToFront();
@@ -305,7 +287,7 @@ try {
   const goneW = await page.evaluate(async () => {
     const W = await import('./lib/watch.js');
     const [t] = await chrome.tabs.query({ url: '*://127.0.0.1/news/9' });
-    return (await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, guide: 'Something happens', every: 300, giveUp: 3600 })).id;
+    return (await W.startWatcher({ group: 'Incident 4821', tabId: t.id, url: t.url, every: 300, giveUp: 3600 })).id;
   });
   await gone.close();
   await page.waitForFunction(async id => {

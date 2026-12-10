@@ -1,10 +1,12 @@
-// The element picker of the Watch sheet: a DevTools-style highlight on the watched tab. You point at the
-// part of the page to watch and click it; ↑ widens the pick to the element around it, ↓ goes back, Esc
-// cancels. The watcher then reads only that element (reading.js), found again by the selectors made here.
+// The element picker (the Watch button opens it): a DevTools-style highlight on the watched tab. You point
+// at the part of the page to watch and click it; ↑ widens the pick to the element around it, ↓ goes back,
+// Esc cancels, and *Whole page* watches all of it. The watcher then reads only that element (reading.js),
+// found again by the selectors made here.
 
 /**
  * Pick an element on `tab`: brings the tab to the front, shows the picker and waits for your click.
- * Returns { sels, label, chars } or null when you cancelled (or the page can't be scripted).
+ * Returns { sels, label, chars }, { whole: true } when you chose the whole page, or null when you cancelled.
+ * Throws when Chrome doesn't let extensions script the page.
  */
 export async function pickElement(tab) {
   await chrome.tabs.update(tab.id, { active: true });
@@ -14,7 +16,8 @@ export async function pickElement(tab) {
 }
 
 /**
- * Runs inside the page. Must be self-contained. Resolves with { sels, label, chars } on a click, null on Esc.
+ * Runs inside the page. Must be self-contained. Resolves with { sels, label, chars } on a click, { whole: true }
+ * from the Whole page button, null on Esc or Cancel.
  * Selectors, most lasting first, each checked to find this element first on the page: an id that isn't
  * generated, a test id, an ARIA label, a path from the nearest such anchor through classes that aren't
  * generated, and a plain position path as the last resort.
@@ -33,7 +36,7 @@ export function pickInPage() {
       .bar button{font:inherit;color:#fff;background:#3b4048;border:0;border-radius:5px;padding:3px 9px;cursor:pointer}
     </style>
     <div class="box" hidden></div><div class="tag" hidden></div>
-    <div class="bar"><b>Tab Desk</b><span>Click the part to watch</span><span><kbd>↑</kbd> bigger <kbd>↓</kbd> smaller <kbd>Esc</kbd> cancel</span><button type="button">Cancel</button></div>`;
+    <div class="bar"><b>Tab Desk</b><span>Click the part to watch</span><span><kbd>↑</kbd> bigger <kbd>↓</kbd> smaller <kbd>Esc</kbd> cancel</span><button type="button" data-v="whole">Whole page</button><button type="button" data-v="cancel">Cancel</button></div>`;
     const box = root.querySelector('.box'), tag = root.querySelector('.tag'), bar = root.querySelector('.bar');
     document.documentElement.append(host);
     let cur = null;
@@ -54,13 +57,13 @@ export function pickInPage() {
       Object.assign(tag.style, { left: `${Math.max(4, r.left)}px`, top: `${r.top > 28 ? r.top - 26 : Math.min(innerHeight - 24, r.bottom + 4)}px` });
       box.hidden = tag.hidden = false;
     };
-    const finish = el => {
+    const finish = (el, whole = false) => {
       removeEventListener('mousemove', onMove, true);
       removeEventListener('keydown', onKey, true);
       for (const t of ['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup']) removeEventListener(t, block, true);
       host.remove();
       delete window.__tabDeskPick;
-      resolve(el ? { sels: selectorsFor(el), label: name(el), chars: (el.innerText || '').length } : null);
+      resolve(whole ? { whole: true } : el ? { sels: selectorsFor(el), label: name(el), chars: (el.innerText || '').length } : null);
     };
     window.__tabDeskPick = finish;
     const inBar = e => e.composedPath().includes(bar);
@@ -70,7 +73,11 @@ export function pickInPage() {
       if (el && el !== host && el !== cur && el !== document.documentElement) { trail.length = 0; show(el); }
     };
     const block = e => {
-      if (inBar(e)) { if (e.type === 'click') finish(null); e.stopPropagation(); return; }
+      if (inBar(e)) {
+        const b = e.composedPath().find(n => n.dataset?.v);
+        if (e.type === 'click' && b) finish(null, b.dataset.v === 'whole');
+        e.stopPropagation(); return;
+      }
       e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
       if (e.type === 'click' && cur) finish(cur);
     };

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_STAGES, PRESETS, cleanLanes, slug, fillTemplate, safeLink } from '../src/lib/lanes.js';
-import { stagePrompt, watchPrompt, parseVerdict, VERDICTS, WATCH_STATES } from '../src/lib/stage-ai.js';
+import { stagePrompt, parseVerdict, VERDICTS } from '../src/lib/stage-ai.js';
 
 test('every preset is a valid stage setup', () => {
   for (const [k, p] of Object.entries(PRESETS)) assert.deepEqual(cleanLanes(p.lanes), p.lanes, k);
@@ -44,22 +44,11 @@ test('the stage check asks one question with the stage rule and your history', (
   assert.doesNotMatch(user, /Status:/);
 });
 
-test('the watch check uses your words', () => {
-  const { system, user } = watchPrompt({ name: 'Pay', guide: 'CI is green', pages: [{ title: 'PR', url: 'u', text: 'All checks passed' }], previous: 'not yet' });
-  assert.match(system, /What they asked for, in their words: "CI is green"/);
-  assert.match(system, /"failed" when it ended without what they asked for/);
-  assert.match(user, /^Your answer at the last check \(the page has changed since; decide again from the page now\): not yet/);
-  // A question to the person wins over a spinner or a check still running (an agent that stopped to ask).
-  assert.match(system, /A question or request to them on the page counts as "needs_you" even when something else still runs/);
-  assert.match(system, /an agent that wrote its last message and stopped is not running, whatever icons the page chrome shows/);
-});
-
 test('verdicts are read leniently', () => {
   assert.deepEqual(parseVerdict('{"verdict":"ready","reason":"PR #212 is open."}', 'verdict', VERDICTS), { verdict: 'ready', reason: 'PR #212 is open.' });
   assert.deepEqual(parseVerdict('```json\n{"verdict": "Needs you", "reason": "Asks to approve"}\n```', 'verdict', VERDICTS), { verdict: 'needs_you', reason: 'Asks to approve' });
   assert.equal(parseVerdict('It is not_yet done', 'verdict', VERDICTS).verdict, 'not_yet');
-  assert.equal(parseVerdict('{"state":"met","reason":"Deployed"}', 'state', WATCH_STATES).state, 'met');
-  assert.equal(parseVerdict('maybe', 'state', WATCH_STATES), null);
+  assert.equal(parseVerdict('maybe', 'verdict', VERDICTS), null);
 });
 
 test('button links and text fill in tab values', () => {
@@ -70,12 +59,12 @@ test('button links and text fill in tab values', () => {
   assert.equal(safeLink('javascript:alert(1)'), null);
 });
 
-test('a tab’s page rule goes along with the watch and stage prompts, outside the page block', () => {
+test('a tab’s page rule goes along with the stage prompt, outside the page block', () => {
   const pages = [{ title: 'PR', url: 'https://github.com/a/b/pull/5', text: 'codecov failed. build passed.',
     rule: { pattern: 'github.com/*/*/pull/*', instructions: 'Read the merge box.', watch: 'Ignore the codecov check.' }, fields: 'state: Open\nci: success' }];
-  const { system, user } = watchPrompt({ name: 'Pay', guide: 'CI is green', pages });
+  const { system, user } = stagePrompt({ name: 'Pay', stage: { label: 'Build', who: 'agent', exit: 'CI is green' }, next: 'Review', pages });
   assert.match(system, /follow it, for example what to ignore/);
-  assert.match(user, /Your page rule for this tab \(github\.com\/\*\/\*\/pull\/\*\), follow it:\n<rule>\nRead the merge box\.\n<\/rule>\nWhen watching or checking this page: Ignore the codecov check\./);
+  assert.match(user, /Your page rule for this tab \(github\.com\/\*\/\*\/pull\/\*\), follow it:\n<rule>\nRead the merge box\.\n<\/rule>\nWhen checking this page: Ignore the codecov check\./);
   assert.match(user, /Page fields \(read from the page by code, trust these\):\nstate: Open\nci: success/);
   assert.ok(user.indexOf('Ignore the codecov') < user.indexOf('<page>'), 'the rule sits outside the untrusted page block');
   const only = stagePrompt({ name: 'Pay', stage: { label: 'Build', who: 'agent', exit: 'Green' }, next: 'Review', pages: [{ ...pages[0], text: '', fieldsOnly: true }] }).user;
