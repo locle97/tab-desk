@@ -5,8 +5,6 @@
 import { lanesPanelHtml, wireLanes } from './lanes-ui.js';
 import { currentLanes } from './lib/board.js';
 import { LANES_KEY } from './lib/lanes.js';
-import { presetsPanelHtml, wirePresets } from './watch-presets-ui.js';
-import { loadPresets, savePresets } from './lib/watch.js';
 import { agentsPanelHtml, wireAgents, botIcon } from './agents-ui.js';
 import { loadAgents, saveAgents } from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
@@ -23,7 +21,7 @@ import { JEV_ORIGINS, JEV_KEY_PAGE, JEV_MIN_CONFIDENCE } from './lib/jev.js';
 const EFFORT_LABEL = { low: 'Low: fastest, cheapest', medium: 'Medium (default)', high: 'High: more careful', xhigh: 'Extra high', max: 'Max: most careful, slowest' };
 /** A select for Claude's effort level. */
 const effortField = (id, value, label) => `<label class="ai-field"><span>${label}</span><select id="${id}">${CLAUDE_EFFORTS.map(e => `<option value="${e}"${e === value ? ' selected' : ''}>${EFFORT_LABEL[e]}</option>`).join('')}</select></label>`;
-const EFFORT_HINT = 'How much Claude thinks before it answers. Higher effort makes watch and stage checks more reliable on tricky pages, but each call takes longer and uses more tokens.';
+const EFFORT_HINT = 'How much Claude thinks before it answers. Higher effort makes stage checks more reliable on tricky pages, but each call takes longer and uses more tokens.';
 
 const ORIGINS = { gemini: ['https://generativelanguage.googleapis.com/*'], claude: ['https://api.anthropic.com/*'] };
 const KEY_PAGE = { gemini: 'https://aistudio.google.com/apikey', claude: 'https://platform.claude.com/settings/keys' };
@@ -933,7 +931,7 @@ function ruleRow(r = { pattern: '', instructions: '' }) {
     <details class="ai-fields"${hasFields ? ' open' : ''}>
       <summary class="ai-small">Page fields${hasFields ? '' : ' <span class="ai-muted">(optional)</span>'}</summary>
       <div class="ai-label-row"><label class="ai-small ai-muted">Fields</label>${info('page fields')}</div>
-      ${hint('Read these values from the page by code. Summaries, watchers and stage checks get them first, as facts to trust; a watcher can also read only these. Leave empty to send just the page text to the AI.')}
+      ${hint('Read these values from the page by code. Summaries and stage checks get them first, as facts to trust; a stage check can also read only these. Leave empty to send just the page text to the AI.')}
       <textarea class="ai-rule-fields mono" rows="${rowsFor(r.fields)}" maxlength="${MAX_INSTRUCTIONS}" spellcheck="false" placeholder="${esc(FIELDS_HINT)}" aria-label="Page fields">${esc(r.fields || '')}</textarea>
       <div class="ai-rule-actions">
         <button class="btn sm" data-m="ftest" type="button" title="Read these fields from a matching open tab">Test on an open tab</button>
@@ -943,11 +941,11 @@ function ruleRow(r = { pattern: '', instructions: '' }) {
     </details>
     <details class="ai-watch"${r.watch || r.watchRead || r.pick ? ' open' : ''}>
       <summary class="ai-small">Watching and stage checks${r.watch || r.watchRead || r.pick ? '' : ' <span class="ai-muted">(optional)</span>'}</summary>
-      ${hint('Watchers and “ready for the next stage” checks always get this rule’s instructions and page fields. Add words just for them here.')}
-      <textarea class="ai-rule-watch" rows="${rowsFor(r.watch)}" maxlength="${MAX_INSTRUCTIONS}" placeholder="For example: Ignore the codecov and Vercel preview checks. A check that is skipped counts as passed. Only the Status field decides whether the run finished." aria-label="Words for watchers and stage checks">${esc(r.watch || '')}</textarea>
-      <label class="ai-check ai-small"><input type="checkbox" class="ai-rule-wread" ${r.watchRead === 'fields' ? 'checked' : ''}><span>Read only the page fields, not the page text (needs page fields above). The AI is asked only when a field changes.</span></label>
+      ${hint('“Ready for the next stage” checks always get this rule’s instructions and page fields. Add words just for them here. A part picked for watchers reads only that part of these pages.')}
+      <textarea class="ai-rule-watch" rows="${rowsFor(r.watch)}" maxlength="${MAX_INSTRUCTIONS}" placeholder="For example: Ignore the codecov and Vercel preview checks. A check that is skipped counts as passed. Only the Status field decides whether the run finished." aria-label="Words for stage checks">${esc(r.watch || '')}</textarea>
+      <label class="ai-check ai-small"><input type="checkbox" class="ai-rule-wread" ${r.watchRead === 'fields' ? 'checked' : ''}><span>Stage checks read only the page fields, not the page text (needs page fields above). The AI is asked only when a field changes.</span></label>
       <input type="hidden" class="ai-rule-pick" value="${esc(r.pick ? JSON.stringify(r.pick) : '')}">
-      <div class="ai-rule-pickline ai-small"${r.pick ? '' : ' hidden'}>Watchers read only this part of these pages: <b>${esc(r.pick?.label || '')}</b> <span class="ai-muted">(picked in a Watch sheet)</span> <button class="link ai-small" data-m="rpickdel" type="button">Remove</button></div>
+      <div class="ai-rule-pickline ai-small"${r.pick ? '' : ' hidden'}>Watchers read only this part of these pages: <b>${esc(r.pick?.label || '')}</b> <span class="ai-muted">(picked when watching)</span> <button class="link ai-small" data-m="rpickdel" type="button">Remove</button></div>
     </details>
   </div>`;
 }
@@ -1022,7 +1020,6 @@ export async function openAiSettings(opts = {}) {
   const os = /Win/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'win' : /Mac/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'mac' : 'linux';
   const saved = await AI.insightCount();
   const strip = await getTabStrip();
-  const watchPresets = await loadPresets().catch(() => []);
   const agentDefs = await loadAgents().catch(() => []);
   const groupRows = Object.entries(s.groups);
   const rules = [...s.rules];
@@ -1100,9 +1097,9 @@ export async function openAiSettings(opts = {}) {
       <label class="ai-check"><input type="checkbox" id="aiPrBadges" ${s.prBadges ? 'checked' : ''}><span>Show badges for pull requests and Actions runs in a group</span></label>
       <p class="ai-muted ai-small ai-indent">Any tab on a GitHub pull request gives its group a badge: CI, new Sonar issues (from SonarCloud or SonarQube’s check on the PR) and unresolved review comments. gh reads each PR every few minutes, and soon after CI finishes. A tab on an Actions run gets a badge for that run (its jobs and the failed step); a tab on a workflow page, for its latest run. Without gh, a badge shows CI from the tab.</p>
 
-      <h3>Watch and stage checks</h3>
-      ${radio('aiJudge', 'ai', s.watchJudge, 'Your AI engine decides', 'Every watch check, and every “Ready for …” stage check, where the page changed asks your engine, and why.')}
-      ${radio('aiJudge', 'jev', s.watchJudge, 'Jev classifies, your AI engine explains', `TypeSafe’s Jev decides first, fast and cheap: done (or ready for the next stage), failed, needs you or not yet. It does this for watchers and for the “Ready for …” stage checks. “Not yet” costs no AI call. Only when it’s decided does your engine write the one-sentence reason. When Jev is less sure than the threshold below, or fails, your engine decides as before.`)}
+      <h3>Stage checks</h3>
+      ${radio('aiJudge', 'ai', s.watchJudge, 'Your AI engine decides', 'Every “Ready for …” stage check where the pages changed asks your engine, and why.')}
+      ${radio('aiJudge', 'jev', s.watchJudge, 'Jev classifies, your AI engine explains', `TypeSafe’s Jev decides each “Ready for …” stage check first, fast and cheap: ready, needs you or not yet. “Not yet” costs no AI call. Only when it’s decided does your engine write the one-sentence reason. When Jev is less sure than the threshold below, or fails, your engine decides as before.`)}
       <div class="ai-jev" ${s.watchJudge === 'jev' ? '' : 'hidden'}>
       <label class="ai-field ai-every"><span>Trust Jev from (% sure)</span><input id="aiJevConf" type="number" min="0" max="100" step="5" value="${s.jevConfidence}" inputmode="numeric"></label>
       <div class="ai-muted ai-small">Higher sends more checks to your AI engine (more accurate, costs more). Lower trusts Jev more often (cheaper). Default ${Math.round(JEV_MIN_CONFIDENCE * 100)}%.</div>
@@ -1111,7 +1108,7 @@ export async function openAiSettings(opts = {}) {
         <button class="btn sm" id="jevShow" type="button">Show</button>
         <button class="btn sm" id="jevTest" type="button">Test</button>
       </div>
-      <div class="ai-muted ai-small" id="jevMsg">Get a key at <a href="${JEV_KEY_PAGE}" target="_blank" rel="noopener">the TypeSafe console</a>. It’s stored unencrypted in this Chrome profile only. With Jev on, the page text of watched tabs, and of tasks being stage-checked, is sent to TypeSafe on each check where it changed (about $0.04 per million tokens).</div>
+      <div class="ai-muted ai-small" id="jevMsg">Get a key at <a href="${JEV_KEY_PAGE}" target="_blank" rel="noopener">the TypeSafe console</a>. It’s stored unencrypted in this Chrome profile only. With Jev on, the page text of tasks being stage-checked is sent to TypeSafe on each check where it changed (about $0.04 per million tokens).</div>
       </div>
 
       <h3>Privacy</h3>
@@ -1123,7 +1120,6 @@ export async function openAiSettings(opts = {}) {
 
       <section class="settings-panel" role="tabpanel" id="setPanel-board" aria-labelledby="setTab-board" ${tab === 'board' ? '' : 'hidden'}>
       ${lanesPanelHtml(esc)}
-      ${presetsPanelHtml()}
       </section>
 
       <section class="settings-panel" role="tabpanel" id="setPanel-agents" aria-labelledby="setTab-agents" ${tab === 'agents' ? '' : 'hidden'}>
@@ -1213,7 +1209,6 @@ export async function openAiSettings(opts = {}) {
       };
     });
     const lanesEd = wireLanes(box, currentLanes(), { esc, toast: ctx.toast });
-    const presetsEd = wirePresets(box, watchPresets, { esc, toast: ctx.toast });
     const agentsEd = wireAgents(box, agentDefs, { esc, toast: ctx.toast });
     const removedGroups = new Set();
     const wireRule = el => {
@@ -1352,8 +1347,6 @@ export async function openAiSettings(opts = {}) {
     $b('[data-m=ok]').onclick = async () => {
       const lanesOut = lanesEd.collect();
       if (lanesOut.error) { ctx.toast(esc(lanesOut.error)); return; }
-      const presetsOut = presetsEd.collect();
-      if (presetsOut.error) { ctx.toast(esc(presetsOut.error)); return; }
       const agentsOut = agentsEd.collect();
       if (agentsOut.error) { ctx.toast(esc(agentsOut.error)); return; }
       // Agents run through the Claude Code helper: ask for native messaging inside the click.
@@ -1407,12 +1400,11 @@ export async function openAiSettings(opts = {}) {
         await AI.setApiKey(newKeys[c], c);
         if (!newKeys[c] && keys[c]) chrome.permissions.remove({ origins: ORIGINS[c] }).catch(() => {});
       }
-      if (judge === 'jev' && !newJev) { ctx.toast('Jev needs an API key from the TypeSafe console. Your AI engine decides watch and stage checks until you add one.'); }
+      if (judge === 'jev' && !newJev) { ctx.toast('Jev needs an API key from the TypeSafe console. Your AI engine decides stage checks until you add one.'); }
       if (newJev !== jevKey) await AI.setJevKey(newJev);
       await saveTabStrip({ collapseOthers: $b('#stripCollapseOthers').checked });
       // Every Tab Desk page applies the new lanes when this is stored (board-ui.js loadLanes).
       if (lanesEd.changed()) await chrome.storage.local.set({ [LANES_KEY]: lanesOut.lanes });
-      if (presetsEd.changed()) await savePresets(presetsOut.presets);
       if (agentsEd.changed()) await saveAgents(agentsOut.agents);
       await AI.saveSettings({
         enabled: $b('#aiEnabled').checked,

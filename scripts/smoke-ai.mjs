@@ -738,7 +738,7 @@ try {
   await page.click('[data-m=ok]');
   await page.waitForFunction(() => /Page fields, line 1/.test(document.querySelector('.toast')?.textContent || ''));
   await fr.locator('.ai-rule-fields').fill('viewer: meta[name="user-login"] @content\nstate: .State\nassignee: label: Assignee\nmissing: .nope');
-  // Words for watchers and stage checks, and reading only the fields.
+  // Words for stage checks, and reading only the fields.
   await fr.locator('.ai-watch > summary').click();
   await fr.locator('.ai-rule-watch').fill('Ignore the codecov check.');
   await fr.locator('.ai-rule-wread').check();
@@ -758,21 +758,22 @@ try {
   f = await page.evaluate(() => window.__ai.fetches.at(-1));
   assert.match(f.body.contents[0].parts[0].text, /Page fields \(read from the page by code, trust these\):\nviewer: me-user\nstate: Open\nassignee: me-user/);
   assert.match(await page.getAttribute('.tab:has-text("/issue/7") .ai-sum', 'title'), /state: Open · assignee: me-user/, 'the fields are the facts');
-  step('page fields on any site: Test shows each value; the AI gets them first; a rule saves words for watchers and fields-only reading');
+  step('page fields on any site: Test shows each value; the AI gets them first; a rule saves words for stage checks and fields-only reading');
 
-  // A watcher on that page follows the rule: its words, its fields, and no page text.
-  const wText = await page.evaluate(async u => {
+  // A stage check on that page follows the rule: its words, its fields, and no page text.
+  // The test engines don't answer the stage question; only the prompt matters here.
+  const stagePromptFor = (url, name = 'Issue') => page.evaluate(async ({ url, name }) => {
     const AI = await import('./lib/ai.js');
-    const [t] = await chrome.tabs.query({ url: u });
-    // The test engines don't answer the watch question; only the prompt matters here.
-    await AI.watchCheck({ name: 'Issue', guide: 'The issue is closed.', tabs: [t] }).catch(() => {});
-    return (await window.tabDeskAiLog()).findLast(e => e.kind === 'watch')?.user || '';
-  }, U('/issue/7'));
-  assert.match(wText, /When watching or checking this page: Ignore the codecov check\./);
+    const tabs = await chrome.tabs.query({ url });
+    await AI.stageCheck({ name, tabs }, { stage: { label: 'Build', who: 'you', exit: 'It is finished.' }, next: 'Review' }).catch(() => {});
+    return (await window.tabDeskAiLog()).findLast(e => e.kind === 'stage')?.user || '';
+  }, { url, name });
+  const wText = await stagePromptFor(U('/issue/7'));
+  assert.match(wText, /When checking this page: Ignore the codecov check\./);
   assert.match(wText, /Page fields \(read from the page by code, trust these\):\nviewer: me-user\nstate: Open/);
   assert.match(wText, /\(not read: your rule says to use only the page fields above\)/);
   assert.doesNotMatch(wText, /Long discussion/, 'the page text is left out');
-  step('a watcher follows the page rule: its watch words, fresh page fields, and only the fields when the rule says so');
+  step('a stage check follows the page rule: its words, fresh page fields, and only the fields when the rule says so');
 
   // Test gh in Settings checks the helper can run the GitHub CLI; a watched pull request is still read from the page.
   await ctx.route('https://github.com/**', r => r.fulfill({ contentType: 'text/html', body: '<title>Fix login · Pull Request #42</title><p>FAKE-GH-PAGE text from the page</p>' }));
@@ -786,18 +787,13 @@ try {
   await page.waitForFunction(() => /Ready\. gh version 9\.9\.9/.test(document.querySelector('#ghMsg')?.textContent || ''), null, { timeout: 20000 });
   if (SHOTS) { await page.locator('#ghTest').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'ai-settings-gh.png') }); }
   await page.click('[data-m=cancel]');
-  const ghText = await page.evaluate(async () => {
-    const AI = await import('./lib/ai.js');
-    const [t] = await chrome.tabs.query({ url: 'https://github.com/acme/web/pull/42' });
-    await AI.watchCheck({ name: 'Login', guide: 'All checks pass.', tabs: [t] }).catch(() => {});
-    return (await window.tabDeskAiLog()).findLast(e => e.kind === 'watch')?.user || '';
-  });
-  assert.match(ghText, /FAKE-GH-PAGE/, 'the watcher reads the pull request page');
-  assert.doesNotMatch(ghText, /<github>|Fix login from gh/, 'gh is not asked for watch checks');
+  const ghText = await stagePromptFor('https://github.com/acme/web/pull/42', 'Login');
+  assert.match(ghText, /FAKE-GH-PAGE/, 'the stage check reads the pull request page');
+  assert.doesNotMatch(ghText, /<github>|Fix login from gh/, 'gh is not asked for stage checks');
   await prPage.close();
-  step('Test gh in Settings reaches the GitHub CLI through the helper; a watched GitHub pull request is read from the page');
+  step('Test gh in Settings reaches the GitHub CLI through the helper; a GitHub pull request is read from the page');
 
-  // Jev classifies watch checks; the AI engine only writes the reason once a state is decided.
+  // Jev classifies stage checks; the AI engine only writes the reason once a verdict is decided.
   await page.click('#settingsBtn');
   await page.click('[role=tab][data-tab=general]');
   await page.check('input[name=aiJudge][value=jev]');
@@ -821,33 +817,7 @@ try {
   const jevPages = [];
   for (const p of ['/jev/waiting', '/jev/JEV-DONE', '/jev/JEV-UNSURE']) { const pg = await ctx.newPage(); await pg.goto(U(p)); jevPages.push(pg); }
   await page.bringToFront();
-  const jevWatch = u => page.evaluate(async url => {
-    const AI = await import('./lib/ai.js');
-    const [t] = await chrome.tabs.query({ url });
-    await window.tabDeskAiLog.clear();
-    const r = await AI.watchCheck({ name: 'Deploy', guide: 'The deploy is live.', tabs: [t] }).catch(e => ({ error: e.message }));
-    return { r, kinds: (await window.tabDeskAiLog()).map(e => e.kind) };
-  }, u);
-  let jr = await jevWatch(U('/jev/waiting'));
-  assert.deepEqual([jr.r.state, jr.r.engine, jr.r.reason], ['not_yet', 'jev', 'Not yet (Jev, 90% sure).']);
-  assert.deepEqual(jr.kinds, ['watch-jev'], '“not yet” costs no AI call');
-  let jf = await page.evaluate(() => window.__ai.fetches.findLast(f => f.url.startsWith('https://api.typesafe.ai/')));
-  assert.equal(jf.url, 'https://api.typesafe.ai/v1/systemone');
-  assert.equal(jf.headers.authorization, 'Bearer jev-test-key');
-  assert.equal(jf.body.model, 'jev-latest');
-  assert.deepEqual(Object.keys(jf.body.questions.state.criteria), ['met', 'not_yet', 'needs_you', 'failed']);
-  assert.match(jf.body.questions.state.instructions, /The deploy is live\./);
-  assert.match(jf.body.state, /purple-otter/, 'Jev reads the page text');
-  jr = await jevWatch(U('/jev/JEV-DONE'));
-  assert.deepEqual([jr.r.state, jr.r.engine], ['met', 'jev']);
-  assert.deepEqual(jr.kinds, ['watch-jev', 'watch-reason'], 'a decided state gets its reason from the AI engine');
-  assert.ok(jr.r.reason.length > 0);
-  const rf = await page.evaluate(() => window.__ai.fetches.at(-1));
-  assert.match(rf.url, /generativelanguage/);
-  assert.match(rf.body.systemInstruction.parts[0].text, /It has been decided that what they asked for has happened/);
-  jr = await jevWatch(U('/jev/JEV-UNSURE'));
-  assert.deepEqual(jr.kinds, ['watch-jev', 'watch'], 'when Jev isn’t sure, the AI engine decides as before');
-  // The "Ready for …" stage check uses Jev the same way, and an unchanged task makes no call at all.
+  // An unchanged task makes no call at all.
   const jevStage = (u, last = null) => page.evaluate(async ({ url, last }) => {
     const AI = await import('./lib/ai.js');
     const tabs = await chrome.tabs.query({ url });
@@ -858,14 +828,19 @@ try {
   let js = await jevStage(U('/jev/waiting'));
   assert.deepEqual([js.r.verdict, js.r.engine, js.r.reason], ['not_yet', 'jev', 'Not yet (Jev, 90% sure).']);
   assert.deepEqual(js.kinds, ['stage-jev'], 'a stage check Jev calls “not yet” costs no AI call');
-  jf = await page.evaluate(() => window.__ai.fetches.findLast(f => f.url.startsWith('https://api.typesafe.ai/')));
+  const jf = await page.evaluate(() => window.__ai.fetches.findLast(f => f.url.startsWith('https://api.typesafe.ai/')));
   assert.deepEqual(Object.keys(jf.body.questions.verdict.criteria), ['ready', 'not_yet', 'needs_you']);
   assert.match(jf.body.questions.verdict.instructions, /stage "Build".*"Review" when: The deploy is live\./);
+  assert.equal(jf.url, 'https://api.typesafe.ai/v1/systemone');
+  assert.equal(jf.headers.authorization, 'Bearer jev-test-key');
+  assert.equal(jf.body.model, 'jev-latest');
+  assert.match(jf.body.state, /purple-otter/, 'Jev reads the page text');
   const again = await jevStage(U('/jev/waiting'), js.r);
   assert.deepEqual([again.r.verdict, again.r.unchanged, again.kinds], ['not_yet', true, []], 'an unchanged task keeps its answer with no call');
   js = await jevStage(U('/jev/JEV-DONE'));
   assert.deepEqual([js.r.verdict, js.r.engine], ['ready', 'jev']);
-  assert.deepEqual(js.kinds, ['stage-jev', 'stage-reason']);
+  assert.deepEqual(js.kinds, ['stage-jev', 'stage-reason'], 'a decided verdict gets its reason from the AI engine');
+  assert.match((await page.evaluate(() => window.__ai.fetches.at(-1))).url, /generativelanguage/);
   js = await jevStage(U('/jev/JEV-UNSURE'));
   assert.deepEqual(js.kinds, ['stage-jev', 'stage']);
   for (const pg of jevPages) await pg.close();
@@ -876,15 +851,15 @@ try {
   await page.click('[role=tab][data-tab=general]');
   await page.check('input[name=aiJudge][value=ai]');
   await page.click('[data-m=ok]');
-  step('Jev classifies watch and stage checks (an unchanged task makes no call): “not yet” costs no AI call, a decided state gets its reason from the AI, an unsure one goes to the AI; Test and Usage');
+  step('Jev classifies stage checks (an unchanged task makes no call): “not yet” costs no AI call, a decided verdict gets its reason from the AI, an unsure one goes to the AI; Test and Usage');
 
-  // How a watcher reads a tab: built-in readers, what changed since the last answer, and a picked part.
-  const promptFor = (url, extra = {}) => page.evaluate(async ({ url, extra }) => {
+  // How a tab is read: built-in readers (stage checks and watchers), and a picked part (watchers).
+  const promptFor = url => stagePromptFor(url, 'Read');
+  const changeRead = (url, pick = null) => page.evaluate(async ({ url, pick }) => {
     const AI = await import('./lib/ai.js');
     const [t] = await chrome.tabs.query({ url });
-    await AI.watchCheck({ name: 'Read', guide: 'It finished.', tabs: [t], ...extra }).catch(() => {});
-    return (await window.tabDeskAiLog()).findLast(e => e.kind === 'watch')?.user || '';
-  }, { url, extra });
+    return AI.changeRead(t, { pick });
+  }, { url, pick });
   await ctx.route('https://claude.ai/**', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: `<title>Fix retries · Claude Code</title><main><p>CONVERSATION-START the first message</p>${Array.from({ length: 120 }, (_, i) => `<p>Earlier turn ${i} ${'lorem ipsum '.repeat(12)}</p>`).join('')}<p>LAST-MESSAGE: Done. Opened PR #212.</p><form><textarea>DRAFT-IN-COMPOSER</textarea></form><button aria-label="Stop response">■</button></main>` }));
   await ctx.route('https://github.com/acme/web/pull/77', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: `<title>Add retries · Pull Request #77</title><main><div id="partial-discussion-header"><h1>PR-HEADER Add retries</h1><span class="State">Open</span></div>${Array.from({ length: 10 }, (_, i) => `<div class="js-timeline-item"><p>TIMELINE-${i} comment ${'words '.repeat(20)}</p></div>`).join('')}<div id="partial-pull-merging"><h3 class="status-heading">MERGEBOX Some checks were not successful</h3></div><div class="sidebar-junk">SIDEBAR-NOISE</div></main>` }));
   const readPages = [];
@@ -900,16 +875,12 @@ try {
   assert.match(prRead, /Read with the GitHub pull request reader/);
   assert.match(prRead, /PR-HEADER[\s\S]*TIMELINE-9[\s\S]*MERGEBOX/);
   assert.doesNotMatch(prRead, /TIMELINE-3\b|SIDEBAR-NOISE/, 'only the newest activity, no sidebar');
-  // What changed since the last answer.
-  const deployBefore = await page.evaluate(async u => { const AI = await import('./lib/ai.js'); const [t] = await chrome.tabs.query({ url: u }); return (await AI.extractTab(t, { access: true })).text; }, U('/deploy'));
+  step('stage checks read agent chats and GitHub pull requests with built-in readers');
+
+  // Pick a part of the page: the picker on the tab, then the watcher reads only that part.
   deployStatus = 'Ready';
   await readPages[2].reload();
   await page.bringToFront();
-  const changed = await promptFor(U('/deploy'), { snap: deployBefore });
-  assert.match(changed, /<changes>\nNew or changed lines:\n\+ Ready on production\nLines that are gone:\n- Building on production\n<\/changes>/);
-  step('watchers read agent chats and GitHub pull requests with built-in readers, and get what changed since the last answer');
-
-  // Pick a part of the page: the picker on the tab, then the watcher reads only that part.
   await page.evaluate(async u => {
     const P = await import('./lib/picker.js');
     const [t] = await chrome.tabs.query({ url: u });
@@ -928,27 +899,26 @@ try {
   assert.match(picked.label, /^section: “Status Ready on production”/);
   assert.equal(await dp.$('tab-desk-picker'), null, 'the picker is gone');
   await page.bringToFront();
-  const pickRead = await promptFor(U('/deploy'), { pick: picked });
-  assert.match(pickRead, /Only the part of the page the person picked to watch \(section: “Status Ready on production”\) was read\./);
-  assert.match(pickRead, /<page>\nStatus\nReady on production\n*<\/page>/);
-  assert.doesNotMatch(pickRead, /LOG-LINE/);
+  const pickRead = await changeRead(U('/deploy'), picked);
+  assert.equal(pickRead.read, 'picked');
+  assert.match(pickRead.text, /^Status\nReady on production\n*$/);
+  assert.doesNotMatch(pickRead.text, /LOG-LINE/);
   deployStatus = '';
   await dp.reload();
   await page.bringToFront();
-  const lostRead = await promptFor(U('/deploy'), { pick: picked });
-  assert.match(lostRead, /isn’t on the page now, so the whole page was read/);
-  assert.match(lostRead, /LOG-LINE 39/);
+  const lostRead = await changeRead(U('/deploy'), picked);
+  assert.deepEqual(lostRead, { pickLost: 'section: “Status Ready on production”' }, 'nothing is compared while the part is gone');
   deployStatus = 'Ready';
   await dp.reload();
-  step('the element picker: point, widen with ↑, click; the watcher then reads only that part, and the whole page when it is gone');
+  step('the element picker: point, widen with ↑, click; the watcher then reads only that part, and nothing while it is gone');
 
   // A change watcher (no AI) on the picked part: the first check is the baseline, a change notifies.
   {
-    const run = () => page.evaluate(async id => { const W = await import('./lib/watch.js'); await W.runCheck(id, { notifyFn: async (w, t, m) => { window.__note = [t, m]; }, check: async () => { throw new Error('no AI call'); } }); return (await chrome.storage.local.get('watchers')).watchers.find(x => x.id === id); }, chId);
+    const run = () => page.evaluate(async id => { const W = await import('./lib/watch.js'); await W.runCheck(id, { notifyFn: async (w, t, m) => { window.__note = [t, m]; } }); return (await chrome.storage.local.get('watchers')).watchers.find(x => x.id === id); }, chId);
     const chId = await page.evaluate(async ({ u, pick }) => {
       const W = await import('./lib/watch.js');
       const [t] = await chrome.tabs.query({ url: u });
-      return (await W.startWatcher({ group: 'Deploy change', tabId: t.id, url: t.url, mode: 'change', pick, every: 60 })).id;
+      return (await W.startWatcher({ group: 'Deploy change', tabId: t.id, url: t.url, pick, every: 60 })).id;
     }, { u: U('/deploy'), pick: picked });
     let w = await run();
     assert.deepEqual([w.state, w.read, w.reason], ['on', 'picked', 'Watching for a change.'], JSON.stringify(w));
@@ -967,9 +937,9 @@ try {
     await dp.reload();
     await page.bringToFront();
   }
-  step('a change watcher (no AI) reads the picked part of the real page and notifies with what changed');
+  step('a watcher (no AI) reads the picked part of the real page and notifies with what changed');
 
-  // The Watch sheet: pick a part of the page, keep it for pages like this one.
+  // Watch: pick a part of the page and it's watched; the sheet can pick again and keep it for pages like this one.
   await page.evaluate(async u => {
     const [t] = await chrome.tabs.query({ url: u });
     const g = await chrome.tabs.group({ tabIds: [t.id] });
@@ -981,10 +951,13 @@ try {
   await page.click('.b-row:has-text("Deploy web") .b-main');
   await page.hover('.b-detail .b-tabrow:first-child');
   await page.click('.b-detail .b-tabrow:first-child [data-act=b-watch]');
+  await dp.waitForSelector('tab-desk-picker');
+  await dp.click('tab-desk-picker >> button:has-text("Whole page")');
+  await page.bringToFront();
+  await page.waitForSelector('.toast:has-text("Watching the page")');
+  await page.click('.toast button:has-text("Options")');
   await page.waitForSelector('#wRead [data-rd=pick]');
-  assert.match(await page.textContent('#wRead'), /The whole page, with what changed since the last check\./);
-  await page.click('#wMode [data-v=ai]');
-  await page.click('.w-chip:has-text("Deploy is live")');
+  assert.match(await page.textContent('#wRead'), /The whole page\./);
   await page.click('#wRead [data-rd=pick]');
   await dp.waitForSelector('tab-desk-picker');
   await dp.hover('.status-card');
@@ -997,6 +970,7 @@ try {
   await page.check('#wPickRule');
   await page.click('[data-m=ok]');
   await page.waitForFunction(async () => (await chrome.storage.local.get('watchers')).watchers?.some(w => w.group === 'Deploy web' && w.pick));
+  assert.equal((await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.filter(w => w.group === 'Deploy web'))).length, 1, 'Update replaced the quick watcher');
   const savedW = await page.evaluate(async () => ({ w: (await chrome.storage.local.get('watchers')).watchers.find(w => w.group === 'Deploy web'), rules: (await chrome.storage.local.get('aiSettings')).aiSettings.rules }));
   assert.equal(savedW.w.pick.label, 'section: “Status Ready on production”');
   assert.equal(savedW.rules.find(r => r.pattern === `localhost:${port}/deploy`)?.pick?.label, 'section: “Status Ready on production”');
@@ -1011,7 +985,7 @@ try {
   await page.click('[data-m=ok]');
   assert.ok((await page.evaluate(async () => (await chrome.storage.local.get('aiSettings')).aiSettings.rules)).some(r => r.pick), 'saving Settings keeps the picked part');
   for (const pg of readPages) await pg.close();
-  step('the Watch sheet picks a part of the page and can keep it on the page rule for pages like it; Settings shows it and keeps it');
+  step('Watch with the whole page from the picker, then Options: the sheet picks a part and can keep it on the page rule for pages like it; Settings shows it and keeps it');
 
   // Turning AI off hides lines and buttons.
   await page.click('#settingsBtn');
