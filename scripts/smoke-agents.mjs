@@ -133,8 +133,8 @@ try {
   await page.dispatchEvent('#agFolder', 'change');
   await page.waitForFunction(() => /acme\/payments/.test(document.querySelector('#agFolderMsg').textContent));
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'delegate-sheet.png') });
-  assert.equal(await page.isChecked('#agWorktree'), false, 'the worktree is off until you tick it');
-  await page.check('#agWorktree');
+  assert.equal(await page.locator('#agWorktree').count(), 0, 'no worktree option');
+  assert.equal(await page.isHidden('#agShared'), true, 'no other agent works in the folder');
   await page.click('[data-m=ok]');
   await page.waitForSelector('.ag-run');
   step('Delegate sheet: agent, task, the PR and run from the tabs, folder checked against the PR’s repo');
@@ -150,15 +150,16 @@ try {
   if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-needs-you.png') });
   let run = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns[0];
   assert.equal(run.status, 'needs_you');
-  assert.equal(run.branch, `tabdesk/${run.id}`);
-  assert.ok(existsSync(join(run.worktree, 'retry.ts')), 'the worktree starts from the PR’s branch');
-  assert.ok(existsSync(join(run.worktree, 'notes.txt')) && !existsSync(join(repo, 'notes.txt')), 'it worked in the worktree, not your checkout');
+  assert.ok(!run.worktree, 'no worktree');
+  assert.equal(run.cwd, repo);
+  assert.ok(existsSync(join(repo, 'notes.txt')), 'it worked right in the folder');
   const sys = readFileSync(join(agentsDir, run.id, 'system.txt'), 'utf8');
   assert.match(sys, /You fix failing CI/);
+  assert.match(sys, /git checkout fix\/webhook-retry/);
   assert.match(sys, /git push origin HEAD:fix\/webhook-retry/);
   const prompt = readFileSync(join(agentsDir, run.id, 'prompt.txt'), 'utf8');
   assert.match(prompt, /Pull request #139 in acme\/payments/);
-  step('a question ends the run as Needs you, in its own worktree on the PR’s branch');
+  step('a question ends the run as Needs you, right in the folder, told the PR’s branch');
 
   /* Reply: the same session continues. */
   await page.fill(`#agReply-${run.id}`, 'Skip the e2e run, push, and let CI check it.');
@@ -177,9 +178,9 @@ try {
   await page.click('.ag-run [data-act=ag-dismiss]');
   await page.waitForFunction(() => /Dismissed/.test(document.querySelector('.toast')?.textContent || ''));
   assert.equal(await page.locator('.ag-run').count(), 0);
-  step('Open in terminal copies the resume command; Dismiss forgets the run and keeps a worktree with changes');
+  step('Open in terminal copies the resume command; Dismiss forgets the run');
 
-  /* Several agents on one task at once. The first works right in the folder; the second gets its own worktree by default. */
+  /* Several agents on one task at once, in one folder: the sheet says so, and the second is told who else works there. */
   await page.click('.b-row:has-text("Incident 4821") [data-act=ag-delegate]');
   await page.waitForSelector('.ag-sheet');
   assert.equal(await page.locator('.ag-also').count(), 0, 'nothing else works on it yet');
@@ -189,11 +190,12 @@ try {
   await page.click('.b-row:has-text("Incident 4821") [data-act=ag-delegate]');
   await page.waitForSelector('.ag-sheet');
   assert.match(await page.textContent('.ag-also'), /CI fixer is already working on this task/);
-  assert.ok(await page.isChecked('#agWorktree'), 'its own worktree, since CI fixer works right in the folder');
-  assert.match(await page.textContent('#agWtWhy'), /CI fixer is working in this folder/);
+  assert.match(await page.textContent('#agShared'), /CI fixer is working in this folder too/, 'CI fixer’s own folder');
   await page.click('.ag-pick:has-text("Investigator")');
   await page.fill('#agFolder', repo);
+  assert.match(await page.textContent('#agShared'), /CI fixer is working in this folder too/);
   await page.fill('#agTask', 'Find out why the e2e job is slow.');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'delegate-shared-folder.png') });
   await page.click('[data-m=ok]');
   await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-run').length === 2);
   assert.match(await page.textContent('.b-row:has-text("Incident 4821") .ag-chip'), /· \+1 \(1 working\)/);
@@ -201,9 +203,9 @@ try {
   if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-two-agents.png') });
   const both = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns;
   assert.equal(both.length, 2);
-  assert.equal(both.find(x => x.name === 'Investigator').worktree ? 1 : 0, 1, 'the second has a worktree');
-  assert.equal(both.find(x => x.name === 'CI fixer').worktree, '', 'the first works in the folder');
-  step('two agents work on one task at once; the second gets its own worktree');
+  assert.ok(both.every(x => x.cwd === repo && !x.worktree), 'both work right in the folder');
+  assert.match(readFileSync(join(agentsDir, both.find(x => x.name === 'Investigator').id, 'system.txt'), 'utf8'), /Other agents \(CI fixer\) are working in this same folder/);
+  step('two agents work on one task at once in one folder; the sheet warns and the second is told');
 
   await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-ask').length === 2, null, { timeout: 40000 });
   assert.equal(await page.locator('.ag-run.folded').count(), 0, 'both need you, so both stay open');
@@ -215,7 +217,7 @@ try {
   if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-two-done.png') });
   step('settled runs fold and open on a click');
 
-  /* Quick delegate from the right-click menu: Babysit this PR starts at once in the repo's folder, in its own worktree on the PR's branch. */
+  /* Quick delegate from the right-click menu: Babysit this PR starts at once in the repo's folder, told the PR's branch. */
   const quick = (which, url) => page.evaluate(async ([which, url]) => {
     const { delegateFromMenu } = await import('./lib/quick-run.js');
     const tab = (await chrome.tabs.query({})).find(t => t.url === url);
@@ -231,10 +233,10 @@ try {
   assert.equal(run.name, 'PR babysitter');
   assert.equal(run.group, 'Incident 4821', 'the tab’s own task');
   assert.match(run.task, /Babysit pull request #139 in acme\/payments/);
-  assert.equal(run.branch, `tabdesk/${run.id}`, 'its own worktree');
-  assert.ok(existsSync(join(run.worktree, 'retry.ts')), 'from the PR’s branch');
+  assert.equal(run.cwd, repo, 'right in the folder');
+  assert.match(readFileSync(join(agentsDir, run.id, 'system.txt'), 'utf8'), /git checkout fix\/webhook-retry/);
   assert.match(readFileSync(join(agentsDir, run.id, 'prompt.txt'), 'utf8'), /branch fix\/webhook-retry into main/);
-  step('right-click › Babysit this PR starts the PR babysitter at once, on the tab’s task, in a worktree on the PR’s branch');
+  step('right-click › Babysit this PR starts the PR babysitter at once, on the tab’s task, in the repo’s folder');
 
   // A PR in a repo with no folder yet, in no group: it gets a group, and the sheet opens with the preset filled in.
   const other = 'https://github.com/acme/web/pull/12';
@@ -249,7 +251,6 @@ try {
   assert.equal(await page.getAttribute('[data-preset=babysit]', 'aria-pressed'), 'true');
   assert.equal(await page.getAttribute('.ag-pick:has-text("PR babysitter")', 'aria-pressed'), 'true');
   assert.match(await page.inputValue('#agTask'), /Babysit pull request #12 in acme\/web/);
-  assert.ok(await page.isChecked('#agWorktree'));
   assert.equal(await page.inputValue('#agFolder'), '', 'asks for the folder once');
   await page.click('[data-preset=why]');
   assert.equal(await page.getAttribute('.ag-pick:has-text("Investigator")', 'aria-pressed'), 'true');

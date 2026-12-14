@@ -104,9 +104,9 @@ function runHtml(r, open, fold = false) {
   let outcome = '';
   if (r.status === 'needs_you') outcome = `<div class="ag-out ask"><span class="b-label">Question</span><p>${esc(r.question)}</p>${body ? `<details><summary>What it said before</summary><div class="ag-text">${esc(body)}</div></details>` : ''}</div>`;
   else if (r.status === 'done') outcome = `<div class="ag-out ok"><span class="b-label">Result</span><div class="ag-text">${esc(body || 'Finished without a summary.')}</div></div>`;
-  else if (r.status === 'failed' || r.status === 'stopped') outcome = `<div class="ag-out bad"><span class="b-label">${r.status === 'failed' ? 'Failed' : 'Stopped'}</span><p>${esc(r.error || 'It ended early.')}</p>${body ? `<div class="ag-text">${esc(body)}</div>` : ''}${r.worktree ? `<p class="b-dim">Its work so far is still in ${esc(r.worktree)}.</p>` : ''}</div>`;
+  else if (r.status === 'failed' || r.status === 'stopped') outcome = `<div class="ag-out bad"><span class="b-label">${r.status === 'failed' ? 'Failed' : 'Stopped'}</span><p>${esc(r.error || 'It ended early.')}</p>${body ? `<div class="ag-text">${esc(body)}</div>` : ''}</div>`;
   const files = (r.files || []).length ? `<div class="ag-files">${r.files.slice(0, 12).map(f => `<code>${esc(f)}</code>`).join('')}${r.files.length > 12 ? `<span class="b-dim">+${r.files.length - 12} more</span>` : ''}</div>` : '';
-  const where = [r.model, r.effort && `effort ${r.effort}`, LEVEL_SHORT[r.level], r.branch ? `branch ${r.branch}` : r.cwd || r.folder].filter(Boolean).join(' · ');
+  const where = [r.model, r.effort && `effort ${r.effort}`, LEVEL_SHORT[r.level], r.cwd || r.folder].filter(Boolean).join(' · ');
   const cmd = terminalCommand(r, OS);
   const head = `${BOT}<div class="ag-who"><b>${esc(r.name)}</b><span>${esc(runMeta(r))}</span></div><span class="ag-where" title="${esc(r.cwd || r.folder)}">${esc(where)}</span>`;
   if (fold && !open) {
@@ -123,7 +123,7 @@ function runHtml(r, open, fold = false) {
       ${r.prUrl ? '<button class="btn sm ghost" data-act="ag-pr" type="button">Open PR</button>' : ''}
       ${cmd ? `<button class="btn sm ghost" data-act="ag-term" type="button" title="Copy: ${esc(cmd)}">Open in terminal</button>` : ''}
       <span class="grow"></span>
-      ${live ? '<button class="btn sm ghost danger" data-act="ag-stop" type="button">Stop</button>' : '<button class="btn sm ghost" data-act="ag-dismiss" type="button" title="Forget this run. Its worktree is removed unless it has uncommitted changes; its branch stays.">Dismiss</button>'}
+      ${live ? '<button class="btn sm ghost danger" data-act="ag-stop" type="button">Stop</button>' : '<button class="btn sm ghost" data-act="ag-dismiss" type="button" title="Forget this run. Its changes stay in the folder.">Dismiss</button>'}
     </div>
   </div>`;
 }
@@ -155,7 +155,7 @@ export function handleAgentAction(a, el, e, r) {
     }
     case 'ag-pr': if (run?.prUrl) chrome.tabs.create({ url: run.prUrl, active: true }); return true;
     case 'ag-dismiss':
-      if (run) AR.dismissRun(run.id).then(res => ctx.toast(res.kept ? `Dismissed. Its worktree has uncommitted changes, so it’s kept at ${esc(res.kept)}.` : res.branch ? `Dismissed. Its branch ${esc(res.branch)} stays in the repo.` : 'Dismissed.'), fail);
+      if (run) AR.dismissRun(run.id).then(res => ctx.toast(res.kept ? `Dismissed. Its old worktree has uncommitted changes, so it’s kept at ${esc(res.kept)}.` : 'Dismissed.'), fail);
       return true;
   }
   return false;
@@ -231,8 +231,7 @@ export async function openDelegate(r, { preset: presetId = '' } = {}) {
         <div class="w-field"><span class="w-label">Model</span><select id="agModel">${modelOpts(pick)}</select>
           <select id="agEffort" aria-label="Effort"><option value="">Effort: ${pick.effort ? `${esc(pick.effort)} (agent default)` : 'from Settings'}</option>${CLAUDE_EFFORTS.map(x => `<option value="${x}">Effort: ${x}</option>`).join('')}</select></div>
       </div>
-      <label class="w-check"><input type="checkbox" id="agWorktree"${folderBusy(runs, folderFor(pick)) ? ' checked' : ''}><span>Work in a separate copy (a git worktree on a new branch), so it never touches files you’re editing${c.prs[0]?.head ? `. It starts from the PR’s branch <code>${esc(c.prs[0].head)}</code>` : ''}.</span></label>
-      <span class="w-hint ag-wt-why" id="agWtWhy"></span>
+      <p class="ag-shared" id="agShared" hidden></p>
     </div>
     <div class="dialog-foot"><span class="w-hint ag-perm" id="agPerm"></span><span class="grow"></span><button class="btn" data-m="cancel" type="button">Cancel</button><button class="btn primary" data-m="ok" type="button">Start agent</button></div>`,
   box => {
@@ -240,29 +239,28 @@ export async function openDelegate(r, { preset: presetId = '' } = {}) {
     let folderTouched = false;
     const paintPerm = () => { $b('#agPerm').textContent = `May ${LEVEL_SHORT[pick.level]}. Stops after ${pick.minutes} min${pick.usd ? ` or ${money(pick.usd)} of usage` : ''}.`; };
     paintPerm();
-    // Another agent works right in this folder: give this one its own worktree, unless you untick it.
-    let wtTouched = false;
-    const paintWorktree = () => {
+    // Agents work right in the folder: say so when another one works there now (they share one checkout).
+    const paintShared = () => {
       const busy = folderBusy(runs, $b('#agFolder').value);
-      if (busy && !wtTouched) $b('#agWorktree').checked = true;
-      $b('#agWtWhy').textContent = busy ? `${busy.name} is working in this folder, so this agent gets its own copy. Untick it only if they won’t touch the same files.` : '';
+      const el = $b('#agShared');
+      el.hidden = !busy.length;
+      el.innerHTML = busy.length ? `${BOT}<span><b>${busy.map(x => esc(x.name)).join(', ')}</b> ${busy.length === 1 ? 'is' : 'are'} working in this folder too. They share one checkout: give them tasks on different files, and this one won’t switch branches.</span>` : '';
     };
-    paintWorktree();
-    $b('#agWorktree').addEventListener('change', () => { wtTouched = true; });
+    paintShared();
     function choose(a) {
       pick = a;
       box.querySelectorAll('[data-agent]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.agent === a.id)));
       $b('#agModel').innerHTML = modelOpts(pick);
       $b('#agEffort').options[0].textContent = `Effort: ${pick.effort ? `${pick.effort} (agent default)` : 'from Settings'}`;
       if (!folderTouched) $b('#agFolder').value = folderFor(pick);
-      paintPerm(); paintWorktree();
+      paintPerm(); paintShared();
     }
     $b('#agPicks').addEventListener('click', e => {
       const b = e.target.closest('[data-agent]');
       if (!b) return;
       choose(shown.find(a => a.id === b.dataset.agent) || pick);
     });
-    // A quick task: its agent (added to the list when you don't have it), its task, and its own worktree on the PR's branch.
+    // A quick task: its agent (added to the list when you don't have it) and its task.
     const usePreset = id => {
       const p = presetById(id);
       const a = p && agentFor(p, agents);
@@ -270,11 +268,10 @@ export async function openDelegate(r, { preset: presetId = '' } = {}) {
       if (!shown.some(x => x.id === a.id)) { shown.push(a); $b('#agPicks').innerHTML = cardsHtml(); }
       choose(a);
       $b('#agTask').value = p.task(page);
-      if (!wtTouched) $b('#agWorktree').checked = true;
       box.querySelectorAll('[data-preset]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.preset === id)));
     };
     $b('#agPresets')?.addEventListener('click', e => { const b = e.target.closest('[data-preset]'); if (b) usePreset(b.dataset.preset); });
-    $b('#agFolder').addEventListener('input', () => { folderTouched = true; paintWorktree(); });
+    $b('#agFolder').addEventListener('input', () => { folderTouched = true; paintShared(); });
     // Say whether the folder is there and which repo it is, once you leave the field.
     $b('#agFolder').addEventListener('change', async () => {
       const v = $b('#agFolder').value.trim();
@@ -283,7 +280,7 @@ export async function openDelegate(r, { preset: presetId = '' } = {}) {
       try {
         const f = await AR.checkFolder(v);
         if (!f.exists) { msg.innerHTML = `<span class="ai-bad">${esc(f.message)}</span>`; return; }
-        msg.innerHTML = f.git ? `A git repo${f.repo ? ` for <b>${esc(f.repo)}</b>` : ''}${f.branch ? `, on ${esc(f.branch)}` : ''}.${repo && f.repo && f.repo.toLowerCase() !== repo.toLowerCase() ? ` <span class="ai-bad">The task’s PR is in ${esc(repo)}.</span>` : ''}` : 'Not a git repo: it works in the folder itself, without a separate copy.';
+        msg.innerHTML = f.git ? `A git repo${f.repo ? ` for <b>${esc(f.repo)}</b>` : ''}${f.branch ? `, on ${esc(f.branch)}` : ''}.${repo && f.repo && f.repo.toLowerCase() !== repo.toLowerCase() ? ` <span class="ai-bad">The task’s PR is in ${esc(repo)}.</span>` : ''}` : 'Not a git repo: it works in the folder as it is.';
       } catch (e) { msg.textContent = e.message; }
     });
     $b('[data-m=cancel]').onclick = () => ctx.closeModal();
@@ -304,7 +301,7 @@ export async function openDelegate(r, { preset: presetId = '' } = {}) {
       btn.disabled = true; btn.textContent = 'Starting…';
       try {
         const run = await AR.startRun({ agent: pick, group: r.name, groupId: r.g.id, task, items: chosen, folder, model: $b('#agModel').value, effort: $b('#agEffort').value,
-          branch: $b('#agWorktree').checked ? (pr?.head || '') : '', worktree: $b('#agWorktree').checked, repo, prUrl: pr?.url || '' });
+          branch: pr?.head || '', repo, prUrl: pr?.url || '' });
         ctx.closeModal();
         ctx.openCard?.(r.g.id);
         ctx.toast(`${esc(run.name)} is working on ${esc(r.name)}${here.length ? `, alongside ${here.length === 1 ? esc(here[0].name) : `${here.length} other agents`}` : ''}. You’ll get a notification when it’s done or needs you.`);
@@ -320,7 +317,7 @@ export async function openDelegate(r, { preset: presetId = '' } = {}) {
 
 export function agentsPanelHtml() {
   return `<h3 class="first">Agents</h3>
-    <p class="ai-muted ai-small">Hand a task to an agent from a task’s <b>Delegate</b> button. Each run is a Claude Code session on this computer, through the Claude Code helper (Settings › General › Cloud), with your Claude Code sign-in. It works in the folder you pick (or in a separate git worktree when you tick that in the Delegate sheet), keeps going with Chrome closed, and notifies you when it’s done or needs you. A task can have several agents working at once (up to 5 in all). Usage counts toward that Claude account.</p>
+    <p class="ai-muted ai-small">Hand a task to an agent from a task’s <b>Delegate</b> button. Each run is a Claude Code session on this computer, through the Claude Code helper (Settings › General › Cloud), with your Claude Code sign-in. It works right in the folder you pick (switching to the pull request’s branch when the checkout is clean), keeps going with Chrome closed, and notifies you when it’s done or needs you. A task can have several agents working at once (up to 5 in all). Usage counts toward that Claude account.</p>
     <div class="ag-list" id="agList"></div>
     <div class="wp-foot"><button class="link ai-small" id="agAdd" type="button">+ Add an agent</button><button class="link ai-small" id="agReset" type="button">Add the starter agents</button></div>
     <p class="ai-muted ai-small">What it may do is enforced with Claude Code’s own permission rules: a guard against mistakes, not a sandbox. Anything not allowed is refused, never asked (nobody is there to answer).</p>`;

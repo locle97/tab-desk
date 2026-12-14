@@ -368,16 +368,17 @@ export async function handle(msg) {
 // writes them to state.json. Tab Desk reads state.json with `agent-status`.
 //
 // A run's folder, <helper folder>/agents/<id>/ (TABDESK_AGENTS_DIR overrides it):
-//   run.json     what was asked (folder, model, effort, level, limits, session id, worktree)
+//   run.json     what was asked (folder, model, effort, level, limits, session id)
 //   system.txt   the agent's instructions, plus where it works (appended to Claude Code's own prompt)
 //   prompt.txt   the task; reply.txt the person's last reply
 //   events.jsonl Claude Code's stream, as it printed it
 //   state.json   what Tab Desk shows (see agentState)
 //   stop         written by agent-stop, so the runner (or a later status) knows it was stopped on purpose
-//   work/        the git worktree the run works in
 //
-// The person's own checkout is never touched: each run gets a worktree on a new branch tabdesk/<id>,
-// from the pull request's branch when the task has one, else from the folder's current commit.
+// A run works right in the folder you pick (no worktree or copy). Its instructions say which pull
+// request branch the task is about, and which other agents work in the same folder right now, so it
+// switches branches only on a clean checkout and leaves the others' changes alone. (Runs from before
+// may have a work/ worktree; agent-remove still removes it.)
 
 export const AGENT_LEVELS = ['read', 'edit', 'push'];
 export const AGENT_STATUSES = ['starting', 'running', 'done', 'needs_you', 'failed', 'stopped'];
@@ -591,17 +592,18 @@ export async function agentFolder(folder) {
   return { ok: true, exists: true, path: p, git: true, top: top.out.trim(), repo: remote.code === 0 ? repoOfRemote(remote.out) : '', branch: branch.code === 0 ? branch.out.trim() : '' };
 }
 
-/** Where the agent works, for its instructions. */
-export function whereText({ cwd, worktree, branch, base, top, level }) {
-  const lines = ['', '# Where you work'];
-  if (worktree) {
-    lines.push(`You work in a separate git worktree at ${cwd}, on a new branch ${branch}, made from ${base}. The person's own checkout is at ${top}: don't change anything there.`);
-    if (/^origin\//.test(base)) {
-      const pr = base.slice(7);
-      lines.push(level === 'push' ? `This is the pull request's branch. To update the pull request, commit and push with: git push origin HEAD:${pr}` : `This is the pull request's branch. Commit your changes here; you can't push.`);
-    } else if (level === 'push') lines.push(`To share your work, push this branch (git push -u origin ${branch}) and say so in your summary. Don't push to main or master.`);
-    lines.push('Dependencies (like node_modules or a virtualenv) aren’t installed in a new worktree. Install them first if you need to build or test.');
-  } else lines.push(`You work in ${cwd}.`);
+/**
+ * Where the agent works, for its instructions: the folder, the pull request branch the task is about
+ * (prBranch) and the other agents working in the same folder now (others: their names).
+ */
+export function whereText({ cwd, prBranch = '', others = [], level }) {
+  const lines = ['', '# Where you work', `You work right in the person's own folder, ${cwd} (not a copy). Don't discard changes you didn't make: no git reset --hard, git checkout -- <file>, git clean or git stash.`];
+  if (prBranch) {
+    lines.push(`The task is about the pull request branch ${prBranch}. If the folder isn't on it, switch to it first (git fetch origin ${prBranch} && git checkout ${prBranch}), but only when git status shows no uncommitted changes; otherwise stop and ask.`);
+    if (level === 'push') lines.push(`To update the pull request, commit on that branch and push with: git push origin HEAD:${prBranch}`);
+  } else if (level === 'push') lines.push('To share your work, commit on a new branch and push it (git push -u origin <branch>), and say so in your summary. Don’t push to main or master.');
+  const names = (others || []).map(n => String(n).slice(0, 60)).filter(Boolean).slice(0, 5);
+  if (names.length) lines.push(`Other agents (${names.join(', ')}) are working in this same folder right now. Don't switch branches, and only touch the files your task needs: changes you didn't make are theirs.`);
   return lines.join('\n');
 }
 
@@ -619,8 +621,8 @@ function spawnRunner(dir, { reply = false } = {}) {
 }
 
 /**
- * Start a run. run: { id, folder, model, effort, level, worktree, branch, system, task, minutes, usd, name }.
- * Makes the worktree, writes the run's files and starts the runner. Replies { ok, run: state }.
+ * Start a run. run: { id, folder, model, effort, level, branch (the PR's), others (agents in the same folder), system, task, minutes, usd, name }.
+ * Writes the run's files and starts the runner in the folder. Replies { ok, run: state }.
  */
 export async function agentStart(r) {
   if (!r || typeof r !== 'object' || !RUN_ID_RE.test(String(r.id || ''))) return { ok: false, code: 'bad-request', message: 'Bad agent run.' };
@@ -637,38 +639,18 @@ export async function agentStart(r) {
   if (existsSync(dir)) return { ok: false, code: 'bad-request', message: 'That run already exists.' };
   mkdirSync(dir, { recursive: true });
 
-  let cwd = folder, worktree = '', branch = '', base = '', top = '', note = '';
-  if (r.worktree !== false) {
-    const t = await git(['rev-parse', '--show-toplevel'], folder, 20000);
-    if (t.code === 0) {
-      top = t.out.trim();
-      base = 'HEAD';
-      if (BRANCH_OK(r.branch)) {
-        const f = await git(['fetch', 'origin', r.branch], top, 90000);
-        if (f.code === 0) base = `origin/${r.branch}`;
-        else note = `Couldn’t fetch the branch ${r.branch} (${cut1(f.err || f.out, 160)}), so the worktree starts from your current commit.`;
-      }
-      branch = `tabdesk/${r.id}`;
-      worktree = join(dir, 'work');
-      const w = await git(['worktree', 'add', '-b', branch, worktree, base], top, 120000);
-      if (w.code !== 0) {
-        try { rmSync(dir, { recursive: true, force: true }); } catch {}
-        return { ok: false, code: 'git', message: `Couldn’t make a worktree for the agent: ${cut1(w.err || w.out, 300)}` };
-      }
-      // Work in the same subfolder of the worktree as the folder you picked.
-      const sub = relative(top, folder);
-      cwd = sub && !sub.startsWith('..') ? join(worktree, sub) : worktree;
-    }
-  }
+  const cwd = folder;
+  const prBranch = BRANCH_OK(r.branch) ? r.branch : '';
+  const others = Array.isArray(r.others) ? r.others.map(String) : [];
   const sessionId = randomUUID();
   const minutes = Math.min(24 * 60, Math.max(1, Math.round(+r.minutes || 60)));
   const usd = Math.min(1000, Math.max(0, +r.usd || 0));
   const effort = EFFORTS.includes(r.effort) ? r.effort : DEFAULT_EFFORT;
-  const rec = { id: r.id, folder, top, cwd, worktree, branch, base, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now() };
+  const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now() };
   writeJson(join(dir, 'run.json'), rec);
-  writeFileSync(join(dir, 'system.txt'), `${String(r.system || '')}\n${whereText(rec)}\n`, 'utf8');
+  writeFileSync(join(dir, 'system.txt'), `${String(r.system || '')}\n${whereText({ ...rec, others })}\n`, 'utf8');
   writeFileSync(join(dir, 'prompt.txt'), task, 'utf8');
-  const st = agentState(rec, { model, note });
+  const st = agentState(rec, { model });
   writeJson(join(dir, 'state.json'), st);
   const pid = spawnRunner(dir);
   const out = { ...st, pid };
@@ -715,8 +697,8 @@ export function agentStop(id) {
 }
 
 /**
- * Forget a run: remove its worktree (never forced, so uncommitted work stays and the reply says where)
- * and its files. The branch tabdesk/<id> stays, with any commits on it.
+ * Forget a run: its files. A run from before worktrees were removed may have one: it's removed too (never
+ * forced, so uncommitted work stays and the reply says where); its branch tabdesk/<id> stays.
  */
 export async function agentRemove(id) {
   if (!RUN_ID_RE.test(String(id || ''))) return { ok: false, code: 'bad-request', message: 'Bad agent run.' };

@@ -160,15 +160,12 @@ export function groupChipText(list) {
   return `${head} · +${list.length - 1}${working ? ` (${working} working)` : ''}`;
 }
 
-/**
- * The working run (of any task) that works right in this folder, not in a worktree of its own. A new run
- * there gets its own worktree by default: two agents editing one checkout trip over each other.
- */
+/** The working runs (of any task) in this folder now. Agents share one checkout there, so the sheet says so and each is told. */
 export function folderBusy(runs, folder) {
   const norm = p => String(p || '').trim().replace(/[\\/]+$/, '');
   const f = norm(folder);
-  if (!f) return null;
-  return (runs || []).find(r => LIVE.has(r.status) && !r.worktree && (norm(r.folder) === f || norm(r.cwd) === f)) || null;
+  if (!f) return [];
+  return (runs || []).filter(r => LIVE.has(r.status) && !r.worktree && (norm(r.folder) === f || norm(r.cwd) === f));
 }
 
 /** A command to take the session over in a terminal. */

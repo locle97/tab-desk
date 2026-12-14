@@ -89,17 +89,18 @@ test('a task can have several runs: needs-you first, then working, then the rest
   assert.equal(groupChipText([]), '');
 });
 
-test('a folder another agent works in right now (not in a worktree) is busy', () => {
+test('the agents working in a folder right now', () => {
   const runs = [
     { id: 'a', status: 'running', folder: '~/code/app', cwd: '/home/me/code/app', worktree: '', name: 'A' },
     { id: 'b', status: 'running', folder: '~/code/web', cwd: '/tmp/wt/b', worktree: '/tmp/wt/b', name: 'B' },
     { id: 'c', status: 'done', folder: '~/code/api', cwd: '/home/me/code/api', worktree: '', name: 'C' },
   ];
-  assert.equal(folderBusy(runs, '~/code/app/')?.id, 'a');
-  assert.equal(folderBusy(runs, '/home/me/code/app')?.id, 'a');
-  assert.equal(folderBusy(runs, '~/code/web'), null, 'that one has its own worktree');
-  assert.equal(folderBusy(runs, '~/code/api'), null, 'that one is done');
-  assert.equal(folderBusy(runs, ''), null);
+  assert.deepEqual(folderBusy(runs, '~/code/app/').map(r => r.id), ['a']);
+  assert.deepEqual(folderBusy(runs, '/home/me/code/app').map(r => r.id), ['a']);
+  assert.deepEqual(folderBusy([...runs, { id: 'd', status: 'starting', folder: '~/code/app', name: 'D' }], '~/code/app').map(r => r.id), ['a', 'd']);
+  assert.deepEqual(folderBusy(runs, '~/code/web'), [], 'an old run in its own worktree');
+  assert.deepEqual(folderBusy(runs, '~/code/api'), [], 'that one is done');
+  assert.deepEqual(folderBusy(runs, ''), []);
 });
 
 test('quick delegate: presets fit the page, use your agent when you have it, and write the task', async () => {
