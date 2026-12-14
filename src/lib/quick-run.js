@@ -1,6 +1,6 @@
 // Quick delegate from a page's right-click menu (Delegate to an agent ›): start a preset task
-// (lib/quick-delegate.js) on the right-clicked tab without opening Tab Desk. The run works in its own
-// git worktree, from the pull request's (or run's) branch, in the folder you last used for that repo.
+// (lib/quick-delegate.js) on the right-clicked tab without opening Tab Desk. The run works right in the
+// folder you last used for that repo, on the pull request's (or run's) branch.
 // With no folder known yet, the Delegate sheet opens with the preset filled in instead.
 
 import * as AI from './ai.js';
@@ -67,12 +67,12 @@ export async function delegateFromMenu(which, tab, h) {
   const branch = page.kind === 'pr' ? details.head : details.branch;
   const run = await startRun({
     agent, group: g.name, groupId: g.id, task: preset.task(page), items: [itemOf(page, details)], folder,
-    worktree: true, branch: branch && !MAIN.test(branch) ? branch : '', repo: page.repo, prUrl: page.kind === 'pr' ? page.url : '',
+    branch: branch && !MAIN.test(branch) ? branch : '', repo: page.repo, prUrl: page.kind === 'pr' ? page.url : '',
   });
   chrome.notifications.create(`agent:${run.id}:start`, {
     type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), priority: 0,
     title: `${run.name} started on ${g.name}`,
-    message: `${g.made ? 'Put in a new tab group for it. ' : ''}It works in its own copy of ${folder}${branch ? `, from ${branch}` : ''}. You’ll get a notification when it’s done or needs you.`,
+    message: `${g.made ? 'Put in a new tab group for it. ' : ''}It works in ${folder}${branch ? `, on ${branch}` : ''}. You’ll get a notification when it’s done or needs you.`,
     buttons: [{ title: 'Follow it' }],
   }, () => void chrome.runtime.lastError);
   return run;

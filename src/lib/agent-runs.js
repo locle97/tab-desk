@@ -6,7 +6,7 @@
 
 import * as AI from './ai.js';
 import {
-  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, cleanAgents, buildSystem, buildTask, newRunId, mergeState, trimRuns, notification,
+  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, cleanAgents, folderBusy, buildSystem, buildTask, newRunId, mergeState, trimRuns, notification,
 } from './agents.js';
 
 export const ALARM = 'agents';
@@ -45,7 +45,8 @@ export async function ensureAlarm() { await chrome.alarms.create(ALARM, { delayI
 export async function checkFolder(folder) { return ask({ type: 'agent-folder', folder }, 30000); }
 
 /**
- * Start a run. A task can have several at once (up to MAX_RUNNING in all). o: { agent, group, groupId, task, items, folder, model, effort, branch, worktree, repo, prUrl }.
+ * Start a run. A task can have several at once (up to MAX_RUNNING in all). o: { agent, group, groupId, task, items, folder, model, effort, branch (the PR's), repo, prUrl }.
+ * It works right in the folder; agents already working there are named in its instructions.
  * Returns the stored run. Throws AgentError with a plain message.
  */
 export async function startRun(o) {
@@ -56,7 +57,7 @@ export async function startRun(o) {
   const effort = o.effort || a.effort || settings.claudeCodeEffort || 'medium';
   const id = newRunId();
   const reply = await ask({ type: 'agent-start', run: {
-    id, folder: o.folder, model: o.model || a.model, effort, level: a.level, worktree: o.worktree !== false, branch: o.branch || '',
+    id, folder: o.folder, model: o.model || a.model, effort, level: a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
     system: buildSystem(a), task: buildTask(o.task, { group: o.group, items: o.items }), minutes: a.minutes, usd: a.usd, name: a.name,
   } }, 240000);
   const rec = mergeState({
@@ -124,7 +125,7 @@ export async function replyRun(id, text) {
   await ensureAlarm();
 }
 
-/** Forget a run (Dismiss): the helper removes its worktree unless it has uncommitted changes. Returns { kept, branch }. */
+/** Forget a run (Dismiss). An old run's worktree is removed unless it has uncommitted changes. Returns { kept, branch }. */
 export async function dismissRun(id) {
   let res = { kept: '', branch: '' };
   try { res = await ask({ type: 'agent-remove', run: id }, 90000); } catch (e) { if (e.code === 'busy') throw e; console.warn('Removing the run failed', e); }

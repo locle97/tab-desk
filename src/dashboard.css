@@ -1086,7 +1086,9 @@ button.ag-head:hover { background: color-mix(in srgb, var(--ac) 12%, var(--surfa
 .ag-presets .chip[aria-pressed="true"] { border-color: var(--g-purple); background: color-mix(in srgb, var(--g-purple) 12%, transparent); color: var(--g-purple); font-weight: 600; }
 .ag-also { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 8px 10px; border-radius: 8px; font-size: 12.5px; background: color-mix(in srgb, var(--g-purple) 9%, transparent); }
 .ag-also .ag-bot { color: var(--g-purple); margin-top: 1px; }
-.ag-wt-why:empty { display: none; }
+.ag-shared { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 8px 10px; border-radius: 8px; font-size: 12.5px; background: color-mix(in srgb, var(--g-orange) 12%, transparent); }
+.ag-shared[hidden] { display: none; }
+.ag-shared .ag-bot { color: var(--g-orange); margin-top: 1px; }
 .ag-task { padding: 8px 12px; border-top: 1px solid var(--line); }
 .ag-task p { margin: 0; font-size: 13px; white-space: pre-wrap; }
 .ag-note { margin: 0; padding: 6px 12px; font-size: 12px; color: var(--muted); }

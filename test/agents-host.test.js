@@ -79,9 +79,14 @@ test('folders and remotes', () => {
   assert.equal(repoOfRemote('git@github.com:acme/pay.git'), 'acme/pay');
   assert.equal(repoOfRemote('https://github.com/acme/pay'), 'acme/pay');
   assert.equal(repoOfRemote('https://gitlab.com/acme/pay'), '');
-  const w = whereText({ cwd: '/r/work', worktree: '/r/work', branch: 'tabdesk/x', base: 'origin/fix', top: '/code/pay', level: 'push' });
+  const w = whereText({ cwd: '/code/pay', prBranch: 'fix', level: 'push' });
+  assert.match(w, /right in the person's own folder, \/code\/pay/);
+  assert.match(w, /git checkout fix/);
+  assert.match(w, /only when git status shows no uncommitted changes/);
   assert.match(w, /git push origin HEAD:fix/);
-  assert.match(whereText({ cwd: '/r/work', worktree: '/r/work', branch: 'tabdesk/x', base: 'origin/fix', top: '/code/pay', level: 'edit' }), /can.t push/);
+  assert.doesNotMatch(whereText({ cwd: '/code/pay', prBranch: 'fix', level: 'edit' }), /git push/);
+  assert.doesNotMatch(w, /Other agents/);
+  assert.match(whereText({ cwd: '/code/pay', others: ['CI fixer', 'Investigator'], level: 'edit' }), /Other agents \(CI fixer, Investigator\) are working in this same folder right now\. Don't switch branches/);
 });
 
 /** A git repo with one commit and an origin that has a branch "fix/retry". */
@@ -111,7 +116,7 @@ async function until(id, ok, ms = 15000) {
   }
 }
 
-test('a run works in its own worktree on the PR branch, reports steps, can be replied to and removed', async () => {
+test('a run works right in the folder, is told the PR branch, reports steps, can be replied to and removed', async () => {
   chmodSync(FAKE, 0o755);
   const { root, repo } = makeRepo();
   process.env.TABDESK_AGENTS_DIR = join(root, 'agents');
@@ -124,7 +129,8 @@ test('a run works in its own worktree on the PR branch, reports steps, can be re
 
   const r = await handle({ id: 1, type: 'agent-start', run: { id: 'run0001', folder: repo, model: 'sonnet', effort: 'high', level: 'push', branch: 'fix/retry', system: 'You fix CI.', task: 'Fix the test, ask me', minutes: 5, usd: 2, name: 'CI fixer' } });
   assert.equal(r.ok, true, r.message);
-  assert.equal(r.run.branch, 'tabdesk/run0001');
+  assert.equal(r.run.worktree, '', 'no worktree');
+  assert.equal(r.run.cwd, repo);
   const st = await until('run0001', s => !['starting', 'running'].includes(s.status));
   assert.equal(st.status, 'needs_you', st.error);
   assert.equal(st.question, 'Where should STRIPE_TEST_KEY come from?');
@@ -133,12 +139,14 @@ test('a run works in its own worktree on the PR branch, reports steps, can be re
   assert.ok(st.steps.some(x => x.failed && x.denied), 'the denied push shows as a denied step');
   assert.deepEqual(st.files, ['notes.txt']);
   assert.equal(st.costUsd, 0.12);
-  // It worked in the worktree, on the PR's commit, and never in the person's checkout.
-  assert.ok(existsSync(join(st.worktree, 'notes.txt')));
-  assert.ok(existsSync(join(st.worktree, 'b.txt')), 'made from origin/fix/retry');
-  assert.ok(!existsSync(join(repo, 'notes.txt')));
+  // It worked right in the folder; no worktree was made.
+  assert.ok(existsSync(join(repo, 'notes.txt')));
+  assert.ok(!existsSync(join(root, 'agents', 'run0001', 'work')));
+  assert.equal(execFileSync('git', ['worktree', 'list'], { cwd: repo }).toString().trim().split('\n').length, 1);
   const sys = readFileSync(join(root, 'agents', 'run0001', 'system.txt'), 'utf8');
-  assert.match(sys, /You fix CI\.[\s\S]*git push origin HEAD:fix\/retry/);
+  assert.match(sys, /You fix CI\.[\s\S]*git checkout fix\/retry[\s\S]*git push origin HEAD:fix\/retry/);
+  const log0 = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_LOG, 'utf8').trim().split('\n')[0]);
+  assert.equal(log0.cwd, repo);
   const first = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_LOG, 'utf8').trim().split('\n')[0]);
   assert.equal(first.args[first.args.indexOf('--model') + 1], 'sonnet');
   assert.equal(first.args[first.args.indexOf('--effort') + 1], 'high');
@@ -152,9 +160,10 @@ test('a run works in its own worktree on the PR branch, reports steps, can be re
   const second = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_LOG, 'utf8').trim().split('\n')[1]);
   assert.equal(second.args[second.args.indexOf('--resume') + 1], st.sessionId);
 
-  // Remove: the worktree has an untracked file, so it's kept (never forced) and the reply says where.
+  // Remove: forgets the run; the folder and its changes stay.
   const rm = await agentRemove('run0001');
-  assert.equal(rm.kept, st.worktree);
+  assert.equal(rm.kept, '');
+  assert.ok(existsSync(join(repo, 'notes.txt')));
   assert.equal(agentStatus(['run0001']).runs.run0001, null);
 });
 
@@ -169,13 +178,13 @@ test('a run can be stopped, a failed run says why, and bad requests are refused'
   agentStop('run0002');
   const st = await until('run0002', s => s.status === 'stopped');
   assert.equal(st.error, 'Stopped by you.');
-  assert.equal((await agentRemove('run0002')).kept, st.worktree, 'notes.txt is uncommitted, so the worktree stays');
+  assert.equal((await agentRemove('run0002')).kept, '');
 
-  const f = await agentStart({ id: 'run0003', folder: repo, model: 'haiku', level: 'edit', task: 'fail now', worktree: false });
+  const f = await agentStart({ id: 'run0003', folder: repo, model: 'haiku', level: 'edit', task: 'fail now', others: ['CI fixer'] });
   assert.equal(f.ok, true);
   const fs = await until('run0003', s => s.status === 'failed');
   assert.match(fs.error, /busy|overloaded/i);
-  assert.ok(existsSync(join(repo, 'notes.txt')), 'without a worktree it works in the folder itself');
+  assert.match(readFileSync(join(root, 'agents', 'run0003', 'system.txt'), 'utf8'), /Other agents \(CI fixer\)/);
 
   assert.equal((await agentStart({ id: 'BAD ID', folder: repo, task: 'x' })).code, 'bad-request');
   assert.equal((await agentStart({ id: 'run0004', folder: join(root, 'missing'), task: 'x' })).code, 'folder');
