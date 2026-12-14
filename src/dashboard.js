@@ -126,7 +126,7 @@ function setView(v) {
 /** A view as a URL hash for the full page ("group=12", "inbox", "workspaces"), and back. */
 function viewHash(v) { return v?.kind === 'group' ? `group=${v.id}` : v && v.kind !== 'dashboard' ? v.kind : ''; }
 function viewFromHash(h = '') {
-  if (/^watch=\d+$/.test(h) || /^delegate=\d+(?::[a-z]+)?$/.test(h) || /^agent=[a-z0-9]+$/.test(h)) return { kind: 'dashboard' };
+  if (/^watch=\d+$/.test(h) || /^delegate=\d+(?::[a-z0-9-]{1,48})?$/.test(h) || /^agent=[a-z0-9]+$/.test(h)) return { kind: 'dashboard' };
   const m = /^group=(\d+)$/.exec(h);
   if (m) return groupById(+m[1]) ? { kind: 'group', id: +m[1] } : null;
   return ['inbox', 'workspaces', 'dashboard'].includes(h) ? { kind: h } : null;
@@ -1016,6 +1016,13 @@ function commitRename() {
 $('#dupBtn').onclick = openDuplicates;
 $('#openPalette').onclick = () => openPalette();
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+// Right-click a tab (in a group, the Inbox or a task's card): Delegate this tab to › an agent.
+document.addEventListener('contextmenu', e => {
+  const li = e.target.closest('li.tab[data-id], li.b-tabrow[data-tid]');
+  if (!li || e.target.closest('input, textarea')) return;
+  e.preventDefault();
+  B.tabMenu(+(li.dataset.id || li.dataset.tid), e.clientX, e.clientY);
+});
 
 /* ---------- command palette ---------- */
 let pal = { mode: null, items: [], sel: 0 };
@@ -1204,7 +1211,7 @@ start();
 /** "More options…" from the page's right-click menu (#watch=<tab id>): the board's Watch sheet for that tab. */
 function watchFromHash(h = '') {
   // Delegate to an agent… from the right-click menu, and a click on an agent's notification.
-  const d = /^delegate=(\d+)(?::([a-z]+))?$/.exec(h), ag = /^agent=([a-z0-9]+)$/.exec(h);
+  const d = /^delegate=(\d+)(?::([a-z0-9-]{1,48}))?$/.exec(h), ag = /^agent=([a-z0-9]+)$/.exec(h);
   if ((d || ag) && !PANEL) {
     if (!boardMode()) { dash.view = 'board'; saveDash(); renderMain(); }
     if (d && !B.openDelegateForTab(+d[1], d[2] || '')) toast('Put this tab in a group to delegate a task on it.');

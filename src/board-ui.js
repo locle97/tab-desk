@@ -508,6 +508,11 @@ export function openDelegateForTab(tabId, preset = '') {
   return true;
 }
 
+/** Right-click a tab in Tab Desk: Delegate this tab to › an agent. */
+export function tabMenu(tabId, x, y) {
+  AG.openTabMenu(tabId, x, y, { openSheet: (id, agent = '') => openDelegateForTab(id, agent) });
+}
+
 /** Open the card of the task an agent run works on (a notification click). */
 export function openRunCard(runId) {
   if (!rows.length) rows = buildRows();

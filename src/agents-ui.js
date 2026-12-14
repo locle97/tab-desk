@@ -11,7 +11,8 @@ import { CLAUDE_EFFORTS } from './lib/ai-core.js';
 import { prsOfTabs, prKey } from './lib/pr.js';
 import { runsOfTabs } from './lib/run.js';
 import * as AI from './lib/ai.js';
-import { PRESETS, presetById, agentFor } from './lib/quick-delegate.js';
+import { PRESETS, presetById, agentFor, presetOfAgent, taskForTab } from './lib/quick-delegate.js';
+import { delegateTabTo, ensureGroup } from './lib/quick-run.js';
 
 let ctx = null;
 let agents = cleanAgents(null);
@@ -161,6 +162,49 @@ export function handleAgentAction(a, el, e, r) {
   return false;
 }
 
+/* ---------- right-click a tab: Delegate this tab to › an agent ---------- */
+
+let menuEl = null;
+function closeTabMenu() { menuEl?.remove(); menuEl = null; document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', onKey, true); }
+const outside = e => { if (menuEl && !menuEl.contains(e.target)) closeTabMenu(); };
+const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); closeTabMenu(); } };
+
+/**
+ * The menu on a tab in Tab Desk (right-click): your agents; a click starts that agent on the tab with no
+ * task to write. openSheet(tabId, agentId?): the Delegate sheet, for Write a task… or when it must ask for a folder.
+ */
+export function openTabMenu(tabId, x, y, { openSheet }) {
+  closeTabMenu();
+  const esc = ctx.esc;
+  menuEl = document.createElement('div');
+  menuEl.className = 'ag-menu';
+  menuEl.setAttribute('role', 'menu');
+  menuEl.innerHTML = `<div class="ag-menu-h">Delegate this tab to</div>${agents.map(a => `<button type="button" role="menuitem" data-agent="${esc(a.id)}" style="--ac:var(--g-${esc(a.color)})"><span class="ag-av"></span><span class="n">${esc(a.name)}</span><span class="m">${esc(LEVEL_SHORT[a.level])}</span></button>`).join('')}
+    ${agents.length ? '<hr>' : ''}<button type="button" role="menuitem" data-more>${agents.length ? 'Write a task…' : 'Set up an agent…'}</button>`;
+  document.body.append(menuEl);
+  const r = menuEl.getBoundingClientRect();
+  menuEl.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
+  menuEl.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
+  menuEl.querySelector('button')?.focus();
+  setTimeout(() => { document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', onKey, true); });
+  menuEl.addEventListener('click', async e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    closeTabMenu();
+    if (!('agent' in b.dataset)) {
+      if (agents.length) await chrome.tabs.get(tabId).then(ensureGroup).catch(() => {});
+      openSheet(tabId); return;
+    }
+    const name = agents.find(a => a.id === b.dataset.agent)?.name || 'The agent';
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      const res = await delegateTabTo(tab, b.dataset.agent);
+      if (res.sheet) { openSheet(tabId, b.dataset.agent); return; }
+      ctx.toast(`${esc(res.run.name)} started on ${esc(res.group.name)}${res.group.made ? ', a new group for this tab' : ''}. You’ll get a notification when it’s done or needs you.`);
+    } catch (err) { ctx.toast(`${esc(name)} couldn’t start: ${esc(err?.message || String(err))}`); }
+  });
+}
+
 /* ---------- the Delegate sheet ---------- */
 
 /** What the sheet can give the agent from a task's tabs. */
@@ -182,11 +226,11 @@ async function contextOf(r) {
 export function openDelegateForTab(tabId, rows, preset = '') {
   const r = rows.find(x => x.g.tabs.some(t => t.id === tabId));
   if (!r) return false;
-  openDelegate(r, { preset });
+  openDelegate(r, { preset, tabId });
   return true;
 }
 
-export async function openDelegate(r, { preset: presetId = '' } = {}) {
+export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = null } = {}) {
   const esc = ctx.esc;
   if (!agents.length && !presetId) {
     ctx.toast('Set up an agent first, in Settings › Agents.');
@@ -261,9 +305,9 @@ export async function openDelegate(r, { preset: presetId = '' } = {}) {
       choose(shown.find(a => a.id === b.dataset.agent) || pick);
     });
     // A quick task: its agent (added to the list when you don't have it) and its task.
-    const usePreset = id => {
+    const usePreset = (id, agent = null) => {
       const p = presetById(id);
-      const a = p && agentFor(p, agents);
+      const a = agent || (p && agentFor(p, agents));
       if (!a) return;
       if (!shown.some(x => x.id === a.id)) { shown.push(a); $b('#agPicks').innerHTML = cardsHtml(); }
       choose(a);
@@ -285,7 +329,17 @@ export async function openDelegate(r, { preset: presetId = '' } = {}) {
     });
     $b('[data-m=cancel]').onclick = () => ctx.closeModal();
     $b('#agTask').focus();
-    if (presetId && presets.some(p => p.id === presetId)) { usePreset(presetId); if (!$b('#agFolder').value) $b('#agFolder').focus(); }
+    // From the right-click menu: an agent you picked (and the folder to ask for), or a preset.
+    const asked = !presets.some(p => p.id === presetId) && shown.find(a => a.id === presetId);
+    if (asked) {
+      choose(asked);
+      const t = r.g.tabs.find(x => x.id === tabFor) || r.g.tabs[0] || {};
+      $b('#agTask').value = taskForTab(asked, { url: t.url || t.pendingUrl || '', title: ctx.titleOf(t) });
+      const pre = presetOfAgent(asked, page);
+      box.querySelectorAll('[data-preset]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.preset === pre?.id)));
+      if (!$b('#agFolder').value) $b('#agFolder').focus();
+    }
+    else if (presetId && presets.some(p => p.id === presetId)) { usePreset(presetId); if (!$b('#agFolder').value) $b('#agFolder').focus(); }
     $b('[data-m=ok]').onclick = async () => {
       // The helper is reached through native messaging: ask for it inside the click, before any await.
       const native = AI.requestNativeAccess();

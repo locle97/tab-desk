@@ -128,3 +128,20 @@ test('quick delegate: presets fit the page, use your agent when you have it, and
   assert.equal(Q.groupTitleFor(Q.pageOf('https://github.com/a/b/actions/runs/9'), { title: 'CI' }), 'Run 9 · CI');
   assert.ok(Q.groupTitleFor(pr, { title: 'x'.repeat(80) }).length <= 50);
 });
+
+test('delegating a tab to an agent needs no task: its preset when the page fits, else its own job on the tab', async () => {
+  const Q = await import('../src/lib/quick-delegate.js');
+  const pr = { url: 'https://github.com/acme/pay/pull/139', title: 'Retry webhooks · PR #139' };
+  const run = { url: 'https://github.com/acme/pay/actions/runs/7', title: 'CI' };
+  const doc = { url: 'https://docs.example/x', title: 'Spec' };
+  const [ci, review, babysit, inv] = ['ci-fixer', 'review-answerer', 'pr-babysitter', 'investigator'].map(id => cleanAgent(DEFAULT_AGENTS.find(a => a.id === id)));
+  assert.match(Q.taskForTab(babysit, pr), /^Babysit pull request #139/);
+  assert.match(Q.taskForTab(ci, run), /Fix the failure in GitHub Actions run 7/);
+  assert.match(Q.taskForTab(review, pr), /Answer the unresolved review comments on pull request #139/);
+  assert.match(Q.taskForTab(inv, run), /Find out why GitHub Actions run 7/);
+  assert.match(Q.taskForTab(babysit, run), /Do what your instructions say for GitHub Actions run 7 in acme\/pay/, 'no babysit preset for a run');
+  const mine = cleanAgent({ id: 'x', name: 'Docs writer' });
+  assert.match(Q.taskForTab(mine, doc), /Do what your instructions say for the page “Spec” \(https:\/\/docs\.example\/x\)/);
+  assert.match(Q.taskForTab(cleanAgent({ id: 'y', name: 'CI Fixer' }), pr), /Fix the failing checks on pull request #139/, 'your agent named like a starter gets its preset');
+  assert.deepEqual(Q.tabItem(doc), { kind: 'tab', title: 'Spec', url: 'https://docs.example/x' });
+});
