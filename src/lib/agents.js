@@ -15,7 +15,7 @@ export const RUNS_KEY = 'agentRuns';
 export const FOLDERS_KEY = 'agentFolders';
 export const MAX_AGENTS = 12;
 export const MAX_RUNS = 40;
-export const MAX_RUNNING = 3;
+export const MAX_RUNNING = 5;
 export const MAX_INSTRUCTIONS = 4000;
 export const MAX_TASK = 8000;
 export const MODELS = ['sonnet', 'opus', 'haiku'];
@@ -36,6 +36,8 @@ export const DEFAULT_AGENTS = [
     instructions: 'You fix failing CI on a pull request. Read the failed run with `gh run view <id> --log-failed`, reproduce the failure locally, make the smallest fix, and run the related tests. Then commit with a clear message and push to the pull request’s branch. If the failure is flaky or not caused by the pull request, don’t change code: say so and stop.' },
   { id: 'review-answerer', name: 'Review answerer', model: 'sonnet', level: 'push', minutes: 45, usd: 3, color: 'cyan',
     instructions: 'You answer review comments on a pull request. Read the unresolved review threads (`gh pr view <n> --comments`, or `gh api` for review threads). For each one, make the change the reviewer asked for, or explain why not. Run the related tests, then commit and push to the pull request’s branch. List each comment and what you did about it in your summary.' },
+  { id: 'pr-babysitter', name: 'PR babysitter', model: 'sonnet', level: 'push', minutes: 120, usd: 5, color: 'blue',
+    instructions: 'You look after a pull request until it’s ready to merge. Loop: wait for its checks (`gh pr checks <n> --watch`), read any failed run (`gh run view <id> --log-failed`) and fix failures the pull request caused; read unresolved review threads and make the change asked for, or reply on the thread when you disagree. Run the related tests, commit with a clear message and push to the pull request’s branch, then wait for the checks again. Don’t change code for a flaky or unrelated failure: re-run it once (`gh run rerun <id> --failed`) and say so. Stop when every check passes and no review thread is unresolved. Never merge.' },
   { id: 'investigator', name: 'Investigator', model: 'sonnet', level: 'read', minutes: 30, usd: 2, color: 'green',
     instructions: 'You find out why something happens, without changing anything. Read the code, the logs and the pull request or run you are given, and explain the cause in a few sentences with the files and lines that matter, then suggest the fix.' },
 ];
@@ -140,6 +142,33 @@ export function trimRuns(list) {
   const out = [...list].sort((a, b) => (b.created || 0) - (a.created || 0));
   while (out.length > MAX_RUNS) { const i = out.map(r => LIVE.has(r.status)).lastIndexOf(false); out.splice(i < 0 ? out.length - 1 : i, 1); }
   return out;
+}
+
+const RANK = { needs_you: 0, starting: 1, running: 1, failed: 2, done: 3, stopped: 4 };
+/** A task's runs, several at once: the ones that need you first, then the working ones, then the rest; newest first within each. */
+export function runsOfGroup(runs, group) {
+  return (runs || []).filter(r => r.group === group)
+    .sort((a, b) => (RANK[a.status] ?? 5) - (RANK[b.status] ?? 5) || (b.created || 0) - (a.created || 0));
+}
+
+/** Words for a task's row chip when it has several runs: "CI fixer needs you · +2 (1 working)". */
+export function groupChipText(list) {
+  if (!list?.length) return '';
+  const head = chipText(list[0]);
+  if (list.length === 1) return head;
+  const working = list.slice(1).filter(r => LIVE.has(r.status)).length;
+  return `${head} · +${list.length - 1}${working ? ` (${working} working)` : ''}`;
+}
+
+/**
+ * The working run (of any task) that works right in this folder, not in a worktree of its own. A new run
+ * there gets its own worktree by default: two agents editing one checkout trip over each other.
+ */
+export function folderBusy(runs, folder) {
+  const norm = p => String(p || '').trim().replace(/[\\/]+$/, '');
+  const f = norm(folder);
+  if (!f) return null;
+  return (runs || []).find(r => LIVE.has(r.status) && !r.worktree && (norm(r.folder) === f || norm(r.cwd) === f)) || null;
 }
 
 /** A command to take the session over in a terminal. */

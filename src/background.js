@@ -10,6 +10,7 @@ import { cleanPick } from './lib/ai-core.js';
 import { UNTITLED } from './lib/model.js';
 import { ALARM as AGENT_ALARM, refreshRuns, runOfNotification, listRuns, ensureAlarm as ensureAgentAlarm } from './lib/agent-runs.js';
 import { LIVE as AGENT_LIVE } from './lib/agents.js';
+import { delegateFromMenu, QUICK_MENU } from './lib/quick-run.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
 
@@ -33,9 +34,9 @@ async function openDashboard({ palette = false, view = '', windowId } = {}) {
   await chrome.tabs.create({ url: PAGE + (hash ? `#${hash}` : ''), ...(windowId != null && { windowId }) });
 }
 
-// Right-click menus: "Open full dashboard" on the toolbar icon, and "Watch this tab" on any page: pick a
+// Right-click menus: "Open full dashboard" on the toolbar icon, "Watch this tab" on any page: pick a
 // part to watch, any change on the page, or the page starting to say your selected words (all with no AI),
-// and More options… for the full Watch sheet.
+// and More options… for the full Watch sheet; and "Delegate to an agent" (lib/quick-run.js).
 const PAGE_CONTEXTS = ['page', 'frame', 'selection', 'link', 'image'];
 let menuChain = Promise.resolve();
 function buildMenus() {
@@ -49,6 +50,9 @@ function buildMenus() {
     add({ id: 'watch:sel', parentId: 'watch', title: 'When the page says “%s”', contexts: ['selection'] });
     add({ id: 'watch:sep', parentId: 'watch', type: 'separator', contexts: PAGE_CONTEXTS });
     add({ id: 'watch:more', parentId: 'watch', title: 'More options…', contexts: PAGE_CONTEXTS });
+    // Delegate to an agent ›: presets on GitHub pull request and Actions run pages, and the full sheet anywhere.
+    add({ id: 'delegate', title: 'Delegate to an agent', contexts: PAGE_CONTEXTS });
+    for (const m of QUICK_MENU) add({ ...m, parentId: 'delegate', contexts: PAGE_CONTEXTS });
   }).catch(e => console.error('Menus failed', e));
   return menuChain;
 }
@@ -58,6 +62,9 @@ chrome.runtime.onStartup.addListener(() => { buildMenus(); });
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'open-dashboard') openDashboard({ windowId: tab?.windowId });
   else if (String(info.menuItemId).startsWith('watch:')) watchFromMenu(info, tab).catch(e => console.error('Watch from the menu failed', e));
+  else if (String(info.menuItemId).startsWith('delegate:')) {
+    delegateFromMenu(String(info.menuItemId).slice(9), tab, { note, openDashboard }).catch(e => { console.error('Delegate from the menu failed', e); note('Couldn’t start the agent', e?.message || String(e)); });
+  }
 });
 
 /** A short Chrome notification from the right-click watch (no buttons). */

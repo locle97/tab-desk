@@ -5,12 +5,13 @@
 import * as AR from './lib/agent-runs.js';
 import {
   AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, LEVELS, LEVEL_SHORT, MODELS, MINUTES, MAX_AGENTS, MAX_TASK, MAX_INSTRUCTIONS, COLORS, DEFAULT_AGENTS,
-  STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money,
+  STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, groupChipText, folderBusy, MAX_RUNNING,
 } from './lib/agents.js';
 import { CLAUDE_EFFORTS } from './lib/ai-core.js';
 import { prsOfTabs, prKey } from './lib/pr.js';
 import { runsOfTabs } from './lib/run.js';
 import * as AI from './lib/ai.js';
+import { PRESETS, presetById, agentFor } from './lib/quick-delegate.js';
 
 let ctx = null;
 let agents = cleanAgents(null);
@@ -52,8 +53,12 @@ function schedulePoll() {
   if (!want && poll) { clearInterval(poll); poll = null; }
 }
 
-/** The run shown for a task: its newest one. */
-export const runOf = name => runs.filter(r => r.group === name).sort((a, b) => (b.created || 0) - (a.created || 0))[0] || null;
+/** A task's runs: the ones that need you first, then the working ones, then the rest. */
+export const runsOf = name => runsOfGroup(runs, name);
+/** Runs you opened or closed on a card, so a redraw keeps them that way. */
+const toggled = new Map();
+/** Show a run open on its card (a notification click). */
+export const unfold = id => { toggled.set(id, true); };
 export const workingCount = () => runs.filter(r => LIVE.has(r.status)).length;
 export const allRuns = () => runs;
 export const agentList = () => agents;
@@ -62,11 +67,13 @@ export const agentList = () => agents;
 
 /** The agent chip on a task's row. */
 export function rowChip(name) {
-  const r = runOf(name);
+  const list = runsOf(name);
+  const r = list[0];
   if (!r) return '';
   const esc = ctx.esc;
-  const tip = `${r.name}: ${STATUS_LABEL[r.status] || r.status}. ${runMeta(r)}\nTask: ${r.task}${r.question ? `\nQuestion: ${r.question}` : ''}${r.error ? `\n${r.error}` : ''}\nClick to see what it did.`;
-  return `<div class="b-watches"><button class="ag-chip st-${CHIP[r.status] || 'stop'}" data-act="b-open" type="button" title="${esc(tip)}">${BOT}<span>${esc(chipText(r))}</span></button></div>`;
+  const one = x => `${x.name}: ${STATUS_LABEL[x.status] || x.status}. ${runMeta(x)}\nTask: ${x.task}${x.question ? `\nQuestion: ${x.question}` : ''}${x.error ? `\n${x.error}` : ''}`;
+  const tip = `${list.slice(0, 5).map(one).join('\n\n')}${list.length > 5 ? `\n\n+${list.length - 5} more` : ''}\nClick to see what ${list.length > 1 ? 'they' : 'it'} did.`;
+  return `<div class="b-watches"><button class="ag-chip st-${CHIP[r.status] || 'stop'}" data-act="b-open" type="button" title="${esc(tip)}">${BOT}<span>${esc(groupChipText(list))}</span></button></div>`;
 }
 
 /** The Delegate button for a row (or the card). */
@@ -74,10 +81,16 @@ export function delegateButton({ compact = false } = {}) {
   return `<button class="b-act ag-deleg${compact ? ' icon' : ''}" data-act="ag-delegate" type="button" title="Delegate a task on this group to an agent (a Claude Code session on this computer)" aria-label="Delegate to an agent">${BOT}${compact ? '' : '<span>Delegate</span>'}</button>`;
 }
 
-/** The run on a task's card: who, how it's going, the task, its steps, the result or question, and what you can do. */
+/** A task's runs on its card. With several, the ones that work or need you are open; the others fold to their head. */
 export function cardSection(name) {
-  const r = runOf(name);
-  if (!r) return '';
+  const list = runsOf(name);
+  if (!list.length) return '';
+  if (list.length === 1) return runHtml(list[0], true);
+  return `<div class="ag-runs"><div class="b-label">${list.length} agent runs${list.some(r => LIVE.has(r.status)) ? ` · ${list.filter(r => LIVE.has(r.status)).length} working` : ''}</div>${list.map((r, i) => runHtml(r, toggled.has(r.id) ? toggled.get(r.id) : (LIVE.has(r.status) || r.status === 'needs_you' || i === 0), true)).join('')}</div>`;
+}
+
+/** One run: who, how it's going, the task, its steps, the result or question, and what you can do. */
+function runHtml(r, open, fold = false) {
   const esc = ctx.esc;
   const live = LIVE.has(r.status);
   const steps = (r.steps || []).slice(-40);
@@ -95,8 +108,12 @@ export function cardSection(name) {
   const files = (r.files || []).length ? `<div class="ag-files">${r.files.slice(0, 12).map(f => `<code>${esc(f)}</code>`).join('')}${r.files.length > 12 ? `<span class="b-dim">+${r.files.length - 12} more</span>` : ''}</div>` : '';
   const where = [r.model, r.effort && `effort ${r.effort}`, LEVEL_SHORT[r.level], r.branch ? `branch ${r.branch}` : r.cwd || r.folder].filter(Boolean).join(' · ');
   const cmd = terminalCommand(r, OS);
+  const head = `${BOT}<div class="ag-who"><b>${esc(r.name)}</b><span>${esc(runMeta(r))}</span></div><span class="ag-where" title="${esc(r.cwd || r.folder)}">${esc(where)}</span>`;
+  if (fold && !open) {
+    return `<div class="ag-run folded st-${CHIP[r.status] || 'stop'}" data-run="${esc(r.id)}"><button class="ag-head" data-act="ag-fold" type="button" aria-expanded="false" title="Show this run">${head}<span class="ag-fold-task">${esc(r.task)}</span></button></div>`;
+  }
   return `<div class="ag-run st-${CHIP[r.status] || 'stop'}" data-run="${esc(r.id)}">
-    <div class="ag-head">${BOT}<div class="ag-who"><b>${esc(r.name)}</b><span>${esc(runMeta(r))}</span></div><span class="ag-where" title="${esc(r.cwd || r.folder)}">${esc(where)}</span></div>
+    ${fold ? `<button class="ag-head" data-act="ag-fold" type="button" aria-expanded="true" title="Fold this run">${head}</button>` : `<div class="ag-head">${head}</div>`}
     <div class="ag-task"><span class="b-label">Task</span><p>${esc(r.task)}</p></div>
     ${r.note ? `<p class="ag-note">${esc(r.note)}</p>` : ''}
     ${steps.length ? `<ol class="ag-steps" aria-label="What the agent did">${steps.map(stepLi).join('')}${thinking ? `<li class="now"><span class="i" aria-hidden="true"><span class="ai-spin"></span></span><span class="t">${esc(r.now || 'Thinking…')}</span><span class="at">now</span></li>` : ''}</ol>` : live ? '<p class="ag-note"><span class="ai-spin" aria-hidden="true"></span> Starting Claude Code…</p>' : ''}
@@ -119,6 +136,7 @@ export function handleAgentAction(a, el, e, r) {
   const fail = err => ctx.toast(esc(err?.message || String(err)));
   switch (a) {
     case 'ag-delegate': e.stopPropagation(); if (r) openDelegate(r); return true;
+    case 'ag-fold': if (id) { toggled.set(id, el.getAttribute('aria-expanded') !== 'true'); ctx.renderBoardIfShown(); } return true;
     case 'ag-stop': if (run) AR.stopRun(run.id).then(() => ctx.toast(`Stopping ${esc(run.name)}…`), fail); return true;
     case 'ag-reply': {
       const input = document.getElementById(`agReply-${id}`);
@@ -161,25 +179,33 @@ async function contextOf(r) {
 }
 
 /** The Delegate sheet for the task holding tab `tabId`. Returns false when no task holds it. */
-export function openDelegateForTab(tabId, rows) {
+export function openDelegateForTab(tabId, rows, preset = '') {
   const r = rows.find(x => x.g.tabs.some(t => t.id === tabId));
   if (!r) return false;
-  openDelegate(r);
+  openDelegate(r, { preset });
   return true;
 }
 
-export async function openDelegate(r) {
+export async function openDelegate(r, { preset: presetId = '' } = {}) {
   const esc = ctx.esc;
-  if (!agents.length) {
+  if (!agents.length && !presetId) {
     ctx.toast('Set up an agent first, in Settings › Agents.');
     ctx.AIUI.openAiSettings({ tab: 'agents' });
     return;
   }
-  const running = runOf(r.name);
-  if (running && LIVE.has(running.status)) { ctx.toast(`${esc(running.name)} is already working on ${esc(r.name)}. Stop it first, or wait for it.`); return; }
+  const live = runs.filter(x => LIVE.has(x.status));
+  if (live.length >= MAX_RUNNING) { ctx.toast(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`); return; }
+  const here = live.filter(x => x.group === r.name);
   const c = await contextOf(r);
   const repo = c.prs[0]?.repo || c.runs[0]?.repo || '';
-  let pick = agents[0];
+  // Quick tasks for the task's pull request or run: a click picks the agent and writes the task.
+  const page = c.prs[0] ? { kind: 'pr', repo: c.prs[0].repo, number: c.prs[0].number, url: c.prs[0].url }
+    : c.runs.find(x => x.run) ? { kind: 'run', repo: c.runs.find(x => x.run).repo, run: c.runs.find(x => x.run).run, url: c.runs.find(x => x.run).url } : null;
+  const presets = page ? PRESETS.filter(p => p.on.includes(page.kind)) : [];
+  // The agents to pick from: yours, plus a starter agent a quick task uses when you don't have it.
+  const shown = [...agents];
+  if (!shown.length) { const a = agentFor(presetById(presetId) || PRESETS[0], []); if (a) shown.push(a); }
+  let pick = shown[0];
   const folderFor = a => a.folder || (repo && folders[repo]) || '';
   const known = [...new Set([...Object.values(folders), ...agents.map(a => a.folder)].filter(Boolean))];
   const item = (key, label, checked, sub = '') => `<label class="w-check"><input type="checkbox" data-ctx="${key}" ${checked ? 'checked' : ''}><span>${label}${sub ? ` <span class="w-hint">${sub}</span>` : ''}</span></label>`;
@@ -189,10 +215,12 @@ export async function openDelegate(r) {
     ...c.others.map((p, i) => item(`tab${i}`, esc(p.title), c.prs.length + c.runs.length === 0, esc(String(p.url).replace(/^https?:\/\//, '').slice(0, 60)))),
     ...(c.sums.length ? [item('sums', `Tab Desk’s summaries of ${c.sums.length === 1 ? 'its tab' : `its ${c.sums.length} tabs`}`, false)] : []),
   ];
-  const cardsHtml = () => agents.map(a => `<button class="ag-pick" type="button" data-agent="${esc(a.id)}" aria-pressed="${a.id === pick.id}" style="--ac:var(--g-${esc(a.color)})"><b>${esc(a.name)}</b><span>${esc(a.instructions.split(/(?<=[.!?])\s/)[0].slice(0, 90))}</span><span class="m">${esc(a.model)} · ${esc(LEVEL_SHORT[a.level])}</span></button>`).join('');
+  const cardsHtml = () => shown.map(a => `<button class="ag-pick" type="button" data-agent="${esc(a.id)}" aria-pressed="${a.id === pick.id}" style="--ac:var(--g-${esc(a.color)})"><b>${esc(a.name)}</b><span>${esc(a.instructions.split(/(?<=[.!?])\s/)[0].slice(0, 90))}</span><span class="m">${esc(a.model)} · ${esc(LEVEL_SHORT[a.level])}</span></button>`).join('');
   const modelOpts = a => [...new Set([a.model, ...MODELS])].map(m => `<option value="${esc(m)}"${m === a.model ? ' selected' : ''}>${esc(m)}${m === a.model ? ' (agent default)' : ''}</option>`).join('');
   ctx.openModal(`<div class="dialog-head"><h2>Delegate “${esc(r.name)}” to an agent</h2><p>It runs as a Claude Code session on this computer, in the background, even with Chrome closed. You’ll see its steps on this task’s card and get a notification when it’s done or needs you.</p></div>
     <div class="dialog-body w-sheet ag-sheet">
+      ${here.length ? `<p class="ag-also">${BOT}<span>${here.map(x => `<b>${esc(x.name)}</b>`).join(', ')} ${here.length === 1 ? 'is' : 'are'} already working on this task. This one runs alongside${here.length === 1 ? ' it' : ''}.</span></p>` : ''}
+      ${presets.length ? `<div class="w-field"><span class="w-label">Quick tasks</span><div class="ag-presets" id="agPresets">${presets.map(p => `<button class="chip" type="button" data-preset="${p.id}" aria-pressed="false">${esc(p.title)}</button>`).join('')}</div></div>` : ''}
       <div class="w-field"><span class="w-label">Agent</span><div class="ag-picks" id="agPicks">${cardsHtml()}</div><span class="w-hint">Add or change agents in Settings › Agents.</span></div>
       <label class="w-field"><span class="w-label">Task</span><textarea id="agTask" rows="3" maxlength="${MAX_TASK}" placeholder="For example: fix the failing check on the PR and push to its branch. Don’t change the public API."></textarea>
         <span class="w-hint">The agent’s own instructions come first; this is what you want done this time.</span></label>
@@ -203,7 +231,8 @@ export async function openDelegate(r) {
         <div class="w-field"><span class="w-label">Model</span><select id="agModel">${modelOpts(pick)}</select>
           <select id="agEffort" aria-label="Effort"><option value="">Effort: ${pick.effort ? `${esc(pick.effort)} (agent default)` : 'from Settings'}</option>${CLAUDE_EFFORTS.map(x => `<option value="${x}">Effort: ${x}</option>`).join('')}</select></div>
       </div>
-      <label class="w-check"><input type="checkbox" id="agWorktree"><span>Work in a separate copy (a git worktree on a new branch), so it never touches files you’re editing${c.prs[0]?.head ? `. It starts from the PR’s branch <code>${esc(c.prs[0].head)}</code>` : ''}.</span></label>
+      <label class="w-check"><input type="checkbox" id="agWorktree"${folderBusy(runs, folderFor(pick)) ? ' checked' : ''}><span>Work in a separate copy (a git worktree on a new branch), so it never touches files you’re editing${c.prs[0]?.head ? `. It starts from the PR’s branch <code>${esc(c.prs[0].head)}</code>` : ''}.</span></label>
+      <span class="w-hint ag-wt-why" id="agWtWhy"></span>
     </div>
     <div class="dialog-foot"><span class="w-hint ag-perm" id="agPerm"></span><span class="grow"></span><button class="btn" data-m="cancel" type="button">Cancel</button><button class="btn primary" data-m="ok" type="button">Start agent</button></div>`,
   box => {
@@ -211,17 +240,41 @@ export async function openDelegate(r) {
     let folderTouched = false;
     const paintPerm = () => { $b('#agPerm').textContent = `May ${LEVEL_SHORT[pick.level]}. Stops after ${pick.minutes} min${pick.usd ? ` or ${money(pick.usd)} of usage` : ''}.`; };
     paintPerm();
-    $b('#agPicks').addEventListener('click', e => {
-      const b = e.target.closest('[data-agent]');
-      if (!b) return;
-      pick = agents.find(a => a.id === b.dataset.agent) || pick;
-      box.querySelectorAll('[data-agent]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    // Another agent works right in this folder: give this one its own worktree, unless you untick it.
+    let wtTouched = false;
+    const paintWorktree = () => {
+      const busy = folderBusy(runs, $b('#agFolder').value);
+      if (busy && !wtTouched) $b('#agWorktree').checked = true;
+      $b('#agWtWhy').textContent = busy ? `${busy.name} is working in this folder, so this agent gets its own copy. Untick it only if they won’t touch the same files.` : '';
+    };
+    paintWorktree();
+    $b('#agWorktree').addEventListener('change', () => { wtTouched = true; });
+    function choose(a) {
+      pick = a;
+      box.querySelectorAll('[data-agent]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.agent === a.id)));
       $b('#agModel').innerHTML = modelOpts(pick);
       $b('#agEffort').options[0].textContent = `Effort: ${pick.effort ? `${pick.effort} (agent default)` : 'from Settings'}`;
       if (!folderTouched) $b('#agFolder').value = folderFor(pick);
-      paintPerm();
+      paintPerm(); paintWorktree();
+    }
+    $b('#agPicks').addEventListener('click', e => {
+      const b = e.target.closest('[data-agent]');
+      if (!b) return;
+      choose(shown.find(a => a.id === b.dataset.agent) || pick);
     });
-    $b('#agFolder').addEventListener('input', () => { folderTouched = true; });
+    // A quick task: its agent (added to the list when you don't have it), its task, and its own worktree on the PR's branch.
+    const usePreset = id => {
+      const p = presetById(id);
+      const a = p && agentFor(p, agents);
+      if (!a) return;
+      if (!shown.some(x => x.id === a.id)) { shown.push(a); $b('#agPicks').innerHTML = cardsHtml(); }
+      choose(a);
+      $b('#agTask').value = p.task(page);
+      if (!wtTouched) $b('#agWorktree').checked = true;
+      box.querySelectorAll('[data-preset]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.preset === id)));
+    };
+    $b('#agPresets')?.addEventListener('click', e => { const b = e.target.closest('[data-preset]'); if (b) usePreset(b.dataset.preset); });
+    $b('#agFolder').addEventListener('input', () => { folderTouched = true; paintWorktree(); });
     // Say whether the folder is there and which repo it is, once you leave the field.
     $b('#agFolder').addEventListener('change', async () => {
       const v = $b('#agFolder').value.trim();
@@ -235,6 +288,7 @@ export async function openDelegate(r) {
     });
     $b('[data-m=cancel]').onclick = () => ctx.closeModal();
     $b('#agTask').focus();
+    if (presetId && presets.some(p => p.id === presetId)) { usePreset(presetId); if (!$b('#agFolder').value) $b('#agFolder').focus(); }
     $b('[data-m=ok]').onclick = async () => {
       // The helper is reached through native messaging: ask for it inside the click, before any await.
       const native = AI.requestNativeAccess();
@@ -253,7 +307,7 @@ export async function openDelegate(r) {
           branch: $b('#agWorktree').checked ? (pr?.head || '') : '', worktree: $b('#agWorktree').checked, repo, prUrl: pr?.url || '' });
         ctx.closeModal();
         ctx.openCard?.(r.g.id);
-        ctx.toast(`${esc(run.name)} is working on ${esc(r.name)}. You’ll get a notification when it’s done or needs you.`);
+        ctx.toast(`${esc(run.name)} is working on ${esc(r.name)}${here.length ? `, alongside ${here.length === 1 ? esc(here[0].name) : `${here.length} other agents`}` : ''}. You’ll get a notification when it’s done or needs you.`);
       } catch (e) {
         btn.disabled = false; btn.textContent = 'Start agent';
         ctx.toast(esc(e.message || String(e)));
@@ -266,7 +320,7 @@ export async function openDelegate(r) {
 
 export function agentsPanelHtml() {
   return `<h3 class="first">Agents</h3>
-    <p class="ai-muted ai-small">Hand a task to an agent from a task’s <b>Delegate</b> button. Each run is a Claude Code session on this computer, through the Claude Code helper (Settings › General › Cloud), with your Claude Code sign-in. It works in the folder you pick (or in a separate git worktree when you tick that in the Delegate sheet), keeps going with Chrome closed, and notifies you when it’s done or needs you. Usage counts toward that Claude account.</p>
+    <p class="ai-muted ai-small">Hand a task to an agent from a task’s <b>Delegate</b> button. Each run is a Claude Code session on this computer, through the Claude Code helper (Settings › General › Cloud), with your Claude Code sign-in. It works in the folder you pick (or in a separate git worktree when you tick that in the Delegate sheet), keeps going with Chrome closed, and notifies you when it’s done or needs you. A task can have several agents working at once (up to 5 in all). Usage counts toward that Claude account.</p>
     <div class="ag-list" id="agList"></div>
     <div class="wp-foot"><button class="link ai-small" id="agAdd" type="button">+ Add an agent</button><button class="link ai-small" id="agReset" type="button">Add the starter agents</button></div>
     <p class="ai-muted ai-small">What it may do is enforced with Claude Code’s own permission rules: a guard against mistakes, not a sandbox. Anything not allowed is refused, never asked (nobody is there to answer).</p>`;
