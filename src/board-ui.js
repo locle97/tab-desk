@@ -511,7 +511,8 @@ export function openRunCard(runId) {
   const run = AG.allRuns().find(x => x.id === runId);
   const r = run && rows.find(x => x.name === run.group);
   if (!r) return false;
-  if (openId !== r.g.id) toggleRow(r.g.id);
+  AG.unfold(runId);
+  if (openId !== r.g.id) toggleRow(r.g.id); else ctx.renderBoardIfShown();
   requestAnimationFrame(() => document.querySelector(`.ag-run[data-run="${runId}"]`)?.scrollIntoView({ block: 'center' }));
   return true;
 }

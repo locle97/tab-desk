@@ -15,7 +15,7 @@ export const RUNS_KEY = 'agentRuns';
 export const FOLDERS_KEY = 'agentFolders';
 export const MAX_AGENTS = 12;
 export const MAX_RUNS = 40;
-export const MAX_RUNNING = 3;
+export const MAX_RUNNING = 5;
 export const MAX_INSTRUCTIONS = 4000;
 export const MAX_TASK = 8000;
 export const MODELS = ['sonnet', 'opus', 'haiku'];
@@ -140,6 +140,33 @@ export function trimRuns(list) {
   const out = [...list].sort((a, b) => (b.created || 0) - (a.created || 0));
   while (out.length > MAX_RUNS) { const i = out.map(r => LIVE.has(r.status)).lastIndexOf(false); out.splice(i < 0 ? out.length - 1 : i, 1); }
   return out;
+}
+
+const RANK = { needs_you: 0, starting: 1, running: 1, failed: 2, done: 3, stopped: 4 };
+/** A task's runs, several at once: the ones that need you first, then the working ones, then the rest; newest first within each. */
+export function runsOfGroup(runs, group) {
+  return (runs || []).filter(r => r.group === group)
+    .sort((a, b) => (RANK[a.status] ?? 5) - (RANK[b.status] ?? 5) || (b.created || 0) - (a.created || 0));
+}
+
+/** Words for a task's row chip when it has several runs: "CI fixer needs you · +2 (1 working)". */
+export function groupChipText(list) {
+  if (!list?.length) return '';
+  const head = chipText(list[0]);
+  if (list.length === 1) return head;
+  const working = list.slice(1).filter(r => LIVE.has(r.status)).length;
+  return `${head} · +${list.length - 1}${working ? ` (${working} working)` : ''}`;
+}
+
+/**
+ * The working run (of any task) that works right in this folder, not in a worktree of its own. A new run
+ * there gets its own worktree by default: two agents editing one checkout trip over each other.
+ */
+export function folderBusy(runs, folder) {
+  const norm = p => String(p || '').trim().replace(/[\\/]+$/, '');
+  const f = norm(folder);
+  if (!f) return null;
+  return (runs || []).find(r => LIVE.has(r.status) && !r.worktree && (norm(r.folder) === f || norm(r.cwd) === f)) || null;
 }
 
 /** A command to take the session over in a terminal. */

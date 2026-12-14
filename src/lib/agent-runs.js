@@ -45,13 +45,12 @@ export async function ensureAlarm() { await chrome.alarms.create(ALARM, { delayI
 export async function checkFolder(folder) { return ask({ type: 'agent-folder', folder }, 30000); }
 
 /**
- * Start a run. o: { agent, group, groupId, task, items, folder, model, effort, branch, worktree, repo, prUrl }.
+ * Start a run. A task can have several at once (up to MAX_RUNNING in all). o: { agent, group, groupId, task, items, folder, model, effort, branch, worktree, repo, prUrl }.
  * Returns the stored run. Throws AgentError with a plain message.
  */
 export async function startRun(o) {
   const running = (await listRuns()).filter(r => LIVE.has(r.status));
   if (running.length >= MAX_RUNNING) throw new AgentError(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`, 'busy');
-  if (running.some(r => r.group === o.group)) throw new AgentError('An agent is already working on this task. Stop it first, or reply to it when it’s done.', 'busy');
   const settings = await AI.getSettings();
   const a = o.agent;
   const effort = o.effort || a.effort || settings.claudeCodeEffort || 'medium';

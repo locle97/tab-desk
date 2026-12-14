@@ -179,6 +179,42 @@ try {
   assert.equal(await page.locator('.ag-run').count(), 0);
   step('Open in terminal copies the resume command; Dismiss forgets the run and keeps a worktree with changes');
 
+  /* Several agents on one task at once. The first works right in the folder; the second gets its own worktree by default. */
+  await page.click('.b-row:has-text("Incident 4821") [data-act=ag-delegate]');
+  await page.waitForSelector('.ag-sheet');
+  assert.equal(await page.locator('.ag-also').count(), 0, 'nothing else works on it yet');
+  await page.fill('#agTask', 'Look into the flaky webhook test.');
+  await page.click('[data-m=ok]');
+  await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-run').length === 1);
+  await page.click('.b-row:has-text("Incident 4821") [data-act=ag-delegate]');
+  await page.waitForSelector('.ag-sheet');
+  assert.match(await page.textContent('.ag-also'), /CI fixer is already working on this task/);
+  assert.ok(await page.isChecked('#agWorktree'), 'its own worktree, since CI fixer works right in the folder');
+  assert.match(await page.textContent('#agWtWhy'), /CI fixer is working in this folder/);
+  await page.click('.ag-pick:has-text("Investigator")');
+  await page.fill('#agFolder', repo);
+  await page.fill('#agTask', 'Find out why the e2e job is slow.');
+  await page.click('[data-m=ok]');
+  await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-run').length === 2);
+  assert.match(await page.textContent('.b-row:has-text("Incident 4821") .ag-chip'), /· \+1 \(1 working\)/);
+  assert.match(await page.textContent('.ag-runs > .b-label'), /2 agent runs · 2 working/);
+  if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-two-agents.png') });
+  const both = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns;
+  assert.equal(both.length, 2);
+  assert.equal(both.find(x => x.name === 'Investigator').worktree ? 1 : 0, 1, 'the second has a worktree');
+  assert.equal(both.find(x => x.name === 'CI fixer').worktree, '', 'the first works in the folder');
+  step('two agents work on one task at once; the second gets its own worktree');
+
+  await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-ask').length === 2, null, { timeout: 40000 });
+  assert.equal(await page.locator('.ag-run.folded').count(), 0, 'both need you, so both stay open');
+  for (const id of both.map(x => x.id)) { await page.fill(`#agReply-${id}`, 'Skip it.'); await page.click(`.ag-run[data-run="${id}"] [data-act=ag-reply]`); }
+  await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-done').length === 2, null, { timeout: 40000 });
+  assert.equal(await page.locator('.ag-run.folded').count(), 1, 'once done, the older one folds to its head');
+  await page.click('.ag-run.folded [data-act=ag-fold]');
+  await page.waitForFunction(() => !document.querySelector('.ag-run.folded'));
+  if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-two-done.png') });
+  step('settled runs fold and open on a click');
+
   assert.deepEqual(errors, []);
   step('no page errors');
 } finally {

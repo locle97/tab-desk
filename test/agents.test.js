@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  cleanAgent, cleanAgents, DEFAULT_AGENTS, buildSystem, buildTask, contextLines, newRunId, mergeState, trimRuns, terminalCommand, runMeta, chipText, notification, MAX_RUNS,
+  cleanAgent, cleanAgents, DEFAULT_AGENTS, buildSystem, buildTask, contextLines, newRunId, mergeState, trimRuns, terminalCommand, runMeta, chipText, notification, MAX_RUNS, runsOfGroup, groupChipText, folderBusy,
 } from '../src/lib/agents.js';
 
 test('agents: nothing saved gives the starter agents; an empty list stays empty; bad values are cleaned', () => {
@@ -70,4 +70,34 @@ test('what the row, the card and the notification say', () => {
   assert.deepEqual(n, { title: 'CI fixer needs you · Incident', message: 'Which key?' });
   assert.equal(notification({ name: 'A', status: 'done', result: 'Fixed it.\nNEEDS YOU: nothing' }).message, 'Fixed it.');
   assert.equal(notification({ name: 'A', status: 'failed', error: 'Out of budget.' }).message, 'Out of budget.');
+});
+
+test('a task can have several runs: needs-you first, then working, then the rest, newest first', () => {
+  const runs = [
+    { id: 'a', group: 'T', status: 'done', created: 5, name: 'A' },
+    { id: 'b', group: 'T', status: 'running', created: 3, name: 'B', now: 'Thinking…' },
+    { id: 'c', group: 'T', status: 'needs_you', created: 1, name: 'C' },
+    { id: 'd', group: 'T', status: 'running', created: 4, name: 'D' },
+    { id: 'e', group: 'Other', status: 'running', created: 9, name: 'E' },
+  ];
+  assert.deepEqual(runsOfGroup(runs, 'T').map(r => r.id), ['c', 'd', 'b', 'a']);
+  assert.deepEqual(runsOfGroup(runs, 'None'), []);
+  const list = runsOfGroup(runs, 'T');
+  assert.equal(groupChipText(list), 'C needs you · +3 (2 working)');
+  assert.equal(groupChipText(list.slice(3)), 'A done');
+  assert.equal(groupChipText([list[0], list[3]]), 'C needs you · +1');
+  assert.equal(groupChipText([]), '');
+});
+
+test('a folder another agent works in right now (not in a worktree) is busy', () => {
+  const runs = [
+    { id: 'a', status: 'running', folder: '~/code/app', cwd: '/home/me/code/app', worktree: '', name: 'A' },
+    { id: 'b', status: 'running', folder: '~/code/web', cwd: '/tmp/wt/b', worktree: '/tmp/wt/b', name: 'B' },
+    { id: 'c', status: 'done', folder: '~/code/api', cwd: '/home/me/code/api', worktree: '', name: 'C' },
+  ];
+  assert.equal(folderBusy(runs, '~/code/app/')?.id, 'a');
+  assert.equal(folderBusy(runs, '/home/me/code/app')?.id, 'a');
+  assert.equal(folderBusy(runs, '~/code/web'), null, 'that one has its own worktree');
+  assert.equal(folderBusy(runs, '~/code/api'), null, 'that one is done');
+  assert.equal(folderBusy(runs, ''), null);
 });
