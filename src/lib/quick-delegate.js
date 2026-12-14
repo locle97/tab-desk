@@ -59,3 +59,26 @@ export function groupTitleFor(page, { title = '', tabTitle = '' } = {}) {
   const out = raw.length > 50 ? `${raw.slice(0, 49).trim()}…` : raw;
   return out || String(tabTitle || 'Agent task').slice(0, 50);
 }
+
+/** The preset an agent does on this page without being told: its starter preset when the page fits, else none. */
+export function presetOfAgent(agent, page) {
+  if (!agent || !page) return null;
+  const starter = DEFAULT_AGENTS.find(a => a.id === agent.id || a.name.toLowerCase() === String(agent.name || '').toLowerCase());
+  return (starter && PRESETS.find(p => p.agent === starter.id && p.on.includes(page.kind))) || null;
+}
+
+/**
+ * The task for an agent you pick for a tab, with no task written: its preset when the page fits it,
+ * else "do your job on this tab". The tab's address and title go along as context (see itemOf / tabItem).
+ */
+export function taskForTab(agent, tab) {
+  const page = pageOf(tab?.url);
+  const preset = presetOfAgent(agent, page);
+  if (preset) return preset.task(page);
+  const title = String(tab?.title || '').trim();
+  const what = page?.kind === 'pr' ? `pull request #${page.number} in ${page.repo}` : page?.kind === 'run' ? `GitHub Actions run ${page.run} in ${page.repo}` : `the page ${title ? `“${title}” ` : ''}(${tab?.url || ''})`;
+  return `Do what your instructions say for ${what}. Look it up yourself; the person didn’t write a task for this run.`;
+}
+
+/** The context item for a tab that isn't a PR or run page. */
+export const tabItem = tab => ({ kind: 'tab', title: String(tab?.title || '').slice(0, 200), url: String(tab?.url || '') });

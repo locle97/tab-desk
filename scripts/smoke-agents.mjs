@@ -217,7 +217,7 @@ try {
   if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-two-done.png') });
   step('settled runs fold and open on a click');
 
-  /* Quick delegate from the right-click menu: Babysit this PR starts at once in the repo's folder, told the PR's branch. */
+  /* Right-click › Delegate this tab to › PR babysitter: starts at once with no task written (its preset on a PR), in the repo's folder, told the PR's branch. */
   const quick = (which, url) => page.evaluate(async ([which, url]) => {
     const { delegateFromMenu } = await import('./lib/quick-run.js');
     const tab = (await chrome.tabs.query({})).find(t => t.url === url);
@@ -226,7 +226,7 @@ try {
     const g = (await chrome.tabs.get(tab.id)).groupId;
     return { id: run?.id || '', tabId: tab.id, ...seen, group: g >= 0 ? (await chrome.tabGroups.get(g)).title : '' };
   }, [which, url]);
-  const q = await quick('babysit', PR);
+  const q = await quick('agent:pr-babysitter', PR);
   assert.ok(q.id, `a run started (${q.note || q.view || ''})`);
   await page.waitForFunction(id => !!document.querySelector(`.ag-run[data-run="${id}"]`), q.id);
   run = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns.find(x => x.id === q.id);
@@ -236,14 +236,27 @@ try {
   assert.equal(run.cwd, repo, 'right in the folder');
   assert.match(readFileSync(join(agentsDir, run.id, 'system.txt'), 'utf8'), /git checkout fix\/webhook-retry/);
   assert.match(readFileSync(join(agentsDir, run.id, 'prompt.txt'), 'utf8'), /branch fix\/webhook-retry into main/);
-  step('right-click › Babysit this PR starts the PR babysitter at once, on the tab’s task, in the repo’s folder');
+  step('right-click › Delegate this tab to › PR babysitter starts it at once with no task written, on the tab’s task, in the repo’s folder');
+
+  // In Tab Desk: right-click a tab on the card › an agent.
+  await page.click('.b-tabrow:has-text("Run 88231") .b-tab', { button: 'right' });
+  await page.waitForSelector('.ag-menu');
+  assert.deepEqual(await page.locator('.ag-menu [data-agent] .n').allTextContents(), ['CI fixer', 'Review answerer', 'PR babysitter', 'Investigator']);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'tab-menu.png') });
+  await page.click('.ag-menu [data-agent=investigator]');
+  await page.waitForFunction(() => /Investigator started on Incident 4821/.test(document.querySelector('.toast')?.textContent || ''));
+  assert.equal(await page.locator('.ag-menu').count(), 0);
+  run = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns.find(x => x.name === 'Investigator' && /88231/.test(x.task));
+  assert.match(run.task, /Find out why GitHub Actions run 88231 in acme\/payments failed/);
+  assert.match(readFileSync(join(agentsDir, run.id, 'prompt.txt'), 'utf8'), /GitHub Actions run 88231 in acme\/payments: https:\/\/github\.com\/acme\/payments\/actions\/runs\/88231/);
+  step('in Tab Desk, right-click a tab › an agent starts it on that tab');
 
   // A PR in a repo with no folder yet, in no group: it gets a group, and the sheet opens with the preset filled in.
   const other = 'https://github.com/acme/web/pull/12';
   { const p2 = await ctx.newPage(); await p2.goto(other); }
-  const q2 = await quick('babysit', other);
+  const q2 = await quick('agent:pr-babysitter', other);
   assert.equal(q2.id, '');
-  assert.equal(q2.view, `delegate=${q2.tabId}:babysit`);
+  assert.equal(q2.view, `delegate=${q2.tabId}:pr-babysitter`);
   assert.match(q2.group, /^#12/, 'a new group named after the PR');
   await page.goto('about:blank');
   await page.goto(`chrome-extension://${extId}/dashboard.html#${q2.view}`);
@@ -258,7 +271,7 @@ try {
   await page.click('[data-preset=babysit]');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'delegate-quick.png') });
   await page.click('[data-m=cancel]');
-  step('with no folder for the repo, the tab gets a group and the Delegate sheet opens with the preset; quick tasks switch agent and task');
+  step('with no folder for the repo, the tab gets a group and the Delegate sheet opens with that agent and its task; quick tasks switch agent and task');
 
   assert.deepEqual(errors, []);
   step('no page errors');

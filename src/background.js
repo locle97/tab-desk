@@ -8,9 +8,9 @@ import { PAGE_ORIGINS } from './lib/ai.js';
 import { pickElement } from './lib/picker.js';
 import { cleanPick } from './lib/ai-core.js';
 import { UNTITLED } from './lib/model.js';
-import { ALARM as AGENT_ALARM, refreshRuns, runOfNotification, listRuns, ensureAlarm as ensureAgentAlarm } from './lib/agent-runs.js';
-import { LIVE as AGENT_LIVE } from './lib/agents.js';
-import { delegateFromMenu, QUICK_MENU } from './lib/quick-run.js';
+import { ALARM as AGENT_ALARM, refreshRuns, runOfNotification, listRuns, loadAgents, ensureAlarm as ensureAgentAlarm } from './lib/agent-runs.js';
+import { LIVE as AGENT_LIVE, AGENTS_KEY } from './lib/agents.js';
+import { delegateFromMenu, menuItems } from './lib/quick-run.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
 
@@ -36,7 +36,7 @@ async function openDashboard({ palette = false, view = '', windowId } = {}) {
 
 // Right-click menus: "Open full dashboard" on the toolbar icon, "Watch this tab" on any page: pick a
 // part to watch, any change on the page, or the page starting to say your selected words (all with no AI),
-// and More options… for the full Watch sheet; and "Delegate to an agent" (lib/quick-run.js).
+// and More options… for the full Watch sheet; and "Delegate this tab to" › your agents (lib/quick-run.js).
 const PAGE_CONTEXTS = ['page', 'frame', 'selection', 'link', 'image'];
 let menuChain = Promise.resolve();
 function buildMenus() {
@@ -50,14 +50,18 @@ function buildMenus() {
     add({ id: 'watch:sel', parentId: 'watch', title: 'When the page says “%s”', contexts: ['selection'] });
     add({ id: 'watch:sep', parentId: 'watch', type: 'separator', contexts: PAGE_CONTEXTS });
     add({ id: 'watch:more', parentId: 'watch', title: 'More options…', contexts: PAGE_CONTEXTS });
-    // Delegate to an agent ›: presets on GitHub pull request and Actions run pages, and the full sheet anywhere.
-    add({ id: 'delegate', title: 'Delegate to an agent', contexts: PAGE_CONTEXTS });
-    for (const m of QUICK_MENU) add({ ...m, parentId: 'delegate', contexts: PAGE_CONTEXTS });
+    // Delegate this tab to › your agents (one click starts it on the tab, no task to write), then Write a task….
+    // On the page and on the toolbar icon: Chrome doesn't let extensions add to the tab strip's own menu.
+    const DELEGATE_CONTEXTS = [...PAGE_CONTEXTS, 'action'];
+    add({ id: 'delegate', title: 'Delegate this tab to', contexts: DELEGATE_CONTEXTS });
+    for (const m of menuItems(await loadAgents().catch(() => []))) add({ ...m, parentId: 'delegate', contexts: DELEGATE_CONTEXTS });
   }).catch(e => console.error('Menus failed', e));
   return menuChain;
 }
 chrome.runtime.onInstalled.addListener(() => { buildMenus(); });
 chrome.runtime.onStartup.addListener(() => { buildMenus(); });
+// The delegate menu lists your agents: build it again when they change.
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[AGENTS_KEY]) buildMenus(); });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'open-dashboard') openDashboard({ windowId: tab?.windowId });

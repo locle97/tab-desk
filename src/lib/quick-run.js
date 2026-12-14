@@ -1,24 +1,25 @@
-// Quick delegate from a page's right-click menu (Delegate to an agent ›): start a preset task
-// (lib/quick-delegate.js) on the right-clicked tab without opening Tab Desk. The run works right in the
-// folder you last used for that repo, on the pull request's (or run's) branch.
-// With no folder known yet, the Delegate sheet opens with the preset filled in instead.
+// Delegate a tab to an agent in one click: right-click a page (or the toolbar icon, or a tab in Tab Desk)
+// › Delegate this tab to › one of your agents. No task to write: the agent gets the tab's address and
+// title (and, on a GitHub pull request or Actions run, its repo and branch) and does its own job on it;
+// a starter agent on a page it fits does its preset (lib/quick-delegate.js), e.g. PR babysitter babysits
+// the PR. It works right in the folder you last used for that repo (or the agent's own folder). With no
+// folder known yet, the Delegate sheet opens with that agent picked instead.
 
 import * as AI from './ai.js';
 import { startRun, loadAgents, loadFolders } from './agent-runs.js';
-import { PRESETS, presetById, pageOf, agentFor, itemOf, groupTitleFor } from './quick-delegate.js';
+import { pageOf, itemOf, tabItem, taskForTab, groupTitleFor } from './quick-delegate.js';
 import { prKey, summarizePr } from './pr.js';
 import { summarizeRun } from './run.js';
 import { UNTITLED } from './model.js';
 
-const PR_PAGES = ['https://github.com/*/*/pull/*'];
-const RUN_PAGES = ['https://github.com/*/*/actions/runs/*'];
-
-/** The submenu: presets on the pages they fit, then More options… everywhere. */
-export const QUICK_MENU = [
-  ...PRESETS.map(p => ({ id: `delegate:${p.id}`, title: p.title, documentUrlPatterns: [...(p.on.includes('pr') ? PR_PAGES : []), ...(p.on.includes('run') ? RUN_PAGES : [])] })),
-  { id: 'delegate:sep', type: 'separator', documentUrlPatterns: [...PR_PAGES, ...RUN_PAGES] },
-  { id: 'delegate:more', title: 'Write a task…' },
-];
+/** The menu items under "Delegate this tab to": one per agent, then Write a task…. */
+export function menuItems(agents) {
+  return [
+    ...agents.map(a => ({ id: `delegate:agent:${a.id}`, title: a.name })),
+    ...(agents.length ? [{ id: 'delegate:sep', type: 'separator' }] : []),
+    { id: 'delegate:more', title: agents.length ? 'Write a task…' : 'Set up an agent…' },
+  ];
+}
 
 const MAIN = /^(main|master)$/;
 
@@ -44,31 +45,43 @@ async function groupOf(tab, page, details) {
   return { name, id, made: true };
 }
 
+/** Put a tab outside any group in a group of its own, named after its page (agent runs live on tasks). */
+export const ensureGroup = tab => groupOf(tab, pageOf(tab.url || tab.pendingUrl), {});
+
 /**
- * Run a menu item. which: a preset id, or 'more' for the Delegate sheet. h: { note(title, msg), openDashboard(o) }.
+ * Start `agentId` on the tab with no task written. Returns { run, group, folder, branch } once it started,
+ * or { sheet: view } when the Delegate sheet must ask (no folder known, or the agent is gone): view is a
+ * dashboard hash. Throws with a plain message. Call it inside the click: it asks Chrome for the helper first.
  */
-export async function delegateFromMenu(which, tab, h) {
-  if (!tab?.id || tab.id < 0) return;
+export async function delegateTabTo(tab, agentId) {
   // The helper is reached through native messaging: ask for it inside the click, before any await.
   const native = AI.requestNativeAccess();
-  const page = pageOf(tab.url || tab.pendingUrl);
-  const preset = presetById(which);
-  if (!preset || !page || !preset.on.includes(page.kind)) {
-    await groupOf(tab, page, {});
+  const url = tab.url || tab.pendingUrl || '';
+  const page = pageOf(url);
+  const agent = (await loadAgents()).find(a => a.id === agentId);
+  const details = page ? await detailsOf(page) : {};
+  const g = await groupOf(tab, page, details);
+  const folder = (page && (await loadFolders())[page.repo]) || agent?.folder || '';
+  if (!agent || !folder) return { sheet: `delegate=${tab.id}${agent ? `:${agent.id}` : ''}` };
+  if (!(await native)) throw new Error('Chrome didn’t allow talking to the Claude Code helper. Set it up in Tab Desk › Settings › General › Cloud › Claude Code.');
+  const branch = page?.kind === 'pr' ? details.head : page?.kind === 'run' ? details.branch : '';
+  const run = await startRun({
+    agent, group: g.name, groupId: g.id, task: taskForTab(agent, { url, title: tab.title }), items: [page ? itemOf(page, details) : tabItem({ url, title: tab.title })], folder,
+    branch: branch && !MAIN.test(branch) ? branch : '', repo: page?.repo || '', prUrl: page?.kind === 'pr' ? page.url : '',
+  });
+  return { run, group: g, folder, branch };
+}
+
+/** A right-click menu item (background). which: 'agent:<id>' or 'more'. h: { note(title, msg), openDashboard(o) }. */
+export async function delegateFromMenu(which, tab, h) {
+  if (!tab?.id || tab.id < 0) return;
+  if (!which.startsWith('agent:')) {
+    await ensureGroup(tab);
     return h.openDashboard({ view: `delegate=${tab.id}`, windowId: tab.windowId });
   }
-  const agent = agentFor(preset, await loadAgents());
-  const folder = (await loadFolders())[page.repo] || agent?.folder || '';
-  const details = await detailsOf(page);
-  const g = await groupOf(tab, page, details);
-  // No folder for this repo yet: the sheet, with the preset filled in, asks for it once.
-  if (!agent || !folder) return h.openDashboard({ view: `delegate=${tab.id}:${preset.id}`, windowId: tab.windowId });
-  if (!(await native)) return h.note('Agents need the Claude Code helper', 'Chrome didn’t allow talking to it. Set it up in Tab Desk › Settings › General › Cloud › Claude Code.');
-  const branch = page.kind === 'pr' ? details.head : details.branch;
-  const run = await startRun({
-    agent, group: g.name, groupId: g.id, task: preset.task(page), items: [itemOf(page, details)], folder,
-    branch: branch && !MAIN.test(branch) ? branch : '', repo: page.repo, prUrl: page.kind === 'pr' ? page.url : '',
-  });
+  const res = await delegateTabTo(tab, which.slice(6));
+  if (res.sheet) return h.openDashboard({ view: res.sheet, windowId: tab.windowId });
+  const { run, group: g, folder, branch } = res;
   chrome.notifications.create(`agent:${run.id}:start`, {
     type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), priority: 0,
     title: `${run.name} started on ${g.name}`,
