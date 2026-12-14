@@ -500,9 +500,12 @@ export function openWatchForTab(tabId) {
 }
 
 /** The Delegate sheet for the task holding tab `tabId` (right-click › Delegate to an agent). Returns false when no task holds it. */
-export function openDelegateForTab(tabId) {
-  if (!rows.length) rows = buildRows();
-  return AG.openDelegateForTab(tabId, rows);
+export function openDelegateForTab(tabId, preset = '') {
+  rows = buildRows();
+  if (AG.openDelegateForTab(tabId, rows, preset)) return true;
+  // The right-click menu may have just put the tab in a new group: look again once the page has it.
+  setTimeout(() => { rows = buildRows(); if (!AG.openDelegateForTab(tabId, rows, preset)) ctx.toast('Put this tab in a group to delegate a task on it.'); }, 800);
+  return true;
 }
 
 /** Open the card of the task an agent run works on (a notification click). */

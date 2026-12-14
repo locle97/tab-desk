@@ -101,3 +101,29 @@ test('a folder another agent works in right now (not in a worktree) is busy', ()
   assert.equal(folderBusy(runs, '~/code/api'), null, 'that one is done');
   assert.equal(folderBusy(runs, ''), null);
 });
+
+test('quick delegate: presets fit the page, use your agent when you have it, and write the task', async () => {
+  const Q = await import('../src/lib/quick-delegate.js');
+  assert.deepEqual(Q.pageOf('https://github.com/acme/pay/pull/139/checks?x=1'), { kind: 'pr', repo: 'acme/pay', number: 139, url: 'https://github.com/acme/pay/pull/139' });
+  assert.deepEqual(Q.pageOf('https://github.com/acme/pay/actions/runs/88231/job/5'), { kind: 'run', repo: 'acme/pay', run: '88231', url: 'https://github.com/acme/pay/actions/runs/88231' });
+  assert.equal(Q.pageOf('https://example.com/'), null);
+  assert.deepEqual(Q.presetsFor('https://github.com/acme/pay/pull/139').map(p => p.id), ['babysit', 'ci', 'review', 'why']);
+  assert.deepEqual(Q.presetsFor('https://github.com/acme/pay/actions/runs/88231').map(p => p.id), ['ci', 'why']);
+  assert.deepEqual(Q.presetsFor('https://example.com/'), []);
+  const babysit = Q.presetById('babysit');
+  const pr = Q.pageOf('https://github.com/acme/pay/pull/139');
+  assert.match(babysit.task(pr), /Babysit pull request #139 in acme\/pay/);
+  assert.match(babysit.task(pr), /gh pr checks 139 --watch/);
+  assert.match(Q.presetById('ci').task(Q.pageOf('https://github.com/acme/pay/actions/runs/7')), /run 7 in acme\/pay/);
+  // Your own agent (by id, or by the starter's name) wins; else the starter agent itself.
+  const mine = cleanAgents([{ id: 'x1', name: 'PR Babysitter', model: 'opus', folder: '~/code/pay' }]);
+  assert.equal(Q.agentFor(babysit, mine).model, 'opus');
+  const starter = Q.agentFor(babysit, []);
+  assert.equal(starter.name, 'PR babysitter');
+  assert.equal(starter.level, 'push');
+  assert.equal(starter.minutes, 120);
+  assert.deepEqual(Q.itemOf(pr, { head: 'fix/x', base: 'main', title: 'T' }), { kind: 'pr', repo: 'acme/pay', number: 139, url: pr.url, head: 'fix/x', base: 'main', title: 'T' });
+  assert.equal(Q.groupTitleFor(pr, { title: 'Retry payment webhooks' }), '#139 Retry payment webhooks');
+  assert.equal(Q.groupTitleFor(Q.pageOf('https://github.com/a/b/actions/runs/9'), { title: 'CI' }), 'Run 9 · CI');
+  assert.ok(Q.groupTitleFor(pr, { title: 'x'.repeat(80) }).length <= 50);
+});

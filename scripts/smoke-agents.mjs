@@ -113,7 +113,7 @@ try {
   await page.click('#settingsBtn');
   await page.click('[role=tab][data-tab=agents]');
   await page.waitForSelector('.ag-edit:has-text("CI fixer")');
-  assert.equal(await page.locator('.ag-edit').count(), 3, 'three starter agents');
+  assert.equal(await page.locator('.ag-edit').count(), 4, 'four starter agents');
   await page.click('.ag-edit:has-text("CI fixer") summary');
   await page.fill('.ag-edit:has-text("CI fixer") [data-f=folder]', repo);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-agents.png') });
@@ -214,6 +214,50 @@ try {
   await page.waitForFunction(() => !document.querySelector('.ag-run.folded'));
   if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-two-done.png') });
   step('settled runs fold and open on a click');
+
+  /* Quick delegate from the right-click menu: Babysit this PR starts at once in the repo's folder, in its own worktree on the PR's branch. */
+  const quick = (which, url) => page.evaluate(async ([which, url]) => {
+    const { delegateFromMenu } = await import('./lib/quick-run.js');
+    const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+    const seen = {};
+    const run = await delegateFromMenu(which, tab, { note: (t, m) => { seen.note = `${t}: ${m}`; }, openDashboard: o => { seen.view = o.view; } });
+    const g = (await chrome.tabs.get(tab.id)).groupId;
+    return { id: run?.id || '', tabId: tab.id, ...seen, group: g >= 0 ? (await chrome.tabGroups.get(g)).title : '' };
+  }, [which, url]);
+  const q = await quick('babysit', PR);
+  assert.ok(q.id, `a run started (${q.note || q.view || ''})`);
+  await page.waitForFunction(id => !!document.querySelector(`.ag-run[data-run="${id}"]`), q.id);
+  run = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns.find(x => x.id === q.id);
+  assert.equal(run.name, 'PR babysitter');
+  assert.equal(run.group, 'Incident 4821', 'the tab’s own task');
+  assert.match(run.task, /Babysit pull request #139 in acme\/payments/);
+  assert.equal(run.branch, `tabdesk/${run.id}`, 'its own worktree');
+  assert.ok(existsSync(join(run.worktree, 'retry.ts')), 'from the PR’s branch');
+  assert.match(readFileSync(join(agentsDir, run.id, 'prompt.txt'), 'utf8'), /branch fix\/webhook-retry into main/);
+  step('right-click › Babysit this PR starts the PR babysitter at once, on the tab’s task, in a worktree on the PR’s branch');
+
+  // A PR in a repo with no folder yet, in no group: it gets a group, and the sheet opens with the preset filled in.
+  const other = 'https://github.com/acme/web/pull/12';
+  { const p2 = await ctx.newPage(); await p2.goto(other); }
+  const q2 = await quick('babysit', other);
+  assert.equal(q2.id, '');
+  assert.equal(q2.view, `delegate=${q2.tabId}:babysit`);
+  assert.match(q2.group, /^#12/, 'a new group named after the PR');
+  await page.goto('about:blank');
+  await page.goto(`chrome-extension://${extId}/dashboard.html#${q2.view}`);
+  await page.waitForSelector('.ag-sheet');
+  assert.equal(await page.getAttribute('[data-preset=babysit]', 'aria-pressed'), 'true');
+  assert.equal(await page.getAttribute('.ag-pick:has-text("PR babysitter")', 'aria-pressed'), 'true');
+  assert.match(await page.inputValue('#agTask'), /Babysit pull request #12 in acme\/web/);
+  assert.ok(await page.isChecked('#agWorktree'));
+  assert.equal(await page.inputValue('#agFolder'), '', 'asks for the folder once');
+  await page.click('[data-preset=why]');
+  assert.equal(await page.getAttribute('.ag-pick:has-text("Investigator")', 'aria-pressed'), 'true');
+  assert.match(await page.inputValue('#agTask'), /Find out why the checks on pull request #12/);
+  await page.click('[data-preset=babysit]');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'delegate-quick.png') });
+  await page.click('[data-m=cancel]');
+  step('with no folder for the repo, the tab gets a group and the Delegate sheet opens with the preset; quick tasks switch agent and task');
 
   assert.deepEqual(errors, []);
   step('no page errors');
