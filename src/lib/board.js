@@ -1,7 +1,5 @@
-// The board: every tab group is one task on a production line of stages (lib/lanes.js). A task moves
-// one stage forward at a time, or back to any earlier stage, and Done ends the line. For each task the
-// AI answers "is it ready for the next stage?" (ready, not yet, needs you); that verdict is shown on the
-// row and never moves a task by itself, unless the stage says to move on automatically.
+// The board: every tab group is one task on a line of stages (lib/lanes.js), with Done at the end.
+// You move a task to any stage, forward or back, in one step.
 // Pure functions only, so they can be tested without Chrome; board-ui.js draws and stores.
 
 import { cleanLanes, DEFAULT_STAGES } from './lanes.js';
@@ -34,30 +32,22 @@ export const FORGET_MS = 30 * 24 * 60 * 60 * 1000; // entries of groups not seen
 export const stageOf = (entry = {}) => (entry.stage === 'done' || LANES.includes(entry.stage) ? entry.stage : LANES[0]);
 /** The stage after this one ('done' after the last). */
 export const nextOf = id => (id === 'done' ? null : LANES[LANES.indexOf(id) + 1] || 'done');
-/** A task nobody has moved yet can be placed in any stage; after that it moves one step at a time. */
+/** Whether the task's stage was set by you (else Tab Desk put it in the first stage). */
 export const isPlaced = (entry = {}) => !!entry.placed && (entry.stage === 'done' || LANES.includes(entry.stage));
 
-/**
- * Whether a task in `from` may go to `to`: the next stage, or back to any earlier stage. From Done it
- * can go back to the last stage. A task you haven't placed yet can go anywhere.
- */
-export function canMove(from, to, placed = true) {
-  if (from === to || !(to === 'done' || LANES.includes(to))) return false;
-  if (!placed) return true;
-  if (from === 'done') return to === LANES.at(-1);
-  if (to === nextOf(from)) return true;
-  return to !== 'done' && LANES.indexOf(to) < LANES.indexOf(from);
+/** Whether a task in `from` may go to `to`: any other stage, or Done. */
+export function canMove(from, to) {
+  return from !== to && (to === 'done' || LANES.includes(to));
 }
-/** 'next', 'back', 'place' or null: the kind of move from → to. */
-export function moveKind(from, to, placed = true) {
-  if (!canMove(from, to, placed)) return null;
-  if (!placed) return 'place';
-  return to === nextOf(from) ? 'next' : 'back';
+/** 'next' (forward), 'back' or null: the kind of move from → to. */
+export function moveKind(from, to) {
+  if (!canMove(from, to)) return null;
+  const at = x => (x === 'done' ? LANES.length : LANES.indexOf(x));
+  return at(to) > at(from) ? 'next' : 'back';
 }
 
 /**
- * Move a task and note it on its trail ("since you last looked"). by: 'you' or 'auto' (a stage that
- * moves on by itself). Returns a new entry.
+ * Move a task and note it on its trail ("since you last looked"). Returns a new entry.
  */
 export function recordMove(entry = {}, to, text, now = Date.now(), { by = 'you', max = TRAIL_MAX } = {}) {
   const e = { ...entry, stage: to, placed: true, since: now, seen: now };
@@ -65,67 +55,25 @@ export function recordMove(entry = {}, to, text, now = Date.now(), { by = 'you',
   return e;
 }
 
-/** The verdict that applies to a task now: one given for its current stage, or null. */
-export const verdictFor = (entry, v) => (v && v.stage === stageOf(entry) ? v : null);
-
-/**
- * Note a new verdict on the trail when it changed (ready / needs you), so the welcome-back strip can say
- * so. Returns { entry, changed }.
- */
-export function trackVerdict(entry = {}, v, now = Date.now(), max = TRAIL_MAX) {
-  const key = v ? `${v.stage}:${v.verdict}` : '';
-  if (!v || entry.lastVerdict === key) return { entry, changed: false };
-  const e = { ...entry, lastVerdict: key };
-  if (v.verdict !== 'not_yet') e.trail = [...(entry.trail || []), { at: now, lane: v.stage, v: v.verdict, text: String(v.reason || '').slice(0, 160) }].slice(-max);
-  return { entry: e, changed: true };
-}
-
-/**
- * What the AI should know about your decisions on this task when it checks it: your last moves, with how long ago. Empty when there is nothing.
- */
-export function historyContext(entry, now = Date.now(), max = 3) {
-  if (!entry) return '';
-  const ago = at => { const m = Math.max(1, Math.round((now - at) / 60000)); return m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
-  const mine = (entry.trail || []).filter(x => x.by === 'you').slice(-max);
-  if (!mine.length) return '';
-  const lines = ['The person’s own decisions on this task (newer than the page state they saw then):'];
-  for (const x of mine) lines.push(`- ${ago(x.at)}: ${x.text || `moved it to ${LANE_LABEL[x.lane] || x.lane}`} (now in ${LANE_LABEL[x.lane] || x.lane})`);
-  lines.push('Something that was already on the pages when they decided is dealt with. Say needs_you only for something new since then.');
-  return lines.join('\n');
-}
-
 /** The tab a row is about: the most recently used one. */
 export function leadTab(tabs) {
   return tabs.reduce((a, t) => (!a || (t.lastAccessed || 0) > (a.lastAccessed || 0) ? t : a), null);
 }
 
-/** A label read from the text, for the button of a task that needs you: Answer, Fix or Open. */
-export function autoLabel(text = '') {
-  if (/\?|\bask|permission|approv|confirm|decid|answer|reply|choose|pick/i.test(text)) return 'Answer';
-  if (/fail|error|conflict|broken|crash|red\b/i.test(text)) return 'Fix';
-  return 'Open';
-}
-
 /**
- * A row's buttons, main one first: [{ label, action, arg?, to?, on? }]. The main button sets up a watcher
- * (or shows the one running); without AI it switches to the tab. A task that needs you also gets a
- * button to its tab (Answer, Fix or Open). The stage's own buttons follow. Moving a task is a drag.
+ * A row's buttons, main one first: [{ label, action, arg?, to? }]. The main button sets up a watcher
+ * (or shows the one running). The stage's own buttons follow. Moving a task is a drag.
  */
-export function rowButtons(stage, verdict = null, text = '', { watching = false, canWatch = true } = {}) {
+export function rowButtons(stage, { watching = false } = {}) {
   if (stage === 'done') return [{ label: 'Save & close', action: 'saveClose' }];
   const next = nextOf(stage);
-  const out = [canWatch ? { label: 'Watch', action: 'watch', on: watching } : { label: 'Open', action: 'open' }];
-  if (verdict?.verdict === 'needs_you' && !verdict.ack) {
-    const label = autoLabel(verdict.reason || text);
-    if (canWatch || label !== 'Open') out.push({ label, action: 'open' });
-  }
-  return [...out, ...(STAGE[stage]?.buttons || []).map(b => (b.action === 'openNext' ? { ...b, to: next } : { ...b }))];
+  return [{ label: 'Watch', action: 'watch', on: watching }, ...(STAGE[stage]?.buttons || []).map(b => (b.action === 'openNext' ? { ...b, to: next } : { ...b }))];
 }
 
 /** Oldest waiting first. */
 export const sortRows = rows => [...rows].sort((a, b) => (a.since || 0) - (b.since || 0) || a.name.localeCompare(b.name));
 
-/** Trail lines written after `since`, across groups, oldest first: [{ name, lane, text, at, v?, by? }]. */
+/** Trail lines written after `since`, across groups, oldest first: [{ name, lane, text, at, by? }]. */
 export function changesSince(entries, since) {
   const out = [];
   for (const [name, e] of Object.entries(entries || {})) {
@@ -134,15 +82,11 @@ export function changesSince(entries, since) {
   return out.sort((a, b) => a.at - b.at);
 }
 
-/** One line for the welcome-back strip: "Docs site is ready for Test and Payments needs you." */
+/** One line for the welcome-back strip: "Docs site moved to Test and Payments is done." Old verdict lines are skipped. */
 export function changesLine(changes) {
   const last = new Map();
-  for (const c of changes) last.set(c.name, c); // only the latest per task
-  const say = c => {
-    if (c.v === 'ready') return `is ready for ${LANE_LABEL[nextOf(c.lane)] || 'the next stage'}`;
-    if (c.v === 'needs_you') return 'needs you';
-    return c.lane === 'done' ? 'is done' : `moved to ${LANE_LABEL[c.lane] || c.lane}`;
-  };
+  for (const c of changes) if (!c.v) last.set(c.name, c); // only the latest move per task
+  const say = c => (c.lane === 'done' ? 'is done' : `moved to ${LANE_LABEL[c.lane] || c.lane}`);
   const parts = [...last].map(([name, c]) => `${name} ${say(c)}`);
   if (!parts.length) return 'Nothing changed while you were away.';
   if (parts.length > 4) return `${parts.slice(0, 3).join(', ')} and ${parts.length - 3} more changed.`;

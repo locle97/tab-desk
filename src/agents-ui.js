@@ -218,8 +218,7 @@ async function contextOf(r) {
   const runsOf = runsOfTabs(tabs).map(p => ({ kind: 'run', repo: p.repo, run: p.run || '', file: p.file || '', branch: p.branch || '', url: p.url, tabIds: p.tabIds }));
   const used = new Set([...prs, ...runsOf].flatMap(x => x.tabIds));
   const others = tabs.filter(t => !used.has(t.id) && /^https?:/.test(t.url || t.pendingUrl || '')).map(t => ({ kind: 'tab', title: ctx.titleOf(t), url: t.url || t.pendingUrl, tabIds: [t.id] }));
-  const sums = tabs.map(t => ({ t, s: ctx.AIUI.tabSummary(t) })).filter(x => x.s).map(x => ({ kind: 'summary', title: ctx.titleOf(x.t), summary: x.s }));
-  return { prs, runs: runsOf, others, sums };
+  return { prs, runs: runsOf, others };
 }
 
 /** The Delegate sheet for the task holding tab `tabId`. Returns false when no task holds it. */
@@ -234,7 +233,7 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
   const esc = ctx.esc;
   if (!agents.length && !presetId) {
     ctx.toast('Set up an agent first, in Settings › Agents.');
-    ctx.AIUI.openAiSettings({ tab: 'agents' });
+    ctx.openSettings({ tab: 'agents' });
     return;
   }
   const live = runs.filter(x => LIVE.has(x.status));
@@ -257,7 +256,6 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
     ...c.prs.map((p, i) => item(`pr${i}`, `Pull request <b>#${p.number}</b> in ${esc(p.repo)}`, true, p.head ? `branch <code>${esc(p.head)}</code>` : 'address only')),
     ...c.runs.map((p, i) => item(`run${i}`, p.run ? `Actions run <b>${esc(p.run)}</b> in ${esc(p.repo)}` : `Workflow <b>${esc(p.file)}</b> in ${esc(p.repo)}`, true, 'the agent reads it with gh')),
     ...c.others.map((p, i) => item(`tab${i}`, esc(p.title), c.prs.length + c.runs.length === 0, esc(String(p.url).replace(/^https?:\/\//, '').slice(0, 60)))),
-    ...(c.sums.length ? [item('sums', `Tab Desk’s summaries of ${c.sums.length === 1 ? 'its tab' : `its ${c.sums.length} tabs`}`, false)] : []),
   ];
   const cardsHtml = () => shown.map(a => `<button class="ag-pick" type="button" data-agent="${esc(a.id)}" aria-pressed="${a.id === pick.id}" style="--ac:var(--g-${esc(a.color)})"><b>${esc(a.name)}</b><span>${esc(a.instructions.split(/(?<=[.!?])\s/)[0].slice(0, 90))}</span><span class="m">${esc(a.model)} · ${esc(LEVEL_SHORT[a.level])}</span></button>`).join('');
   const modelOpts = a => [...new Set([a.model, ...MODELS])].map(m => `<option value="${esc(m)}"${m === a.model ? ' selected' : ''}>${esc(m)}${m === a.model ? ' (agent default)' : ''}</option>`).join('');
@@ -348,7 +346,7 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
       if (!task) { ctx.toast('Write what you want the agent to do.'); $b('#agTask').focus(); return; }
       if (!folder) { ctx.toast('Pick the folder it works in.'); $b('#agFolder').focus(); return; }
       const on = k => !!box.querySelector(`[data-ctx="${k}"]`)?.checked;
-      const chosen = [...c.prs.filter((_, i) => on(`pr${i}`)), ...c.runs.filter((_, i) => on(`run${i}`)), ...c.others.filter((_, i) => on(`tab${i}`)), ...(on('sums') ? c.sums : [])];
+      const chosen = [...c.prs.filter((_, i) => on(`pr${i}`)), ...c.runs.filter((_, i) => on(`run${i}`)), ...c.others.filter((_, i) => on(`tab${i}`))];
       const pr = chosen.find(x => x.kind === 'pr');
       const btn = $b('[data-m=ok]');
       if (!(await native)) { ctx.toast('Chrome didn’t allow talking to the Claude Code helper. Set it up in Settings › General › Cloud › Claude Code.'); return; }
