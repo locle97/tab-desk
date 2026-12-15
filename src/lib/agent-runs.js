@@ -6,7 +6,7 @@
 
 import * as AI from './ai.js';
 import {
-  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, cleanAgents, folderBusy, buildSystem, buildTask, newRunId, mergeState, trimRuns, notification,
+  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, cleanAgents, folderBusy, buildSystem, buildTask, newRunId, mergeState, trimRuns, notification, helperOutdated,
 } from './agents.js';
 
 export const ALARM = 'agents';
@@ -47,7 +47,7 @@ export async function checkFolder(folder) { return ask({ type: 'agent-folder', f
 /**
  * Start a run. A task can have several at once (up to MAX_RUNNING in all). o: { agent, group, groupId, task, items, folder, model, effort, branch (the PR's), repo, prUrl }.
  * It works right in the folder; agents already working there are named in its instructions.
- * Returns the stored run. Throws AgentError with a plain message.
+ * Returns the stored run, plus helperOutdated when the installed helper is older than this Tab Desk. Throws AgentError with a plain message.
  */
 export async function startRun(o) {
   const running = (await listRuns()).filter(r => LIVE.has(r.status));
@@ -58,6 +58,8 @@ export async function startRun(o) {
   const id = newRunId();
   const reply = await ask({ type: 'agent-start', run: {
     id, folder: o.folder, model: o.model || a.model, effort, level: a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
+    // Helpers from before 1.6.0 made a worktree unless told not to: say so, so an old install works in the folder too.
+    worktree: false,
     system: buildSystem(a), task: buildTask(o.task, { group: o.group, items: o.items }), minutes: a.minutes, usd: a.usd, name: a.name,
   } }, 240000);
   const rec = mergeState({
@@ -70,7 +72,8 @@ export async function startRun(o) {
     await chrome.storage.local.set({ [FOLDERS_KEY]: { ...f, [o.repo]: o.folder } });
   }
   await ensureAlarm();
-  return rec;
+  // An old helper (from before 1.6.0) doesn't say its version here: say so, so you update it.
+  return { ...rec, helperOutdated: helperOutdated(reply.version) };
 }
 
 /** Notify once per settled run (the id names the run and when it ended, so two pages make one notification). */

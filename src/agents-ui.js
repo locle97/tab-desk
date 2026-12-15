@@ -5,7 +5,7 @@
 import * as AR from './lib/agent-runs.js';
 import {
   AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, LEVELS, LEVEL_SHORT, MODELS, MINUTES, MAX_AGENTS, MAX_TASK, MAX_INSTRUCTIONS, COLORS, DEFAULT_AGENTS,
-  STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, groupChipText, folderBusy, MAX_RUNNING,
+  STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, groupChipText, folderBusy, MAX_RUNNING, HELPER_OLD_NOTE,
 } from './lib/agents.js';
 import { CLAUDE_EFFORTS } from './lib/ai-core.js';
 import { prsOfTabs, prKey } from './lib/pr.js';
@@ -171,7 +171,7 @@ const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); closeTabMenu(
 
 /**
  * The menu on a tab in Tab Desk (right-click): your agents; a click starts that agent on the tab with no
- * task to write. openSheet(tabId, agentId?): the Delegate sheet, for Write a task… or when it must ask for a folder.
+ * task to write. openSheet(tabId, agentId?): the Delegate sheet, for More options… or when it must ask for a folder.
  */
 export function openTabMenu(tabId, x, y, { openSheet }) {
   closeTabMenu();
@@ -180,7 +180,7 @@ export function openTabMenu(tabId, x, y, { openSheet }) {
   menuEl.className = 'ag-menu';
   menuEl.setAttribute('role', 'menu');
   menuEl.innerHTML = `<div class="ag-menu-h">Delegate this tab to</div>${agents.map(a => `<button type="button" role="menuitem" data-agent="${esc(a.id)}" style="--ac:var(--g-${esc(a.color)})"><span class="ag-av"></span><span class="n">${esc(a.name)}</span><span class="m">${esc(LEVEL_SHORT[a.level])}</span></button>`).join('')}
-    ${agents.length ? '<hr>' : ''}<button type="button" role="menuitem" data-more>${agents.length ? 'Write a task…' : 'Set up an agent…'}</button>`;
+    ${agents.length ? '<hr>' : ''}<button type="button" role="menuitem" data-more>${agents.length ? 'More options…' : 'Set up an agent…'}</button>`;
   document.body.append(menuEl);
   const r = menuEl.getBoundingClientRect();
   menuEl.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
@@ -200,7 +200,7 @@ export function openTabMenu(tabId, x, y, { openSheet }) {
       const tab = await chrome.tabs.get(tabId);
       const res = await delegateTabTo(tab, b.dataset.agent);
       if (res.sheet) { openSheet(tabId, b.dataset.agent); return; }
-      ctx.toast(`${esc(res.run.name)} started on ${esc(res.group.name)}${res.group.made ? ', a new group for this tab' : ''}. You’ll get a notification when it’s done or needs you.`);
+      ctx.toast(`${esc(res.run.name)} started on ${esc(res.group.name)}${res.group.made ? ', a new group for this tab' : ''}. You’ll get a notification when it’s done or needs you.${res.run.helperOutdated ? ` ${esc(HELPER_OLD_NOTE)}` : ''}`);
     } catch (err) { ctx.toast(`${esc(name)} couldn’t start: ${esc(err?.message || String(err))}`); }
   });
 }
@@ -259,6 +259,10 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
     ...c.others.map((p, i) => item(`tab${i}`, esc(p.title), c.prs.length + c.runs.length === 0, esc(String(p.url).replace(/^https?:\/\//, '').slice(0, 60)))),
     ...(c.sums.length ? [item('sums', `Tab Desk’s summaries of ${c.sums.length === 1 ? 'its tab' : `its ${c.sums.length} tabs`}`, false)] : []),
   ];
+  // The tab a run with no task written works on: the one you delegated, else the task's first web page.
+  const webTab = t => /^https?:/.test(t?.url || t?.pendingUrl || '');
+  const theTab = r.g.tabs.find(x => x.id === tabFor && webTab(x)) || r.g.tabs.find(webTab) || r.g.tabs[0] || {};
+  const tabLabel = c.prs[0] ? `pull request #${c.prs[0].number}` : `“${String(ctx.titleOf(theTab) || 'the tab').slice(0, 40)}”`;
   const cardsHtml = () => shown.map(a => `<button class="ag-pick" type="button" data-agent="${esc(a.id)}" aria-pressed="${a.id === pick.id}" style="--ac:var(--g-${esc(a.color)})"><b>${esc(a.name)}</b><span>${esc(a.instructions.split(/(?<=[.!?])\s/)[0].slice(0, 90))}</span><span class="m">${esc(a.model)} · ${esc(LEVEL_SHORT[a.level])}</span></button>`).join('');
   const modelOpts = a => [...new Set([a.model, ...MODELS])].map(m => `<option value="${esc(m)}"${m === a.model ? ' selected' : ''}>${esc(m)}${m === a.model ? ' (agent default)' : ''}</option>`).join('');
   ctx.openModal(`<div class="dialog-head"><h2>Delegate “${esc(r.name)}” to an agent</h2><p>It runs as a Claude Code session on this computer, in the background, even with Chrome closed. You’ll see its steps on this task’s card and get a notification when it’s done or needs you.</p></div>
@@ -266,8 +270,8 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
       ${here.length ? `<p class="ag-also">${BOT}<span>${here.map(x => `<b>${esc(x.name)}</b>`).join(', ')} ${here.length === 1 ? 'is' : 'are'} already working on this task. This one runs alongside${here.length === 1 ? ' it' : ''}.</span></p>` : ''}
       ${presets.length ? `<div class="w-field"><span class="w-label">Quick tasks</span><div class="ag-presets" id="agPresets">${presets.map(p => `<button class="chip" type="button" data-preset="${p.id}" aria-pressed="false">${esc(p.title)}</button>`).join('')}</div></div>` : ''}
       <div class="w-field"><span class="w-label">Agent</span><div class="ag-picks" id="agPicks">${cardsHtml()}</div><span class="w-hint">Add or change agents in Settings › Agents.</span></div>
-      <label class="w-field"><span class="w-label">Task</span><textarea id="agTask" rows="3" maxlength="${MAX_TASK}" placeholder="For example: fix the failing check on the PR and push to its branch. Don’t change the public API."></textarea>
-        <span class="w-hint">The agent’s own instructions come first; this is what you want done this time.</span></label>
+      <label class="w-field"><span class="w-label">Task <span class="w-hint">(optional)</span></span><textarea id="agTask" rows="3" maxlength="${MAX_TASK}" placeholder="Leave empty and it does its job on ${esc(tabLabel)}. Or write what you want, e.g. fix the failing check and push to its branch."></textarea>
+        <span class="w-hint">The agent’s own instructions come first. With no task, it works on the tab, using its address and title.</span></label>
       ${items.length ? `<div class="w-field"><span class="w-label">Give it these from the task</span><div class="ag-ctx">${items.join('')}</div><span class="w-hint">Addresses and facts, not page text: the agent looks things up itself.</span></div>` : ''}
       <div class="w-grid">
         <label class="w-field"><span class="w-label">Folder</span><input type="text" id="agFolder" list="agFolders" spellcheck="false" placeholder="~/code/app" value="${esc(folderFor(pick))}"><datalist id="agFolders">${known.map(f => `<option value="${esc(f)}"></option>`).join('')}</datalist>
@@ -343,9 +347,9 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
     $b('[data-m=ok]').onclick = async () => {
       // The helper is reached through native messaging: ask for it inside the click, before any await.
       const native = AI.requestNativeAccess();
-      const task = $b('#agTask').value.trim();
+      // No task written: the agent does its own job on the tab (its address and title go along).
+      const task = $b('#agTask').value.trim() || taskForTab(pick, { url: theTab.url || theTab.pendingUrl || '', title: ctx.titleOf(theTab) });
       const folder = $b('#agFolder').value.trim();
-      if (!task) { ctx.toast('Write what you want the agent to do.'); $b('#agTask').focus(); return; }
       if (!folder) { ctx.toast('Pick the folder it works in.'); $b('#agFolder').focus(); return; }
       const on = k => !!box.querySelector(`[data-ctx="${k}"]`)?.checked;
       const chosen = [...c.prs.filter((_, i) => on(`pr${i}`)), ...c.runs.filter((_, i) => on(`run${i}`)), ...c.others.filter((_, i) => on(`tab${i}`)), ...(on('sums') ? c.sums : [])];
@@ -358,7 +362,7 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
           branch: pr?.head || '', repo, prUrl: pr?.url || '' });
         ctx.closeModal();
         ctx.openCard?.(r.g.id);
-        ctx.toast(`${esc(run.name)} is working on ${esc(r.name)}${here.length ? `, alongside ${here.length === 1 ? esc(here[0].name) : `${here.length} other agents`}` : ''}. You’ll get a notification when it’s done or needs you.`);
+        ctx.toast(`${esc(run.name)} is working on ${esc(r.name)}${here.length ? `, alongside ${here.length === 1 ? esc(here[0].name) : `${here.length} other agents`}` : ''}. You’ll get a notification when it’s done or needs you.${run.helperOutdated ? ` ${esc(HELPER_OLD_NOTE)}` : ''}`);
       } catch (e) {
         btn.disabled = false; btn.textContent = 'Start agent';
         ctx.toast(esc(e.message || String(e)));

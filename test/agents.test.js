@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  cleanAgent, cleanAgents, DEFAULT_AGENTS, buildSystem, buildTask, contextLines, newRunId, mergeState, trimRuns, terminalCommand, runMeta, chipText, notification, MAX_RUNS, runsOfGroup, groupChipText, folderBusy,
+  cleanAgent, cleanAgents, DEFAULT_AGENTS, buildSystem, buildTask, contextLines, newRunId, mergeState, trimRuns, terminalCommand, runMeta, chipText, notification, MAX_RUNS, runsOfGroup, groupChipText, folderBusy, helperOutdated, HELPER_VERSION,
 } from '../src/lib/agents.js';
 
 test('agents: nothing saved gives the starter agents; an empty list stays empty; bad values are cleaned', () => {
@@ -144,4 +144,13 @@ test('delegating a tab to an agent needs no task: its preset when the page fits,
   assert.match(Q.taskForTab(mine, doc), /Do what your instructions say for the page “Spec” \(https:\/\/docs\.example\/x\)/);
   assert.match(Q.taskForTab(cleanAgent({ id: 'y', name: 'CI Fixer' }), pr), /Fix the failing checks on pull request #139/, 'your agent named like a starter gets its preset');
   assert.deepEqual(Q.tabItem(doc), { kind: 'tab', title: 'Spec', url: 'https://docs.example/x' });
+});
+
+test('agents: a helper older than this Tab Desk (or one that says no version) is out of date', () => {
+  assert.equal(helperOutdated(HELPER_VERSION), false);
+  assert.equal(helperOutdated('1.6.1'), false);
+  assert.equal(helperOutdated('2.0'), false);
+  assert.equal(helperOutdated('1.5.0'), true, 'from before worktrees were removed');
+  assert.equal(helperOutdated(undefined), true, 'an old helper says no version when it starts a run');
+  assert.equal(helperOutdated('dev'), true);
 });

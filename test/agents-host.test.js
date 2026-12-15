@@ -7,8 +7,9 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   permissionArgs, agentArgs, stepOfTool, foldEvent, settle, needsYouOf, agentState, repoOfRemote, expandFolder, whereText,
-  agentStart, agentStatus, agentReply, agentStop, agentRemove, agentFolder, handle,
+  agentStart, agentStatus, agentReply, agentStop, agentRemove, agentFolder, handle, VERSION,
 } from '../native-host/tab-desk-claude-host.mjs';
+import { HELPER_VERSION } from '../src/lib/agents.js';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude-agent.mjs');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -130,6 +131,7 @@ test('a run works right in the folder, is told the PR branch, reports steps, can
   const r = await handle({ id: 1, type: 'agent-start', run: { id: 'run0001', folder: repo, model: 'sonnet', effort: 'high', level: 'push', branch: 'fix/retry', system: 'You fix CI.', task: 'Fix the test, ask me', minutes: 5, usd: 2, name: 'CI fixer' } });
   assert.equal(r.ok, true, r.message);
   assert.equal(r.run.worktree, '', 'no worktree');
+  assert.equal(r.version, VERSION, 'says its version, so Tab Desk can tell an old helper');
   assert.equal(r.run.cwd, repo);
   const st = await until('run0001', s => !['starting', 'running'].includes(s.status));
   assert.equal(st.status, 'needs_you', st.error);
@@ -191,4 +193,8 @@ test('a run can be stopped, a failed run says why, and bad requests are refused'
   assert.equal((await agentStart({ id: 'run0005', folder: repo, task: '' })).code, 'bad-request');
   assert.equal((await agentStart({ id: 'run0006', folder: repo, task: 'x', model: 'a b' })).code, 'model');
   assert.equal((await agentReply('run0003', '')).code, 'bad-request');
+});
+
+test('helper: its version is the one Tab Desk wants (bump both together)', () => {
+  assert.equal(VERSION, HELPER_VERSION);
 });

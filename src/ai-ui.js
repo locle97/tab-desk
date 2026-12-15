@@ -7,6 +7,7 @@ import { currentLanes } from './lib/board.js';
 import { LANES_KEY } from './lib/lanes.js';
 import { agentsPanelHtml, wireAgents, botIcon } from './agents-ui.js';
 import { loadAgents, saveAgents } from './lib/agent-runs.js';
+import { helperOutdated, HELPER_OLD_NOTE } from './lib/agents.js';
 import * as AI from './lib/ai.js';
 import {
   groupKey, chooseEngine, DEFAULT_MODEL, DEFAULT_CLAUDE_MODEL, DEFAULT_CLAUDE_CODE_MODEL, CLAUDE_CODE_MODEL_RE, CLAUDE_EFFORTS, DEFAULT_CLAUDE_EFFORT, claudeCodeInstallCommand, CLOUDS, cloudOf, cloudConsent, usageSummary, USAGE_PROVIDERS, consentKey, MAX_INSTRUCTIONS, MAX_RULES,
@@ -888,7 +889,7 @@ function wireClaudeCode(box, os, extId) {
       const model = $b('#aiModel-claudecode').value.trim() || DEFAULT_CLAUDE_CODE_MODEL;
       const r = await AI.testClaudeCode(model);
       dot.className = 'ai-dot available';
-      msg.innerHTML = `<span class="ai-ok">Connected.</span> ${esc(r.claude || 'Claude Code')} answered with ${esc(r.model)}.`;
+      msg.innerHTML = `<span class="ai-ok">Connected.</span> ${esc(r.claude || 'Claude Code')} answered with ${esc(r.model)}.${helperOutdated(r.helper) ? ` <span class="ai-bad">${esc(HELPER_OLD_NOTE)}</span>` : ''}`;
       try { localStorage.setItem(CC_OK, '1'); } catch {}
     } catch (err) {
       dot.className = 'ai-dot unavailable';
