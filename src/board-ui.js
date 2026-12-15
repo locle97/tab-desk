@@ -15,6 +15,7 @@
 import {
   LANES, LANE_LABEL, LANE_COLOR, STAGE, setLanes, stageOf, isPlaced, canMove, moveKind, recordMove,
   leadTab, rowButtons, sortRows, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel,
+  cardState,
 } from './lib/board.js';
 import { LANES_KEY, fillTemplate, safeLink } from './lib/lanes.js';
 import * as W from './lib/watch.js';
@@ -250,7 +251,10 @@ export function renderBoard({ columns = false } = {}) {
       const running = r.watchers.filter(w => w.state === 'on').length;
       const btns = rowButtons(r.stage, { watching: running > 0 });
       const open = openId === r.g.id;
-      h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${open}" title="Click for its stage, agents and watchers. Drag it to any stage.">
+      // An open card shows its agents' results, so they count as seen (the border stops being green).
+      if (open) AG.markSeen(r.name);
+      const cs = cardState(r.watchers, AG.runsOf(r.name));
+      h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}${cs ? ` cs-${cs}` : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${open}" title="Click for its stage, agents and watchers. Drag it to any stage.">
         <div class="b-main">
           <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span>${r.placed ? '' : '<span class="b-manual" title="Tab Desk put it in the first stage. Drag it to the right stage.">new</span>'}<span class="b-age" title="In ${esc(s.label)} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
           ${watchChips(r)}

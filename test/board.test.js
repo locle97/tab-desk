@@ -2,7 +2,7 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   setLanes, LANES, LANE_LABEL, stageOf, nextOf, isPlaced, canMove, moveKind, recordMove, leadTab,
-  rowButtons, sortRows, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, FORGET_MS, TRAIL_MAX,
+  rowButtons, sortRows, cardState, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, FORGET_MS, TRAIL_MAX,
 } from '../src/lib/board.js';
 import { DEFAULT_STAGES, PRESETS } from '../src/lib/lanes.js';
 
@@ -93,4 +93,15 @@ test('away time, forgetting old groups and labels', () => {
   assert.equal(ageLabel(72 * 3600000), '3d');
   assert.equal(awayLabel(130 * 60000), '2 h 10 m');
   assert.equal(awayLabel(45 * 60000), '45 m');
+});
+
+test('cardState: green for unseen results, then purple for working agents, then blue for watching', () => {
+  assert.equal(cardState([], []), '');
+  assert.equal(cardState([{ state: 'on' }], []), 'watch');
+  assert.equal(cardState([{ state: 'on' }], [{ status: 'running' }]), 'agent');
+  assert.equal(cardState([], [{ status: 'starting' }]), 'agent');
+  assert.equal(cardState([{ state: 'on' }], [{ status: 'running' }, { status: 'done', seen: false }]), 'done');
+  assert.equal(cardState([{ state: 'met' }], [{ status: 'running' }]), 'done');
+  assert.equal(cardState([{ state: 'met', seen: true }], [{ status: 'done', seen: true }]), '');
+  assert.equal(cardState([{ state: 'failed' }], [{ status: 'failed' }]), '');
 });
