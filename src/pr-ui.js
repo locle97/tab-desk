@@ -185,7 +185,7 @@ function part(cls, p, url, inner, label) {
   return `<button class="prb-p ${cls}" data-act="pr-open" data-url="${esc(url)}" data-tid="${p.tabId}" type="button" aria-label="${esc(label)}">${inner}</button>`;
 }
 
-/** One PR's badge. compact: counts only (side panel, sidebar). */
+/** One PR's badge. compact: counts only (side panel, sidebar, a tab's row). */
 export function badgeHtml(p, { compact = false } = {}) {
   const e = cache[p.key];
   const d = e?.data || null;
@@ -261,6 +261,12 @@ export function badgesHtml(tabs, { compact = false, max = 3, maxRuns = 2, moreAc
   const sp = cut(prs, max), sr = cut(runs, maxRuns);
   return `<div class="prbs${cls ? ` ${cls}` : ''}">${sp.map(p => badgeHtml(p, { compact })).join('')}${moreBtn(prs.slice(sp.length), 'PR', moreAct, p => `#${p.number}`)}`
     + `${sr.map(p => runBadgeHtml(p, { compact })).join('')}${moreBtn(runs.slice(sr.length), 'run', moreAct, p => cache[p.key]?.data?.name || p.file || p.run)}</div>`;
+}
+
+/** The badge for one tab, at the end of its row on a task: its PR's or Actions run's status. '' for other pages. */
+export function tabBadgesHtml(t, { compact = false } = {}) {
+  if (!enabled) return '';
+  return [...prsOfTabs([t]).map(p => badgeHtml(p, { compact })), ...runsOfTabs([t]).map(p => runBadgeHtml(p, { compact }))].join('');
 }
 
 const MAX_LIST = 5;

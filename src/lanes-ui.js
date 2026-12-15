@@ -1,6 +1,6 @@
 // Settings › Stages: edit your production line (lib/lanes.js). The stages on the left, in order (drag,
 // or Alt+↑/↓), the selected stage's editor on the right, presets above and a small preview below.
-// ai-ui.js puts this in the settings dialog and saves what collect() returns.
+// settings-ui.js puts this in the settings dialog and saves what collect() returns.
 
 import { COLORS, WHO, WHO_HINT, ACTIONS, PRESETS, MAX_LANES, MAX_BUTTONS, cleanLanes, cloneLanes, slug } from './lib/lanes.js';
 
@@ -24,7 +24,6 @@ export function wireLanes(box, saved, { esc, toast }) {
   let dirty = false;
   const $ = id => box.querySelector('#' + id);
   const list = $('lnList'), form = $('lnForm'), pv = $('lnPv');
-  const nextLabel = i => (lanes[i + 1]?.label || (i + 1 < lanes.length ? 'Untitled' : 'Done'));
 
   function render() { renderList(); renderForm(); renderPreview(); }
   function renderList() {
@@ -39,7 +38,7 @@ export function wireLanes(box, saved, { esc, toast }) {
     return `<div class="ln-act" data-kind="buttons" data-i="${i}">
       <input type="text" data-f="label" value="${esc(b.label)}" maxlength="24" aria-label="Label" placeholder="Label">
       <select data-f="action" aria-label="What it does">${Object.entries(ACTIONS).map(([k, v]) => `<option value="${k}"${b.action === k ? ' selected' : ''}>${v}</option>`).join('')}</select>
-      ${needsArg ? `<input type="text" data-f="arg" value="${esc(b.arg || '')}" maxlength="500" placeholder="${b.action === 'link' ? 'https://example.com/search?q={title}' : 'Text with {url}'}" aria-label="${b.action === 'link' ? 'Link' : 'Text'}" title="Use {url}, {title}, {group} and {summary}">` : '<span></span>'}
+      ${needsArg ? `<input type="text" data-f="arg" value="${esc(b.arg || '')}" maxlength="500" placeholder="${b.action === 'link' ? 'https://example.com/search?q={title}' : 'Text with {url}'}" aria-label="${b.action === 'link' ? 'Link' : 'Text'}" title="Use {url}, {title} and {group}">` : '<span></span>'}
       <button class="icon-btn ln-x" data-del="${i}" type="button" aria-label="Remove">✕</button>
     </div>`;
   };
@@ -52,13 +51,8 @@ export function wireLanes(box, saved, { esc, toast }) {
       <div class="ai-field"><span>Who works in it</span>
         <div class="ln-seg" role="group" aria-label="Who works in it">${Object.entries(WHO).map(([k, v]) => `<button type="button" data-who="${k}" aria-pressed="${l.who === k}">${v}</button>`).join('')}</div>
         <div class="ai-muted ai-small">${WHO_HINT[l.who]}</div></div>
-      <label class="ai-field"><span>Ready for ${esc(nextLabel(sel))} when…</span>
-        <textarea id="lnExit" rows="2" maxlength="300" placeholder="For example: the pull request is approved and its checks pass.">${esc(l.exit)}</textarea>
-        <span class="ai-muted ai-small">The AI checks the task’s pages against this and says Ready, Not yet (with what’s left) or Needs you.</span></label>
-      <label class="ai-check ln-auto"><input type="checkbox" id="lnAuto" ${l.auto ? 'checked' : ''}><span>Move on to ${esc(nextLabel(sel))} by itself when it’s ready</span></label>
-      <p class="ai-muted ai-small ai-indent">Off: the row shows “Ready for ${esc(nextLabel(sel))}” and waits for you to press it.</p>
       <div class="ln-box"><b>Extra row buttons</b>
-        <span class="ai-muted ai-small">The main button is always “Move to ${esc(nextLabel(sel))}” (or Answer when it needs you). Links and text can use {url}, {title}, {group} and {summary}.</span>
+        <span class="ai-muted ai-small">They show after Watch on each row in this stage. Links and text can use {url}, {title} and {group}.</span>
         ${l.buttons.map(buttonRow).join('')}
         ${l.buttons.length < MAX_BUTTONS ? '<button class="link ai-small" data-add="buttons" type="button">+ Add a button</button>' : ''}</div>
       <div class="ln-del"><button class="btn sm" id="lnDel" type="button" ${lanes.length < 2 ? 'disabled' : ''}>Delete stage</button></div>`;
@@ -69,7 +63,7 @@ export function wireLanes(box, saved, { esc, toast }) {
       return `<div class="ln-pv-lane${l.who === 'agent' ? ' quiet' : ''}" style="--lc:var(--g-${l.color})">
         <div class="ln-pv-head"><i></i>${li + 1} · ${esc(l.label || 'Untitled')}</div>
         ${rows.map((r, ri) => `<div class="ln-pv-row"><div class="n"><s style="background:var(--g-${GCOL[EXAMPLES.indexOf(r)]})"></s>${esc(r)}</div>
-          <div class="b"><span class="act${ri === 0 ? ' go' : ''}">${esc(`Move to ${nextLabel(li)}`)}${ri === 0 ? ' →' : ''}</span></div></div>`).join('') || '<div class="ln-pv-empty">Nothing here.</div>'}
+          <div class="b"><span class="act${ri === 0 ? ' go' : ''}">Watch</span></div></div>`).join('') || '<div class="ln-pv-empty">Nothing here.</div>'}
       </div>`;
     }).join('');
   }
@@ -108,8 +102,6 @@ export function wireLanes(box, saved, { esc, toast }) {
   form.addEventListener('input', e => {
     const l = lanes[sel];
     if (e.target.id === 'lnName') { l.label = e.target.value; return touch(); }
-    if (e.target.id === 'lnExit') { l.exit = e.target.value; return touch(); }
-    if (e.target.id === 'lnAuto') { l.auto = e.target.checked; return touch(); }
     const row = e.target.closest('.ln-act[data-kind]');
     if (!row) return;
     const b = l.buttons[+row.dataset.i];
@@ -152,7 +144,6 @@ export function wireLanes(box, saved, { esc, toast }) {
         if (/^done$/i.test(name)) return fail(i, '“Done” is already the end of the line. Pick another name.');
         if (names.has(name.toLowerCase())) return fail(i, `Two stages are called “${name}”. Give each its own name.`);
         names.add(name.toLowerCase());
-        if (!l.exit.trim()) return fail(i, `Say when ${name} is ready for the next stage.`);
         if (l.buttons.some(b => (b.action === 'link' || b.action === 'copy') && !String(b.arg || '').trim())) return fail(i, `A button on ${name} needs its link or text.`);
         if (l.buttons.some(b => !b.label.trim())) return fail(i, `A button on ${name} needs a label.`);
       }
