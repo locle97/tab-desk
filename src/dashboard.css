@@ -1143,3 +1143,10 @@ button.ag-head:hover { background: color-mix(in srgb, var(--ac) 12%, var(--surfa
 .b-wmark .pulse { animation: none; } }
 .b-tabhead > .b-tmarks { margin-right: 2px; }
 .board.cols .b-tablist.mini { margin-right: 0; }
+
+/* Card border = its state: blue watching, purple an agent working, green a watch or agent finished (until you look). */
+.b-row.cs-watch { --cs: var(--g-blue); }
+.b-row.cs-agent { --cs: var(--g-purple); }
+.b-row.cs-done { --cs: var(--g-green); }
+.b-row[class*=" cs-"], .b-row[class*=" cs-"]:hover, .b-row[class*=" cs-"].sel, .b-row[class*=" cs-"][aria-expanded="true"] { border-color: var(--cs); box-shadow: inset 3px 0 0 var(--cs); }
+.board.cols .b-row[class*=" cs-"] { box-shadow: 0 0 0 1px var(--cs), inset 3px 0 0 var(--cs); }

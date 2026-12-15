@@ -119,3 +119,15 @@ export function awayLabel(ms) {
 }
 
 setLanes(null);
+
+/**
+ * The state a task's card border shows, most urgent first:
+ * 'done' (green) when a watcher changed or an agent finished and you haven't looked yet,
+ * 'agent' (purple) while an agent works on it, 'watch' (blue) while something is watched, else ''.
+ */
+export function cardState(watchers = [], runs = []) {
+  if (watchers.some(w => w.state === 'met' && !w.seen) || runs.some(r => r.status === 'done' && !r.seen)) return 'done';
+  if (runs.some(r => r.status === 'starting' || r.status === 'running')) return 'agent';
+  if (watchers.some(w => w.state === 'on')) return 'watch';
+  return '';
+}

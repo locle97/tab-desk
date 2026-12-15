@@ -141,6 +141,7 @@ try {
 
   await page.waitForFunction(() => document.querySelectorAll('.ag-steps li').length >= 4);
   assert.match(await page.textContent('.b-row:has-text("Incident 4821") .ag-chip'), /CI fixer · /);
+  assert.equal(await page.locator('.b-row.cs-agent:has-text("Incident 4821")').count(), 1, 'a working agent turns the border purple');
   if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-running.png') });
   step('the run shows on the row and its steps on the card while it works');
 
@@ -166,6 +167,8 @@ try {
   await page.click('.ag-run [data-act=ag-reply]');
   await page.waitForSelector('.ag-run.st-done', { timeout: 30000 });
   assert.match(await page.textContent('.ag-out.ok'), /pushed 1 commit/);
+  // The card is open, so the result counts as seen: no green border.
+  await page.waitForFunction(() => !document.querySelector('.b-row.cs-done') && document.querySelector('.b-row[aria-expanded="true"]'));
   assert.match(await page.textContent('.ag-steps'), /Skip the e2e run/);
   if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-done.png') });
   run = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns[0];

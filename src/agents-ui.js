@@ -60,6 +60,10 @@ export const runsOf = name => runsOfGroup(runs, name);
 const toggled = new Map();
 /** Show a run open on its card (a notification click). */
 export const unfold = id => { toggled.set(id, true); };
+/** Mark a task's finished runs as seen (its card was opened). */
+export function markSeen(name) {
+  for (const r of runsOf(name)) if (!r.seen && !LIVE.has(r.status)) AR.markSeen(r.id).catch(() => {});
+}
 export const workingCount = () => runs.filter(r => LIVE.has(r.status)).length;
 export const allRuns = () => runs;
 export const agentList = () => agents;

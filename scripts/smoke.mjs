@@ -204,6 +204,7 @@ try {
   // Closed, the row shows the watcher as a mark on its tab.
   await page.click(`${brow('Incident 4821')} .b-main`);
   await page.waitForFunction(id => document.querySelectorAll(`.b-row .b-tabrow.mini[data-tid="${id}"] .b-wmark.st-on`).length === 1, incTid);
+  assert.equal(await page.locator(`${brow('Incident 4821')}.cs-watch`).count(), 1, 'a watched card has a blue border');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-tab-marks.png') });
   step('Esc in the picker starts nothing; Whole page watches all of it; two watchers show on that tab’s row; Undo removes the new one');
 
@@ -253,6 +254,7 @@ try {
     await W.runCheck(a.id, { ...quiet, read });
   });
   await page.waitForSelector(`${brow('Incident 4821')} .b-wmark.st-met`);
+  assert.equal(await page.locator(`${brow('Incident 4821')}.cs-done`).count(), 1, 'a changed watch turns the border green');
   assert.match(await page.textContent(`${brow('Incident 4821')} .b-act.watch`), /Watch\s*1/, 'only the running one counts');
   assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 1, 'settled watchers have no alarm');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-settled.png') });
