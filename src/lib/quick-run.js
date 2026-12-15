@@ -11,13 +11,14 @@ import { pageOf, itemOf, tabItem, taskForTab, groupTitleFor } from './quick-dele
 import { prKey, summarizePr } from './pr.js';
 import { summarizeRun } from './run.js';
 import { UNTITLED } from './model.js';
+import { HELPER_OLD_NOTE } from './agents.js';
 
-/** The menu items under "Delegate this tab to": one per agent, then Write a task…. */
+/** The menu items under "Delegate this tab to": one per agent, then More options… (the Delegate sheet). */
 export function menuItems(agents) {
   return [
     ...agents.map(a => ({ id: `delegate:agent:${a.id}`, title: a.name })),
     ...(agents.length ? [{ id: 'delegate:sep', type: 'separator' }] : []),
-    { id: 'delegate:more', title: agents.length ? 'Write a task…' : 'Set up an agent…' },
+    { id: 'delegate:more', title: agents.length ? 'More options…' : 'Set up an agent…' },
   ];
 }
 
@@ -85,7 +86,7 @@ export async function delegateFromMenu(which, tab, h) {
   chrome.notifications.create(`agent:${run.id}:start`, {
     type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), priority: 0,
     title: `${run.name} started on ${g.name}`,
-    message: `${g.made ? 'Put in a new tab group for it. ' : ''}It works in ${folder}${branch ? `, on ${branch}` : ''}. You’ll get a notification when it’s done or needs you.`,
+    message: `${g.made ? 'Put in a new tab group for it. ' : ''}It works in ${folder}${branch ? `, on ${branch}` : ''}. You’ll get a notification when it’s done or needs you.${run.helperOutdated ? ` ${HELPER_OLD_NOTE}` : ''}`,
     buttons: [{ title: 'Follow it' }],
   }, () => void chrome.runtime.lastError);
   return run;

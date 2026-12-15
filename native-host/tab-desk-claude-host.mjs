@@ -32,7 +32,7 @@ import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.5.0';
+export const VERSION = '1.6.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -622,7 +622,7 @@ function spawnRunner(dir, { reply = false } = {}) {
 
 /**
  * Start a run. run: { id, folder, model, effort, level, branch (the PR's), others (agents in the same folder), system, task, minutes, usd, name }.
- * Writes the run's files and starts the runner in the folder. Replies { ok, run: state }.
+ * Writes the run's files and starts the runner in the folder. Replies { ok, version, run: state }.
  */
 export async function agentStart(r) {
   if (!r || typeof r !== 'object' || !RUN_ID_RE.test(String(r.id || ''))) return { ok: false, code: 'bad-request', message: 'Bad agent run.' };
@@ -655,7 +655,7 @@ export async function agentStart(r) {
   const pid = spawnRunner(dir);
   const out = { ...st, pid };
   writeJson(join(dir, 'state.json'), out);
-  return { ok: true, run: out };
+  return { ok: true, version: VERSION, run: out };
 }
 
 /** Continue a run that isn't running, with the person's reply (claude --resume). */

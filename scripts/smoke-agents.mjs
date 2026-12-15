@@ -194,7 +194,8 @@ try {
   await page.click('.ag-pick:has-text("Investigator")');
   await page.fill('#agFolder', repo);
   assert.match(await page.textContent('#agShared'), /CI fixer is working in this folder too/);
-  await page.fill('#agTask', 'Find out why the e2e job is slow.');
+  // No task written: the tab's address is enough.
+  assert.equal(await page.inputValue('#agTask'), '');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'delegate-shared-folder.png') });
   await page.click('[data-m=ok]');
   await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-run').length === 2);
@@ -205,7 +206,8 @@ try {
   assert.equal(both.length, 2);
   assert.ok(both.every(x => x.cwd === repo && !x.worktree), 'both work right in the folder');
   assert.match(readFileSync(join(agentsDir, both.find(x => x.name === 'Investigator').id, 'system.txt'), 'utf8'), /Other agents \(CI fixer\) are working in this same folder/);
-  step('two agents work on one task at once in one folder; the sheet warns and the second is told');
+  assert.match(both.find(x => x.name === 'Investigator').task, /Find out why the checks on pull request #139 in acme\/payments fail/, 'no task written: it does its own job on the tab');
+  step('two agents work on one task at once in one folder; the sheet warns, the second is told, and it needs no task written');
 
   await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-ask').length === 2, null, { timeout: 40000 });
   assert.equal(await page.locator('.ag-run.folded').count(), 0, 'both need you, so both stay open');

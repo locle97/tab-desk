@@ -50,7 +50,7 @@ function buildMenus() {
     add({ id: 'watch:sel', parentId: 'watch', title: 'When the page says “%s”', contexts: ['selection'] });
     add({ id: 'watch:sep', parentId: 'watch', type: 'separator', contexts: PAGE_CONTEXTS });
     add({ id: 'watch:more', parentId: 'watch', title: 'More options…', contexts: PAGE_CONTEXTS });
-    // Delegate this tab to › your agents (one click starts it on the tab, no task to write), then Write a task….
+    // Delegate this tab to › your agents (one click starts it on the tab, no task to write), then More options….
     // On the page and on the toolbar icon: Chrome doesn't let extensions add to the tab strip's own menu.
     const DELEGATE_CONTEXTS = [...PAGE_CONTEXTS, 'action'];
     add({ id: 'delegate', title: 'Delegate this tab to', contexts: DELEGATE_CONTEXTS });

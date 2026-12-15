@@ -209,3 +209,15 @@ export function notification(run) {
   const message = run.status === 'needs_you' ? run.question : run.status === 'done' ? first(run.result) : run.error || first(run.result);
   return { title: title.slice(0, 120), message: String(message || '').slice(0, 300) };
 }
+
+/** The helper version that works right in the folder (no worktrees). Older installs need the install script run again. */
+export const HELPER_VERSION = '1.6.0';
+/** Is a helper version older than `want`? Missing or odd versions count as old. */
+export const HELPER_OLD_NOTE = 'Your Claude Code helper is out of date: run its install script again (Settings › General › Cloud › Claude Code).';
+export function helperOutdated(version, want = HELPER_VERSION) {
+  const parts = v => String(v || '').split('.').map(n => parseInt(n, 10));
+  const a = parts(version), b = parts(want);
+  if (a.some(Number.isNaN)) return true;
+  for (let i = 0; i < b.length; i++) { const x = a[i] || 0; if (x !== b[i]) return x < b[i]; }
+  return false;
+}
