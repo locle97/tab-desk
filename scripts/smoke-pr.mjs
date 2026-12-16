@@ -124,40 +124,45 @@ try {
   await page.reload();
   await page.waitForFunction(() => document.querySelectorAll('.b-row').length === 5);
 
-  // Board rows: one badge per PR, the most recently used first; past three, "+N PRs".
+  // Board rows: a PR's badge sits on its tab's row. Tabs past the first three still show theirs on the "+ N more" line.
   const brow = n => `.b-row:has-text("${n}")`;
   await page.waitForSelector(`${brow('Checkout redesign')} .prb .ci.fail`);
-  assert.equal(await page.locator(`${brow('Checkout redesign')} .prb`).count(), 2, 'two PRs, two badges');
-  assert.deepEqual(await page.$$eval(`${brow('Checkout redesign')} .prb .num`, ns => ns.map(n => n.textContent).sort()), ['#142', '#150']);
+  assert.equal(await page.locator(`${brow('Checkout redesign')} .prb`).count(), 2, 'two PR tabs, two badges');
+  assert.deepEqual(await page.$$eval(`${brow('Checkout redesign')} .b-tabrow .prb .num`, ns => ns.map(n => n.textContent).sort()), ['#142', '#150']);
+  assert.equal(await page.locator(`${brow('Checkout redesign')} .b-tabrow:has(.b-tab[title*="preview.acme.dev"]) .prb`).count(), 0, 'a tab that isn’t a PR has no badge');
   assert.match(await page.textContent(`${brow('Checkout redesign')} .prb:has(.num:text("#142")) .ci`), /2 failed/);
   assert.equal((await page.textContent(`${brow('Checkout redesign')} .prb:has(.num:text("#142")) .sq`)).trim(), '3');
   assert.equal((await page.textContent(`${brow('Checkout redesign')} .prb:has(.num:text("#142")) .cm`)).trim(), '4', 'resolved threads don’t count');
   assert.equal(await page.locator(`${brow('Checkout redesign')} .prb:has(.num:text("#150")) .sq`).count(), 0, 'no Sonar check, no Sonar part');
-  assert.equal(await page.locator(`${brow('Rate limiter')} .prb:not(.run)`).count(), 1, 'two tabs on one PR, one badge');
+  assert.equal(await page.locator(`${brow('Rate limiter')} .prb:not(.run)`).count(), 2, 'each tab on the PR carries its badge');
   assert.equal(await page.locator(`${brow('Incident 4821')} .prb`).count(), 0, 'no PR, no badge');
   assert.equal(await page.locator(`${brow('Invoice export')} .prb .ci`).count(), 0, 'a merged PR drops CI');
-  assert.equal(await page.locator(`${brow('Platform upgrade')} .prb:not(.run)`).count(), 2);
-  assert.equal((await page.textContent(`${brow('Platform upgrade')} .prb-more`)).trim(), '+2 PRs');
+  assert.equal(await page.locator(`${brow('Platform upgrade')} .b-tabrow`).count(), 3, 'five tabs: the three most recent show');
+  assert.match(await page.textContent(`${brow('Platform upgrade')} .b-more`), /\+ 2 more tabs/);
+  assert.equal(await page.locator(`${brow('Platform upgrade')} .b-more-row .prb:not(.run)`).count(), 2, 'the hidden tabs’ badges show on the “more” line');
+  assert.equal(await page.locator(`${brow('Platform upgrade')} .prb:not(.run)`).count(), 4);
   assert.match(await page.getAttribute(`${brow('Checkout redesign')} .prb:has(.num:text("#142"))`, 'title'), /CI: 2 of 9 checks failed[\s\S]*Sonar: 3 new issues · quality gate passed[\s\S]*4 unresolved comments: mai-t \(3\), copilot/);
   // Actions: a run tab gets that run's badge, a workflow page its latest run's.
   assert.match(await page.textContent(`${brow('Rate limiter')} .prb.run`), /CI#412\s*1 failed/);
   assert.match(await page.textContent(`${brow('Platform upgrade')} .prb.run`), /Deploy#88\s*2\/4/);
   assert.match(await page.getAttribute(`${brow('Rate limiter')} .prb.run`, 'title'), /Failed: integration \(redis 7\) \(Run integration tests\)/);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'pr-board.png') });
-  step('board rows show a badge per PR, +N past three, nothing without a PR');
+  step('board rows show each PR’s badge on its tab; hidden tabs’ badges on the “more” line; nothing without a PR');
 
-  // The opened card has no Pull request section: the badges on its row are enough.
+  // The opened card lists every tab with its badge, and no separate Pull request section.
   await page.click(`${brow('Checkout redesign')} .b-name`);
-  await page.waitForSelector('.b-detail .b-now');
+  await page.waitForSelector('.b-detail .b-tablist');
   assert.equal(await page.locator('.b-detail .prds, .b-detail .prd').count(), 0, 'no Pull request section in the card');
-  assert.equal(await page.locator(`${brow('Checkout redesign')} .prb:not(.run)`).count(), 2, 'the row keeps its PR badges');
+  assert.equal(await page.locator('.b-detail .b-tabrow .prb:not(.run)').count(), 2, 'the card’s tabs carry their badges');
   if (SHOTS) { await page.locator('.b-detail').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'pr-board-card.png') }); }
-  step('the opened card has no Pull request section; the row keeps its badges');
+  await page.click(`${brow('Checkout redesign')} .b-name`);
+  await page.waitForSelector('.b-detail', { state: 'detached' });
+  step('the opened card lists its tabs with their badges, with no Pull request section');
 
-  // "+2 PRs" opens the card, and its row then shows all four badges.
-  await page.click(`${brow('Platform upgrade')} .prb-more`);
-  await page.waitForFunction(() => { const r = [...document.querySelectorAll('.b-row')].find(n => n.textContent.includes('Platform upgrade')); return r && r.querySelectorAll('.prb:not(.run)').length === 4 && !r.querySelector('.prb-more'); }, null, { timeout: 5000 });
-  step('+N PRs opens the card, whose row shows every PR badge');
+  // "+ 2 more tabs" lists every tab on the row, each with its badge.
+  await page.click(`${brow('Platform upgrade')} .b-more`);
+  await page.waitForFunction(() => { const r = [...document.querySelectorAll('.b-row')].find(n => n.textContent.includes('Platform upgrade')); return r && r.querySelectorAll('.b-tabrow').length === 5 && r.querySelectorAll('.b-tabrow .prb:not(.run)').length === 4; }, null, { timeout: 5000 });
+  step('“+ N more tabs” lists every tab on the row');
 
   // Clicking CI opens the checks page next to the PR tab, in its group.
   const before = await page.evaluate(() => chrome.tabs.query({}).then(t => t.length));
@@ -204,7 +209,7 @@ try {
   await panel.evaluate(() => { localStorage.setItem('tabdesk.dashboard', JSON.stringify({ sort: 'manual', view: 'board', board: 1 })); });
   await panel.reload();
   await panel.waitForSelector('.b-row .prb.compact');
-  assert.equal((await panel.textContent('.b-row:has-text("Checkout redesign") .prb.compact:has(.num:text("#142")) .ci')).trim(), '2');
+  assert.equal((await panel.textContent('.b-row:has-text("Checkout redesign") .b-tabrow .prb.compact:has(.num:text("#142")) .ci')).trim(), '2');
   if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'pr-panel.png') });
   step('the side panel shows compact badges');
 

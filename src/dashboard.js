@@ -5,7 +5,7 @@ import {
 } from './lib/model.js';
 import * as A from './lib/actions.js';
 import { listWorkspaces, onWorkspacesChanged } from './lib/workspaces.js';
-import * as AIUI from './ai-ui.js';
+import { initSettings, openSettings } from './settings-ui.js';
 import * as B from './board-ui.js';
 import * as PRUI from './pr-ui.js';
 
@@ -61,8 +61,6 @@ async function refresh() {
   if (renaming || drag) { deferred = true; return; }
   render();
   if (!$('#pal').hidden) renderPalette();
-  // Automatic summaries run in the full page when it is open, so the panel doesn't do the same work twice.
-  AIUI.noticeTabs(allTabs(model), { run: !PANEL || !fullPageOpen });
   // PR badges read the grouped tabs' pull requests with gh, in the full page when it is open too.
   PRUI.notice(model.groups.flatMap(g => g.tabs), { run: !PANEL || !fullPageOpen });
 }
@@ -126,7 +124,7 @@ function setView(v) {
 /** A view as a URL hash for the full page ("group=12", "inbox", "workspaces"), and back. */
 function viewHash(v) { return v?.kind === 'group' ? `group=${v.id}` : v && v.kind !== 'dashboard' ? v.kind : ''; }
 function viewFromHash(h = '') {
-  if (/^(watch|delegate)=\d+$/.test(h) || /^agent=[a-z0-9]+$/.test(h)) return { kind: 'dashboard' };
+  if (/^watch=\d+$/.test(h) || /^delegate=\d+(?::[a-z0-9-]{1,48})?$/.test(h) || /^agent=[a-z0-9]+$/.test(h)) return { kind: 'dashboard' };
   const m = /^group=(\d+)$/.exec(h);
   if (m) return groupById(+m[1]) ? { kind: 'group', id: +m[1] } : null;
   return ['inbox', 'workspaces', 'dashboard'].includes(h) ? { kind: h } : null;
@@ -240,7 +238,6 @@ const ICON = {
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>',
   lanes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
   kanban: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1.2"/><rect x="10" y="4" width="5" height="11" rx="1.2"/><rect x="17" y="4" width="4" height="7" rx="1.2"/></svg>',
-  triage: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18l-7 8v6l-4 2v-8L3 5Z"/></svg>',
   go: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>',
 };
 
@@ -303,10 +300,9 @@ function tabRow(t, counts) {
   return `<li class="tab${selected.has(t.id) ? ' is-selected' : ''}" data-id="${t.id}" data-dtab="${t.id}" draggable="true">
     <input type="checkbox" id="sel-${t.id}" data-act="select" ${selected.has(t.id) ? 'checked' : ''} aria-label="Select ${esc(titleOf(t))}">
     ${fav(url)}
-    <div class="tab-text"><div class="tab-title"><span class="t">${esc(titleOf(t))}</span>${badges.join('')}</div><div class="tab-url">${urlHtml}</div>${AIUI.tabLine(t)}</div>
+    <div class="tab-text"><div class="tab-title"><span class="t">${esc(titleOf(t))}</span>${badges.join('')}</div><div class="tab-url">${urlHtml}</div></div>
     <span class="tab-meta">${ago ? (ago === 'now' ? 'Now' : `${ago} ago`) : ''}</span>
     <div class="tab-actions">
-      ${AIUI.tabSumButton(t)}${AIUI.tabRuleButton(t)}
       <button class="icon-btn" data-act="move" type="button" title="Move to group" aria-label="Move to group">${ICON.move}</button>
       <button class="icon-btn close" data-act="close" type="button" title="Close tab" aria-label="Close tab">${ICON.close}</button>
     </div></li>`;
@@ -356,14 +352,12 @@ function renderMain() {
         <button class="btn ghost" data-act="rename" type="button">${ICON.pen} Rename</button>
         <button class="btn" data-act="color" type="button"><span class="swatch"></span> Color</button>
         <button class="btn" data-act="group-more" type="button" aria-label="More group actions">${ICON.more}</button>
-        ${AIUI.groupSumButtons()}
         <button class="btn" data-act="focus" type="button" title="Expand this group, collapse the others in its window and open its most recent tab">${ICON.go} Switch to group</button>
         <button class="btn primary" data-act="save-close" type="button" title="Save this group as a workspace and close its tabs">${ICON.save} Save &amp; close</button>
       </div></div>`;
     const prs = PRUI.detailHtml(g.tabs, { label: 'prds-label' });
     if (prs) h += `<div class="pane-prs">${prs}</div>`;
     h += bulkBar();
-    h += AIUI.groupSumCard(g, { detail: true });
     h += `<ul class="tabs">${g.tabs.map(t => tabRow(t, counts)).join('')}</ul>`;
     h += hints();
   } else if (view.kind === 'workspaces') {
@@ -434,18 +428,15 @@ const boardColumns = () => dash.view === 'columns' && !PANEL;
 function renderBoardIfShown() { if (view.kind === 'dashboard' && boardMode() && !drag && !renaming) renderMain(); }
 
 const sortMode = () => dash.sort;
-/** After AI paints new summaries in place: the cards' order doesn't depend on them, so nothing to redo. */
-function onAiPainted() {}
-
 function cardTab(t) {
   const url = t.url || t.pendingUrl || '';
   const sleeping = t.discarded || t.frozen || t.status === 'unloaded';
   const site = siteName(url);
   const tip = `${titleOf(t)}\n${shortUrl(url)}${sleeping ? '\nSleeping: reloads when you open it' : ''}`;
   return `<li class="card-tab${t.active ? ' is-active' : ''}${sleeping ? ' is-sleeping' : ''}" data-id="${t.id}" data-dtab="${t.id}" draggable="true">
-    <button class="card-tab-btn" data-act="activate" type="button" title="${esc(tip)}">${fav(url)}<span class="card-tab-text"><span class="card-tab-line"><span class="t">${esc(titleOf(t))}</span>${site ? `<span class="dom">${esc(site)}</span>` : ''}</span>${AIUI.tabLine(t)}</span>
+    <button class="card-tab-btn" data-act="activate" type="button" title="${esc(tip)}">${fav(url)}<span class="card-tab-text"><span class="card-tab-line"><span class="t">${esc(titleOf(t))}</span>${site ? `<span class="dom">${esc(site)}</span>` : ''}</span></span>
     ${t.audible ? `<span class="card-ico" title="Playing audio">${ICON.audio}</span>` : ''}${t.active ? '<span class="live" title="The visible tab in its window"></span>' : ''}</button>
-    <span class="card-tab-acts">${AIUI.tabSumButton(t)}<button class="icon-btn" data-act="move" type="button" title="Move to group" aria-label="Move ${esc(titleOf(t))} to group">${ICON.move}</button><button class="icon-btn close" data-act="close" type="button" title="Close tab" aria-label="Close ${esc(titleOf(t))}">${ICON.close}</button></span></li>`;
+    <span class="card-tab-acts"><button class="icon-btn" data-act="move" type="button" title="Move to group" aria-label="Move ${esc(titleOf(t))} to group">${ICON.move}</button><button class="icon-btn close" data-act="close" type="button" title="Close tab" aria-label="Close ${esc(titleOf(t))}">${ICON.close}</button></span></li>`;
 }
 
 function cardTabList(key, tabs) {
@@ -467,13 +458,12 @@ function groupCard(g) {
     <header class="card-head" draggable="true">
       <button class="card-name" data-act="open" type="button" title="${PANEL ? 'Open' : 'Show'} ${esc(g.name)} in ${PANEL ? 'the full dashboard' : 'detail'}">${esc(g.name)}</button>
       <span class="card-tools">
-        ${model.windowCount > 1 ? `<span class="win-tag">W${g.window}</span>` : ''}${AIUI.cardSumButton(g)}
+        ${model.windowCount > 1 ? `<span class="win-tag">W${g.window}</span>` : ''}
         <button class="icon-btn" data-act="card-more" type="button" title="More actions" aria-label="More actions for ${esc(g.name)}">${ICON.more}</button>
       </span>
     </header>
     ${PRUI.badgesHtml(g.tabs, { compact: PANEL, max: 3, moreAct: 'open', cls: 'card-prs' })}
     <div class="card-body">
-      ${AIUI.groupSumCard(g)}
       ${cardTabList(g.id, g.tabs)}
     </div>
     <footer class="card-meta"><span>${esc(meta.join(' · '))}</span></footer>
@@ -507,18 +497,8 @@ function layoutSeg() {
     <button class="icon-btn" data-act="view" data-v="list" type="button" aria-pressed="${dash.view === 'list'}" title="Cards in a list" aria-label="Cards in a list">${ICON.rows}</button>
   </span>` : ''}`;
 }
-/** Triage all on the board; Summarize all with the cards. Same work: every group and its tabs. */
-function readAllButton({ icon = false } = {}) {
-  const running = AIUI.anyGroupRunning() || B.triageRunning();
-  if (boardMode()) return `<button class="btn sm${PANEL ? '' : ' primary'}" data-act="b-triage" type="button" ${running ? 'disabled' : ''} title="Read every open tab, then ask every task whether it’s ready for its next stage">${ICON.triage}<span>Check all stages</span></button>`;
-  return icon
-    ? `<button class="icon-btn" data-act="sum-all" type="button" ${running ? 'disabled' : ''} title="Summarize every group and its tabs" aria-label="Summarize all">${AIUI.sparkIcon()}</button>`
-    : `<button class="btn sm" data-act="sum-all" type="button" ${running ? 'disabled' : ''} title="Summarize every group and its tabs">${AIUI.sparkIcon()}<span>Summarize all</span></button>`;
-}
-
 function dashBar() {
   if (PANEL) return panelBar();
-  const ai = AIUI.aiEnabled();
   const total = model.groups.length;
   const facts = `${plural(total, 'group')} · ${plural(model.tabCount, 'tab')}${model.windowCount > 1 ? ` · ${plural(model.windowCount, 'window')}` : ''}`;
   const left = boardMode() ? `<span class="dash-count">${B.countsHtml()} <span class="b-facts">· ${facts}</span></span>` : `<span class="dash-count">${facts}</span>`;
@@ -528,8 +508,6 @@ function dashBar() {
     <div class="dash-tools">
       ${boardMode() ? '' : `<button class="btn sm ghost" data-act="sort" type="button" aria-haspopup="menu" title="Sort groups">${ICON.sort}<span>${SORTS[sortMode()]}</span></button>`}
       ${layoutSeg()}
-      ${ai && total ? AIUI.nextRefreshChip() : ''}
-      ${ai && total ? readAllButton() : ''}
       <button class="btn sm dash-search" data-act="search" type="button" title="Jump to a tab or group">${ICON.search}<span>Search</span><kbd>${MOD} K</kbd></button>
       ${canOpenPanel() ? `<button class="icon-btn" data-act="open-panel" type="button" title="Open the side panel, to watch your groups while you work in a tab" aria-label="Open the side panel">${ICON.panel}</button>` : ''}
     </div>
@@ -538,7 +516,6 @@ function dashBar() {
 
 /** The side panel's header: name, counts and the way to the full page; then sort and a few icon tools. */
 function panelBar() {
-  const ai = AIUI.aiEnabled();
   const total = model.groups.length;
   return `<div class="dash-bar panel-bar">
     <h1 class="sr-only">Tab Desk side panel</h1>
@@ -548,13 +525,11 @@ function panelBar() {
       <button class="btn sm primary" data-act="open-full" type="button" title="Open the full Tab Desk page in a tab">${ICON.expand}<span>Full dashboard</span></button>
     </div>
     <div class="dash-tools">
-      ${boardMode() ? (ai && total ? readAllButton() : '') : `<button class="btn sm ghost" data-act="sort" type="button" aria-haspopup="menu" title="Sort groups">${ICON.sort}<span>${SORTS[sortMode()]}</span></button>`}
+      ${boardMode() ? '' : `<button class="btn sm ghost" data-act="sort" type="button" aria-haspopup="menu" title="Sort groups">${ICON.sort}<span>${SORTS[sortMode()]}</span></button>`}
       ${layoutSeg()}
       <span class="grow"></span>
-      ${ai && total ? AIUI.nextRefreshChip() : ''}
-      ${ai && total && !boardMode() ? readAllButton({ icon: true }) : ''}
       <button class="icon-btn" data-act="search" type="button" title="Jump to a tab or group (${MOD} K)" aria-label="Search">${ICON.search}</button>
-      <button class="icon-btn" data-act="settings" type="button" title="Settings: tab strip, AI summaries and summary instructions" aria-label="Settings">${ICON.gear}</button>
+      <button class="icon-btn" data-act="settings" type="button" title="Settings: tab strip, GitHub, stages and agents" aria-label="Settings">${ICON.gear}</button>
     </div>
   </div>`;
 }
@@ -569,7 +544,7 @@ function renderDashboard() {
       else b += B.renderBoard({ columns: boardColumns() });
       if (model.inbox.length) b += inboxRow();
     }
-    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> or <kbd>W</kbd> watch</span><span><kbd>Space</kbd> open</span><span><kbd>A</kbd> acknowledge</span><span>Drag a row to the next stage, or back</span></div>`;
+    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> or <kbd>W</kbd> watch</span><span><kbd>Space</kbd> open</span><span>Drag a row to any stage</span></div>`;
     return b + '</div>';
   }
   const sorted = sortGroups(model.groups, sortMode());
@@ -667,14 +642,12 @@ function colorSwatches(m, g) {
 /** Actions for one group. `onCard` adds the ones the detail pane shows as buttons. */
 function groupMenu(m, g, onCard = false) {
   if (onCard) {
-    if (AIUI.aiEnabled()) menuItem(m, `${AIUI.sparkIcon()}<span>Summarize group and tabs</span>`, () => AIUI.summarizeGroup(g));
     menuItem(m, `${ICON.pen}<span>Open details</span>`, () => setView({ kind: 'group', id: g.id }));
     menuItem(m, `${ICON.save}<span>Save &amp; close</span>`, () => doSaveClose(g));
     m.append(document.createElement('hr'));
   }
   menuItem(m, '<span>Sort tabs by site</span>', () => perform(async () => ({ msg: 'Sorted tabs by site', undo: await A.sortGroupBySite(g) })));
   menuItem(m, `<span>${g.collapsed ? 'Expand' : 'Collapse'} in tab strip</span>`, () => perform(() => A.setCollapsed(g, !g.collapsed)));
-  AIUI.groupMenuItems(g).forEach(it => menuItem(m, it.html, it.run));
   menuItem(m, '<span>Ungroup (move tabs to Inbox)</span>', () => perform(async () => {
     const undo = await A.ungroupGroup(g);
     if (!onCard) view = { kind: 'inbox' };
@@ -813,11 +786,10 @@ function handleAction(act, row, e) {
     case 'card-more': e.stopPropagation(); return openMenu(act, m => groupMenu(m, g, true));
     case 'sort': e.stopPropagation(); return sortMenu(act);
     case 'view': dash.view = act.dataset.v; saveDash(); return renderMain();
-    case 'sum-all': return AIUI.summarizeAll(model.groups.map(x => x.id));
     case 'search': return openPalette();
     case 'open-full': return openFullPage();
     case 'open-panel': return openSidePanel();
-    case 'settings': return AIUI.openAiSettings();
+    case 'settings': return openSettings();
     case 'card-all': {
       const key = card.dataset.card === 'inbox' ? 'inbox' : +card.dataset.card;
       showAllTabs.has(key) ? showAllTabs.delete(key) : showAllTabs.add(key);
@@ -831,8 +803,6 @@ function handleAction(act, row, e) {
       const w = ws();
       return perform(async () => ({ msg: `Deleted workspace “${esc(w.name)}”`, undo: await A.deleteWorkspace(w) }));
     }
-    default:
-      if (a.startsWith('ai-')) { e.stopPropagation(); AIUI.handleAiAction(a, act, row, g); }
   }
 }
 
@@ -1008,7 +978,6 @@ function commitRename() {
   renaming = false;
   if (g && v !== g.title) {
     const old = g.name;
-    if (v) AIUI.onGroupRenamed(old, v);
     perform(async () => ({ msg: `Renamed “${esc(old)}” to “${esc(v || 'Untitled group')}”`, undo: await A.renameGroup(g, v) }));
   } else finishRename();
 }
@@ -1016,6 +985,13 @@ function commitRename() {
 $('#dupBtn').onclick = openDuplicates;
 $('#openPalette').onclick = () => openPalette();
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+// Right-click a tab (in a group, the Inbox or a task's card): Delegate this tab to › an agent.
+document.addEventListener('contextmenu', e => {
+  const li = e.target.closest('li.tab[data-id], li.b-tabrow[data-tid]');
+  if (!li || e.target.closest('input, textarea')) return;
+  e.preventDefault();
+  B.tabMenu(+(li.dataset.id || li.dataset.tid), e.clientX, e.clientY);
+});
 
 /* ---------- command palette ---------- */
 let pal = { mode: null, items: [], sel: 0 };
@@ -1042,7 +1018,6 @@ function commands() {
   c.push({ type: 'cmd', label: 'Show dashboard', sub: `All ${plural(model.groups.length, 'open group')} on one page`, ico: ICON.grid.replace('class="grid-ico"', ''), run: () => setView({ kind: 'dashboard' }) });
   c.push({ type: 'cmd', label: 'Go to Inbox', sub: plural(model.inbox.length, 'ungrouped tab'), ico: ICON.inbox.replace('class="inbox-ico"', ''), run: () => setView({ kind: 'inbox' }) });
   c.push({ type: 'cmd', label: 'Show workspaces', sub: `${workspaces.length} saved`, ico: ICON.stack, run: () => setView({ kind: 'workspaces' }) });
-  c.push(...AIUI.aiCommands(cur));
   c.push({ type: 'cmd', label: cur ? 'Sleep tabs outside this group' : 'Sleep inactive tabs', sub: 'Free memory. Tabs stay open and reload when opened.', ico: ICON.bolt,
     run: () => perform(async () => ({ msg: `Put ${plural(await A.sleepOtherTabs(model, cur?.id), 'tab')} to sleep` })) });
   return c;
@@ -1182,12 +1157,11 @@ async function start() {
   workspaces = await listWorkspaces();
   // Your lanes decide the statuses the AI picks from, so they load first.
   await B.loadLanes(() => render()).catch(e => console.error('Lanes failed to load', e));
-  await AIUI.initAi({ esc, toast, openModal, closeModal, render: () => render(), renderMain: () => renderMain(), tabById, groupById, openMenu, menuItem, menuLabel, allTabs: () => allTabs(model), onPainted: onAiPainted, boardContextFor: name => B.contextFor(name) })
-    .catch(e => console.error('AI summaries failed to start', e));
+  initSettings({ esc, toast, openModal, closeModal, render: () => render() });
   await PRUI.initPr({ toast, redraw: () => { if (!drag && !renaming && (view.kind === 'dashboard' || view.kind === 'group')) renderMain(); } })
     .catch(e => console.error('PR badges failed to start', e));
   await B.initBoard({
-    model: () => model, AIUI, PRUI, A, ICON, PANEL, esc, toast, perform, titleOf, setView, doSaveClose, openModal, closeModal, fav,
+    model: () => model, openSettings, PRUI, A, ICON, PANEL, esc, toast, perform, titleOf, setView, doSaveClose, openModal, closeModal, fav,
     renderMain: () => renderMain(), renderBoardIfShown,
   }).catch(e => console.error('Board failed to start', e));
   await refresh();
@@ -1204,10 +1178,10 @@ start();
 /** "More options…" from the page's right-click menu (#watch=<tab id>): the board's Watch sheet for that tab. */
 function watchFromHash(h = '') {
   // Delegate to an agent… from the right-click menu, and a click on an agent's notification.
-  const d = /^delegate=(\d+)$/.exec(h), ag = /^agent=([a-z0-9]+)$/.exec(h);
+  const d = /^delegate=(\d+)(?::([a-z0-9-]{1,48}))?$/.exec(h), ag = /^agent=([a-z0-9]+)$/.exec(h);
   if ((d || ag) && !PANEL) {
     if (!boardMode()) { dash.view = 'board'; saveDash(); renderMain(); }
-    if (d && !B.openDelegateForTab(+d[1])) toast('Put this tab in a group to delegate a task on it.');
+    if (d && !B.openDelegateForTab(+d[1], d[2] || '')) toast('Put this tab in a group to delegate a task on it.');
     if (ag && !B.openRunCard(ag[1])) toast('That agent’s task isn’t open any more.');
     return;
   }

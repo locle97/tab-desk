@@ -1,21 +1,21 @@
-// The board (dashboard and side panel): every tab group is a task on your production line of stages.
-// A row is the task name, the AI's answer to "ready for the next stage?", its running watchers and one
-// main button: *Watch* (pick a part of its tab to watch for a change, no AI). A task moves by dragging its
-// row, one stage forward or back.
-// Clicking a row opens its card: what's going on, its tabs (click one to switch to it) each with its own
-// watchers and Watch button (a watcher watches one tab). Watching starts only when you press Watch.
+// The board (dashboard and side panel): every tab group is a task on your line of stages.
+// A row is the task name, its agents, its most recently used tabs (click one to switch to it) and one
+// main button: *Watch* (pick a part of its tab to watch for a change). A tab row carries what is about
+// that tab: its PR or Actions run badge and its watchers. A task moves by dragging its row to any stage.
+// Clicking a row opens its card: its stage, its agents, every tab with its own watchers and Watch button
+// (a watcher watches one tab). Watching starts only when you press Watch.
 // Stages and their rules: lib/lanes.js and lib/board.js. Watchers: lib/watch.js.
 //
 // Stored in chrome.storage.local (this device only), so every Tab Desk page shares it:
-//   boardGroups:   { [group name]: { stage, placed, since, trail, seen, lastVerdict } }
+//   boardGroups:   { [group name]: { stage, placed, since, trail, seen } }
 //   boardMeta:     { current: group name, enteredAt, lastActive }
 //   boardLanes:    [stage, …] your stages from Settings › Stages; missing means the defaults
-//   stageVerdicts: { [group name]: { stage, verdict, reason, at, by, ack?, move? } }
 //   watchers:      see lib/watch.js
 
 import {
-  LANES, LANE_LABEL, LANE_WHO, LANE_COLOR, STAGE, setLanes, stageOf, nextOf, isPlaced, canMove, moveKind, recordMove, verdictFor,
-  trackVerdict, historyContext, leadTab, rowButtons, sortRows, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel,
+  LANES, LANE_LABEL, LANE_COLOR, STAGE, setLanes, stageOf, isPlaced, canMove, moveKind, recordMove,
+  leadTab, rowButtons, sortRows, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel,
+  cardState,
 } from './lib/board.js';
 import { LANES_KEY, fillTemplate, safeLink } from './lib/lanes.js';
 import * as W from './lib/watch.js';
@@ -31,19 +31,16 @@ const META_KEY = 'boardMeta';
 let ctx = null;
 let entries = {};
 let meta = {};
-let verdicts = {};
 let watchers = [];
 let lastEvery = W.EVERY_DEFAULT;     // the "Check every" you last picked, the default for a new watcher
 let access = false;
-let rows = [];               // last drawn rows: { g, name, stage, v, lead, text, since, busy, watchers, placed }
+let rows = [];               // last drawn rows: { g, name, stage, lead, since, watchers, placed }
 let openId = null;           // group id whose resume card is open
 let selId = null;            // keyboard selection
 let back = null;             // { away, since, current } while the welcome-back strip shows
-let triage = null;           // { running, phase, done, total, current } | { result: html }
-const checking = new Set();  // group names with a stage check running
+const allTabsOpen = new Set(); // group ids whose closed row lists every tab, not just the recent ones
 let saveTimer = null;
 const dirty = new Set();      // names changed here and not saved yet
-let stopChecks = false;
 
 /**
  * Load your stages and use them for the board. When another page saves a new setup, it is applied here
@@ -65,10 +62,9 @@ function applyLanes(raw) {
 export async function initBoard(c) {
   ctx = c;
   try {
-    const got = await chrome.storage.local.get([GROUPS_KEY, META_KEY, W.VERDICT_KEY, W.WATCH_KEY, W.EVERY_KEY]);
+    const got = await chrome.storage.local.get([GROUPS_KEY, META_KEY, W.WATCH_KEY, W.EVERY_KEY]);
     entries = forgetOld(got[GROUPS_KEY] || {});
     meta = got[META_KEY] || {};
-    verdicts = got[W.VERDICT_KEY] || {};
     watchers = got[W.WATCH_KEY] || [];
     lastEvery = W.cleanEvery(got[W.EVERY_KEY]);
     access = await AI.hasPageAccess().catch(() => false);
@@ -83,13 +79,12 @@ export async function initBoard(c) {
     // Another Tab Desk page saved: take its entries, keeping the ones changed here and not saved yet.
     if (ch[GROUPS_KEY]) entries = { ...(ch[GROUPS_KEY].newValue || {}), ...Object.fromEntries([...dirty].filter(n => entries[n]).map(n => [n, entries[n]])) };
     if (ch[META_KEY]) meta = { ...meta, ...(ch[META_KEY].newValue || {}) };
-    if (ch[W.VERDICT_KEY]) verdicts = ch[W.VERDICT_KEY].newValue || {};
     if (ch[W.WATCH_KEY]) watchers = ch[W.WATCH_KEY].newValue || [];
     if (ch[W.EVERY_KEY]) lastEvery = W.cleanEvery(ch[W.EVERY_KEY].newValue);
-    if ((ch[GROUPS_KEY] || ch[W.VERDICT_KEY] || ch[W.WATCH_KEY]) && !editing()) ctx.renderBoardIfShown();
+    if ((ch[GROUPS_KEY] || ch[W.WATCH_KEY]) && !editing()) ctx.renderBoardIfShown();
   });
   chrome.permissions?.onAdded?.addListener(() => { AI.hasPageAccess().then(a => { access = a; }); });
-  // Ages and "checked 1 min ago" move with time.
+  // Ages and "last check 1 min ago" move with time.
   setInterval(() => { if (!editing()) ctx.renderBoardIfShown(); }, 30 * 1000);
   noteActivity();
 }
@@ -131,61 +126,38 @@ export function noteActiveTab(t, group) {
 
 /* ---------- rows ---------- */
 
-/** Your recent moves on a task, for the AI. */
-export const contextFor = name => historyContext(entries[name]);
 const hhmm = at => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 // A row shows its running watchers (blue) and the ones that settled and you haven't dismissed yet
 // (green done, red failed, orange needs you, grey stopped), for a day.
 const SETTLED_FOR = 24 * 3600 * 1000;
 const shownOnRow = w => w.state === 'on' || (!w.seen && Date.now() - (w.lastCheck || w.created) < SETTLED_FOR);
 const watchersOf = name => watchers.filter(w => w.group === name && shownOnRow(w)).sort((a, b) => (a.state === 'on') - (b.state === 'on'));
-const runningOf = name => watchers.filter(w => w.group === name && w.state === 'on');
 const urlOf = t => t.url || t.pendingUrl || '';
 
-/** Work out every task's stage and row. Applies automatic moves. */
+/** Work out every task's stage and row. */
 function buildRows() {
   const now = Date.now();
   const out = [];
   for (const g of ctx.model().groups) {
-    let e = entryOf(g.name);
-    let changed = false;
-    if (!e.since) { e = { ...e, since: now, seen: now }; changed = true; }
-    let stage = stageOf(e);
-    let v = verdictFor(e, verdicts[g.name]);
-    const tv = trackVerdict(e, v, now);
-    if (tv.changed) { e = tv.entry; changed = true; }
-    // A ready task moves on by itself when its stage says so.
-    if (v?.verdict === 'ready' && stage !== 'done' && STAGE[stage]?.auto) {
-      const to = nextOf(stage);
-      e = recordMove(e, to, `Ready, moved on by itself: ${v.reason || ''}`.trim(), now, { by: 'auto' });
-      changed = true;
-      stage = to; v = null;
-    }
-    if (changed) setEntry(g.name, e);
+    const e = entryOf(g.name);
+    if (!e.since) setEntry(g.name, { ...e, since: now, seen: now });
     else if (now - (e.seen || 0) > 60 * 60 * 1000) setEntry(g.name, { ...e, seen: now });
-    const lead = leadTab(g.tabs);
-    const summary = lead ? ctx.AIUI.tabSummary(lead) : '';
-    const text = (v && !(v.verdict === 'needs_you' && v.ack) ? v.reason : '') || summary || (lead ? ctx.titleOf(lead) : 'No tabs');
-    out.push({ g, name: g.name, stage, v, lead, text, since: e.since || now, placed: isPlaced(e), watchers: watchersOf(g.name),
-      busy: checking.has(g.name) || g.tabs.some(ctx.AIUI.tabBusy) });
+    out.push({ g, name: g.name, stage: stageOf(e), lead: leadTab(g.tabs), since: e.since || now, placed: isPlaced(e), watchers: watchersOf(g.name) });
   }
   return out;
 }
 
-/** Counts for the header: "2 need you · 3 ready · 1 watched". */
+/** Counts for the header: "3 watched · 1 agent working". */
 export function boardCounts() {
-  const live = rows.filter(r => r.stage !== 'done');
   return {
-    you: live.filter(r => r.v?.verdict === 'needs_you' && !r.v.ack).length,
-    ready: live.filter(r => r.v?.verdict === 'ready').length,
+    tasks: rows.filter(r => r.stage !== 'done').length,
     watched: new Set(watchers.filter(w => w.state === 'on').map(w => w.group)).size,
     agents: AG.workingCount(),
   };
 }
 export function countsHtml() {
-  const { you, ready, watched, agents } = boardCounts();
-  const parts = [you ? `<b class="b-you">${you} need${you === 1 ? 's' : ''} you</b>` : 'Nothing needs you'];
-  if (ready) parts.push(`<span class="b-ready-n">${ready} ready to move on</span>`);
+  const { tasks, watched, agents } = boardCounts();
+  const parts = [`${tasks} ${tasks === 1 ? 'task' : 'tasks'}`];
   if (watched) parts.push(`${watched} watched`);
   if (agents) parts.push(`${agents} ${agents === 1 ? 'agent' : 'agents'} working`);
   return parts.join(' · ');
@@ -197,16 +169,6 @@ export function prepareBoard() { rows = buildRows(); }
 /* ---------- drawing ---------- */
 
 const agoText = at => { const s = Math.max(0, Math.round((Date.now() - at) / 1000)); return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
-
-function verdictHtml(r) {
-  const esc = ctx.esc;
-  const v = r.v;
-  const next = LANE_LABEL[nextOf(r.stage)];
-  if (r.busy && checking.has(r.name)) return `<div class="b-desc"><span class="ai-spin" aria-hidden="true"></span>Checking whether it’s ready for ${esc(next)}…</div>`;
-  if (v?.verdict === 'ready') return `<div class="b-desc b-v ready"><span class="b-vi" aria-hidden="true">✓</span><span title="Ready for ${esc(next)}. ${esc(r.text)}"><b>Ready for ${esc(next)}.</b> ${esc(r.text)}</span></div>`;
-  if (v?.verdict === 'needs_you' && !v.ack) return `<div class="b-desc b-v needs"><span class="b-vi" aria-hidden="true">!</span><span title="Needs you. ${esc(r.text)}"><b>Needs you.</b> ${esc(r.text)}</span></div>`;
-  return `<div class="b-desc" title="${v ? 'Not yet. ' : ''}${esc(r.text)}">${r.busy ? '<span class="ai-spin" aria-hidden="true"></span>' : ''}${v ? 'Not yet. ' : ''}${esc(r.text)}</div>`;
-}
 
 /** What a watcher watches, in a few words (its generated guide: the part, or the words it waits for). */
 const watchWhat = w => (w.guide.length > 36 ? `${w.guide.slice(0, 34).trim()}…` : w.guide);
@@ -222,14 +184,55 @@ function watchTip(w, r) {
 }
 /** A watcher's dot: a blue pulse while it checks, else the colored mark of how it settled. */
 const watchMark = w => (w.state === 'on' ? '<span class="pulse" aria-hidden="true"></span>' : `<span class="mark" aria-hidden="true">${W_ICON[w.state] || '■'}</span>`);
-/** The watchers on a row, as chips (two at most, then "+N"). Settled ones first, in their color. */
+/** Watchers on a row whose tab was closed or left the group, as chips (two at most, then "+N"). The others sit on their tab. */
 function watchChips(r) {
-  const list = r.watchers;
+  const list = r.watchers.filter(w => !tabOfWatcher(r, w));
   if (!list.length) return '';
   const esc = ctx.esc;
   const chip = w => `<button class="b-watch st-${esc(w.state)}" data-act="b-watch" data-wid="${esc(w.id)}" type="button" title="${esc(watchTip(w, r))}">${watchMark(w)}${esc(watchWhat(w))}${w.state === 'on' ? (w.lastCheck ? `<span class="ago"> · ${agoText(w.lastCheck)}</span>` : '') : `<span class="ago"> · ${esc(W_STATE[w.state].toLowerCase())}${w.lastCheck ? ` ${agoText(w.lastCheck)}` : ''}</span>`}</button>`;
   const more = list.length > 2 ? `<button class="b-watch more" data-act="b-open" type="button" title="See every watcher on this task">+${list.length - 2}</button>` : '';
   return `<div class="b-watches">${list.slice(0, 2).map(chip).join('')}${more}</div>`;
+}
+
+/** A tab's watchers as small marks: a blue pulse while it checks, else how it settled. Click one to change it. */
+function watchMarks(r, t) {
+  const esc = ctx.esc;
+  return r.watchers.filter(w => W.watchesTab(w, t)).map(w => `<button class="b-wmark st-${esc(w.state)}" data-act="b-watch" data-wid="${esc(w.id)}" type="button" title="${esc(watchTip(w, r))}" aria-label="${esc(w.state === 'on' ? `Watching ${watchWhat(w)}` : `${W_STATE[w.state]}: ${watchWhat(w)}`)}">${w.state === 'on' ? `${ctx.ICON.eye || ''}${watchMark(w)}` : `${watchMark(w)}<span>${esc(W_STATE[w.state].toLowerCase())}</span>`}</button>`).join('');
+}
+/** What is about one tab, at the end of its row: its watchers, then its PR or Actions run badge. */
+const tabMarks = (r, t) => `${watchMarks(r, t)}${ctx.PRUI ? ctx.PRUI.tabBadgesHtml(t, { compact: ctx.PANEL }) : ''}`;
+
+export const CARD_TABS = 3; // tabs a closed row shows before "+ N more"
+/** A group's tabs, most recently used first, the same page once (with how many tabs have it open). */
+function recentTabs(tabs) {
+  const by = new Map();
+  for (const t of [...tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))) {
+    const k = urlOf(t) || `#${t.id}`;
+    const cur = by.get(k);
+    if (cur) cur.same.push(t); else by.set(k, { t, same: [t] });
+  }
+  // A tab you're on shows as the page's row, so the marks of a watched copy aren't lost.
+  return [...by.values()].map(x => ({ ...x, t: x.same.find(y => y.active) || x.t }));
+}
+/** The closed row's tabs: the recent ones (or all), each one click away, with its marks. */
+function rowTabs(r) {
+  const esc = ctx.esc;
+  const list = recentTabs(r.g.tabs);
+  if (!list.length) return '<p class="b-dim b-notabs">No tabs in this group.</p>';
+  const all = allTabsOpen.has(r.g.id);
+  const shown = all || list.length <= CARD_TABS + 1 ? list : list.slice(0, CARD_TABS);
+  const hidden = list.slice(shown.length);
+  const li = ({ t, same }) => {
+    const url = urlOf(t);
+    const marks = same.map(x => tabMarks(r, x)).join('');
+    return `<li class="b-tabrow mini${t.active ? ' active' : ''}" data-tid="${t.id}"><button class="b-tab" data-act="b-tab" data-tid="${t.id}" type="button" title="Switch to this tab\n${esc(ctx.titleOf(t))}\n${esc(url)}">${ctx.fav ? ctx.fav(url) : ''}<span class="t">${esc(ctx.titleOf(t))}</span>${same.length > 1 ? `<span class="b-same" title="Open in ${same.length} tabs">×${same.length}</span>` : ''}</button>${marks ? `<span class="b-tmarks">${marks}</span>` : ''}</li>`;
+  };
+  // Tabs that "+ N more" hides still show what needs a look: their marks repeat on that line.
+  const hiddenMarks = hidden.flatMap(x => x.same).map(t => tabMarks(r, t)).join('');
+  const more = hidden.length
+    ? `<li class="b-more-row"><button class="b-more" data-act="b-alltabs" type="button" aria-expanded="false">+ ${hidden.length} more ${hidden.length === 1 ? 'tab' : 'tabs'}</button>${hiddenMarks ? `<span class="b-tmarks">${hiddenMarks}</span>` : ''}</li>`
+    : all && list.length > CARD_TABS + 1 ? '<li class="b-more-row"><button class="b-more" data-act="b-alltabs" type="button" aria-expanded="true">Show fewer</button></li>' : '';
+  return `<ul class="b-tablist mini" aria-label="Tabs in ${esc(r.name)}">${shown.map(li).join('')}${more}</ul>`;
 }
 
 export function renderBoard({ columns = false } = {}) {
@@ -238,7 +241,6 @@ export function renderBoard({ columns = false } = {}) {
   if (openId != null && !rows.some(r => r.g.id === openId)) openId = null;
   let h = `<div class="board${columns ? ' cols' : ''}" id="board" style="--lanes:${LANES.length}">`;
   h += backStrip();
-  h += `<div class="b-triage" id="bTriage"${triage ? '' : ' hidden'}>${triage ? triageInner() : ''}</div>`;
   LANES.forEach((lane, li) => {
     const list = sortRows(rows.filter(r => r.stage === lane));
     const s = STAGE[lane];
@@ -247,44 +249,37 @@ export function renderBoard({ columns = false } = {}) {
     if (!list.length) h += `<div class="b-empty">Nothing in ${esc(s.label)}.</div>`;
     for (const r of list) {
       const running = r.watchers.filter(w => w.state === 'on').length;
-      const btns = rowButtons(r.stage, r.v, r.text, { watching: running > 0, canWatch: true });
-      const needs = r.v?.verdict === 'needs_you' && !r.v.ack;
-      h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}${needs ? ' needs' : ''}${r.v?.verdict === 'ready' ? ' ready' : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${openId === r.g.id}" title="Click to see what’s going on and its tabs. Drag to the next stage, or back.">
+      const btns = rowButtons(r.stage, { watching: running > 0 });
+      const open = openId === r.g.id;
+      // An open card shows its agents' results, so they count as seen (the border stops being green).
+      if (open) AG.markSeen(r.name);
+      const cs = cardState(r.watchers, AG.runsOf(r.name));
+      h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}${cs ? ` cs-${cs}` : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${open}" title="Click for its stage, agents and watchers. Drag it to any stage.">
         <div class="b-main">
-          <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span>${r.placed ? '' : '<span class="b-manual" title="Tab Desk put it in the first stage. Open it to place it in the right stage.">new</span>'}<span class="b-age" title="In ${esc(s.label)} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
-          ${ctx.PRUI ? ctx.PRUI.badgesHtml(r.g.tabs, openId === r.g.id ? { compact: ctx.PANEL, max: Infinity, maxRuns: Infinity } : { compact: ctx.PANEL, max: 3, moreAct: 'b-open' }) : ''}
-          ${verdictHtml(r)}
+          <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span>${r.placed ? '' : '<span class="b-manual" title="Tab Desk put it in the first stage. Drag it to the right stage.">new</span>'}<span class="b-age" title="In ${esc(s.label)} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
           ${watchChips(r)}
           ${AG.rowChip(r.name)}
         </div>
-        <span class="b-btns">${AG.delegateButton({ compact: true })}${needs ? `<button class="b-ack" data-act="b-ack" type="button" title="Acknowledge: nothing for you to do here. The flag goes until the AI finds something new (A)" aria-label="Acknowledge ${esc(r.name)}">${ICON.check}</button>` : ''}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${running}</span>` : ''}</button>`).join('')}</span>
+        <span class="b-btns">${AG.delegateButton({ compact: true })}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${running}</span>` : ''}</button>`).join('')}</span>
+        ${open ? '' : rowTabs(r)}
       </div>`;
       if (openId === r.g.id) h += detail(r);
     }
     h += '</section>';
   });
   const done = rows.filter(r => r.stage === 'done');
-  h += `<div class="b-done" data-lane-drop="done">${done.length ? `<span class="b-done-head">${done.length} done</span>` : `<span class="b-done-head">Done · a task in ${esc(LANE_LABEL[LANES.at(-1)])} moves here when it’s ready</span>`}
-    ${done.map(r => `<div class="b-done-row" data-bgid="${r.g.id}" draggable="true"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span><button class="link" data-act="b-move" data-to="${LANES.at(-1)}" type="button">Not done</button><button class="link" data-act="b-save-close" type="button" title="Save this group as a workspace and close its tabs">Save &amp; close</button></div>`).join('')}
+  h += `<div class="b-done" data-lane-drop="done">${done.length ? `<span class="b-done-head">${done.length} done</span>` : '<span class="b-done-head">Done · drag a task here when it’s finished</span>'}
+    ${done.map(r => `<div class="b-done-row" data-bgid="${r.g.id}" draggable="true"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span><button class="link" data-act="b-move" data-to="${LANES.at(-1)}" type="button" title="Move it back to ${esc(LANE_LABEL[LANES.at(-1)])}. Or drag it to any stage.">Not done</button><button class="link" data-act="b-save-close" type="button" title="Save this group as a workspace and close its tabs">Save &amp; close</button></div>`).join('')}
   </div>`;
   return h + '</div>';
 }
 
 
-/** The task's card: what's going on, its tabs to jump to, its watchers. */
+/** The task's card: its stage, its agents, every tab to jump to with its watchers. */
 function detail(r) {
   const esc = ctx.esc;
   const s = STAGE[r.stage];
-  const next = nextOf(r.stage);
-  const ai = ctx.AIUI.aiEnabled();
-  const v = r.v;
   const now = Date.now();
-  // What's going on: the AI's answer for this stage, else the lead tab's summary.
-  const head = v?.verdict === 'ready' ? `<b class="ok">Ready for ${esc(LANE_LABEL[next])}.</b> `
-    : v?.verdict === 'needs_you' && !v.ack ? '<b class="bad">Needs you.</b> '
-    : v ? '<b>Not ready yet.</b> ' : '';
-  const said = v && !(v.verdict === 'needs_you' && v.ack) ? v.reason : r.text;
-  const when = v?.at ? ` <span class="b-dim">Checked ${agoText(v.at)}.</span>` : '';
   const stageLine = r.stage === 'done' ? 'Done.' : `In <b>${esc(s.label)}</b> for ${ageLabel(now - r.since)}.`;
   // Tabs in tab strip order, as in Chrome: switching to one doesn't move it. Click one to switch to it.
   const tabs = [...r.g.tabs].sort((a, b) => (a.windowId - b.windowId) || (a.index - b.index));
@@ -296,29 +291,28 @@ function detail(r) {
     ${w.state === 'on' ? `<button class="link" data-act="b-watch" data-wid="${esc(w.id)}" type="button">Change</button><button class="link" data-act="b-wstop" type="button">Stop</button>`
       : `${gone ? '' : '<button class="link" data-act="b-wresume" type="button" title="Start checking again, comparing from now">Watch again</button>'}<button class="link" data-act="b-wseen" type="button">Dismiss</button>`}</li>`;
   const tabLi = t => {
-    const sum = ai ? ctx.AIUI.tabSummary(t) : '';
     const url = urlOf(t);
     let host = ''; try { host = new URL(url).hostname.replace(/^www\./, ''); } catch {}
     const mine = r.watchers.filter(w => W.watchesTab(w, t));
     const running = mine.filter(w => w.state === 'on').length;
+    const badges = ctx.PRUI ? ctx.PRUI.tabBadgesHtml(t, { compact: ctx.PANEL }) : '';
     return `<li class="b-tabrow${mine.length ? ' watched' : ''}${t.active ? ' active' : ''}" data-tid="${t.id}"><div class="b-tabhead"><button class="b-tab" data-act="b-tab" data-tid="${t.id}" type="button" title="Switch to this tab\n${esc(url)}">
-      ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t" title="${esc(ctx.titleOf(t))}\n${esc(url)}">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span>${sum ? `<span class="b-tab-sum" title="${esc(sum)}">${esc(sum)}</span>` : ''}</span>
+      ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t" title="${esc(ctx.titleOf(t))}\n${esc(url)}">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span></span>
       ${t.active ? '<span class="live" title="The visible tab in its window"></span>' : ''}</button>
+      ${badges ? `<span class="b-tmarks">${badges}</span>` : ''}
       ${`<button class="b-tabwatch${running ? ' on' : ''}" data-act="b-watch" data-tid="${t.id}" type="button" title="Pick a part of this tab to watch, and get a notification when it changes${running ? ` (${running} running)` : ''}" aria-label="Watch ${esc(ctx.titleOf(t))}">${ctx.ICON.eye || ''}<span>Watch</span></button>`}</div>
       ${mine.length ? `<ul class="b-wlist">${mine.map(wLi).join('')}</ul>` : ''}</li>`;
   };
   // Watchers whose tab was closed or moved to another group: shown once, so they can be dismissed.
   const lost = r.watchers.filter(w => !r.g.tabs.some(t => W.watchesTab(w, t)));
   return `<div class="b-detail" data-bgid="${r.g.id}" data-lane="${r.stage}">
-    <div class="b-now"><p class="b-now-say">${head}${esc(said)}${when}</p><p class="b-now-stage">${stageLine}</p></div>
+    <div class="b-place"><label class="b-label" for="bplace-${r.g.id}">Stage</label>
+      <select id="bplace-${r.g.id}" data-bplace="${r.g.id}">${[...LANES, 'done'].map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
+      <span class="b-saved">${stageLine} Pick a stage here, or drag the row to any stage.</span></div>
     ${AG.cardSection(r.name)}
-    ${r.placed ? '' : `<div class="b-place"><label class="b-label" for="bplace-${r.g.id}">Which stage is it in?</label>
-      <select id="bplace-${r.g.id}" data-bplace="${r.g.id}">${LANES.map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
-      <span class="b-saved">New tasks start in ${esc(LANE_LABEL[LANES[0]])}. Place it once; after that, drag it one stage at a time.</span></div>`}
     <div><div class="b-label">${r.g.tabs.length} ${r.g.tabs.length === 1 ? 'tab' : 'tabs'}</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}</div>
     ${lost.length ? `<div><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}
     <div class="b-moves">
-      ${ai && next ? `<button class="btn sm ghost" data-act="b-check" type="button" title="Ask now whether it’s ready for ${esc(LANE_LABEL[next])}">${ctx.AIUI.sparkIcon()}Check now</button>` : ''}
       <button class="btn sm ghost" data-act="ag-delegate" type="button" title="Hand a task on this group to an agent">${AG.botIcon()}Delegate</button>
       <span class="grow"></span>
       <button class="btn sm ghost" data-act="b-tabs" type="button" title="Open the group page">${ctx.ICON.go}Group page</button></div>
@@ -337,111 +331,22 @@ function backStrip() {
   </section>`;
 }
 
-/* ---------- check all stages ---------- */
-
-function triageInner() {
-  const esc = ctx.esc;
-  if (triage.result) return triage.result;
-  const pct = triage.total ? Math.round((triage.done / triage.total) * 100) : 0;
-  const what = triage.phase === 'stages' ? 'Checking' : 'Reading';
-  const unit = triage.phase === 'stages' ? 'tasks' : 'tabs';
-  return `<div class="b-triage-line"><span>${what} <b>${triage.done} of ${triage.total}</b> ${unit}${triage.current ? ` · ${esc(triage.current)}` : ''}</span><button class="link" data-act="b-triage-stop" type="button">Stop</button></div>
-    <div class="b-bar"><i style="width:${pct}%"></i></div>`;
-}
-function paintTriage() {
-  const el = document.getElementById('bTriage');
-  if (!el) return;
-  el.hidden = !triage;
-  el.innerHTML = triage ? triageInner() : '';
-}
-export const triageRunning = () => !!triage?.running;
-
-/** Read every open tab now, then ask every task whether it is ready for its next stage. */
-export function triageAll() {
-  if (triage?.running) return;
-  const ids = ctx.model().groups.map(g => g.id);
-  stopChecks = false;
-  const started = ctx.AIUI.summarizeAll(ids, {
-    onProgress: p => { triage = { running: true, phase: 'tabs', ...p }; paintTriage(); },
-    onDone: ({ stopped, done, total }) => {
-      if (stopped) { triage = { result: `<div class="b-triage-line"><span>Stopped after ${done} of ${total} tabs.</span><button class="link" data-act="b-triage-x" type="button">Dismiss</button></div>` }; ctx.renderMain(); return; }
-      checkStages(ctx.model().groups.filter(g => stageOf(entryOf(g.name)) !== 'done'));
-    },
-  });
-  if (started) { triage = { running: true, phase: 'tabs', done: 0, total: ctx.model().groups.reduce((n, g) => n + g.tabs.length, 0), current: '' }; ctx.renderMain(); }
-}
-
-async function checkStages(groups) {
-  const esc = ctx.esc;
-  const before = new Map(groups.map(g => [g.name, verdictFor(entryOf(g.name), verdicts[g.name])?.verdict || '']));
-  const errors = [];
-  for (let i = 0; i < groups.length && !stopChecks; i++) {
-    triage = { running: true, phase: 'stages', done: i, total: groups.length, current: groups[i].name };
-    paintTriage();
-    try { await checkOne(groups[i]); } catch (e) { errors.push(e?.message || String(e)); if (e?.code === 'no-engine') break; }
-  }
-  rows = buildRows();
-  const ready = rows.filter(r => r.v?.verdict === 'ready' && before.get(r.name) !== 'ready');
-  const needs = rows.filter(r => r.v?.verdict === 'needs_you' && before.get(r.name) !== 'needs_you');
-  const list = [...ready.map(r => `<li><b>${esc(r.name)}</b> is ready for ${esc(LANE_LABEL[nextOf(r.stage)])}</li>`), ...needs.map(r => `<li><b>${esc(r.name)}</b> needs you</li>`)].join('');
-  const head = stopChecks ? 'Stopped.' : `Checked ${groups.length} ${groups.length === 1 ? 'task' : 'tasks'}.`;
-  triage = { result: `<div class="b-triage-line"><span>${head} <b>${ready.length + needs.length ? `${ready.length} ready, ${needs.length} need you` : 'Nothing new'}</b>${errors.length ? ` · ${esc(errors[0])}` : ''}</span><button class="link" data-act="b-triage-x" type="button">Dismiss</button></div>${list ? `<ul>${list}</ul>` : ''}` };
-  ctx.renderMain();
-}
-
-/** Ask the AI whether one task is ready for its next stage, and keep the answer. */
-async function checkOne(g) {
-  const e = entryOf(g.name);
-  const stage = stageOf(e);
-  if (stage === 'done' || checking.has(g.name)) return;
-  checking.add(g.name);
-  ctx.renderBoardIfShown();
-  try {
-    const old = verdictFor(e, verdicts[g.name]);
-    const prev = old?.by === 'ai' ? old : null;
-    const r = await AI.stageCheck(g, { stage: STAGE[stage], next: LANE_LABEL[nextOf(stage)], history: historyContext(e), lastSig: prev?.sig || '', previous: prev });
-    const v = { stage, verdict: r.verdict, reason: r.reason, at: r.at, by: 'ai', engine: r.engine, ...(r.sig ? { sig: r.sig } : {}) };
-    // Acknowledged stays acknowledged while the AI says the same thing.
-    if (old?.ack && old.verdict === v.verdict && old.reason === v.reason) v.ack = true;
-    verdicts = { ...verdicts, [g.name]: v };
-    await W.writeVerdict(g.name, v);
-  } finally {
-    checking.delete(g.name);
-    ctx.renderBoardIfShown();
-  }
-}
-
 /* ---------- actions ---------- */
 
 const rowOf = id => rows.find(r => r.g.id === id);
 
-/** Move a task to a stage (next, back, Done) or place a new one. Refuses jumps forward. */
+/** Move a task to any stage, or Done. */
 export function setLane(id, to, label = '') {
   const r = rowOf(id);
   if (!r) return;
   const prev = entryOf(r.name);
-  if (to === 'ack') {
-    const v = verdicts[r.name];
-    if (!v) return;
-    const nv = { ...v, ack: true };
-    verdicts = { ...verdicts, [r.name]: nv };
-    W.writeVerdict(r.name, nv);
-    setEntry(r.name, recordMove(prev, r.stage, 'Acknowledged: nothing to do', Date.now()));
-    ctx.renderMain();
-    return ctx.toast(`Acknowledged ${ctx.esc(r.name)}`, () => { verdicts = { ...verdicts, [r.name]: v }; W.writeVerdict(r.name, v); setEntry(r.name, prev); ctx.renderMain(); });
-  }
-  const kind = moveKind(r.stage, to, r.placed);
-  if (!kind) {
-    const nx = nextOf(r.stage);
-    return ctx.toast(`${ctx.esc(r.name)} can only move on to ${ctx.esc(LANE_LABEL[nx] || 'the next stage')}, or back.`);
-  }
-  const text = label || (kind === 'back' ? `Sent back to ${LANE_LABEL[to]}` : kind === 'place' ? `Placed in ${LANE_LABEL[to]}` : `Moved to ${LANE_LABEL[to]}`);
+  const kind = moveKind(r.stage, to);
+  if (!kind) return;
+  const text = label || (kind === 'back' ? `Sent back to ${LANE_LABEL[to]}` : `Moved to ${LANE_LABEL[to]}`);
   setEntry(r.name, recordMove(prev, to, text, Date.now()));
   openId = null;
   ctx.renderMain();
   ctx.toast(`${kind === 'back' ? 'Sent' : 'Moved'} ${ctx.esc(r.name)} ${kind === 'back' ? 'back ' : ''}to ${ctx.esc(LANE_LABEL[to])}`, async () => { setEntry(r.name, prev); ctx.renderMain(); });
-  // A task arriving in a new stage gets checked against that stage's rule.
-  if (to !== 'done' && ctx.AIUI.aiEnabled() && kind !== 'back') setTimeout(() => { const g = ctx.model().groups.find(x => x.name === r.name); if (g) checkOne(g).catch(() => {}); }, 400);
 }
 
 /** Switch to the tab a row is about. */
@@ -452,28 +357,26 @@ function go(r, t = r?.lead) {
 }
 
 /** Values a button's link or text can use. */
-const buttonVars = r => ({ url: r.lead ? urlOf(r.lead) : '', title: r.lead ? ctx.titleOf(r.lead) : '', group: r.name, summary: r.lead ? ctx.AIUI.tabSummary(r.lead) : '' });
+const buttonVars = r => ({ url: r.lead ? urlOf(r.lead) : '', title: r.lead ? ctx.titleOf(r.lead) : '', group: r.name, summary: '' });
 function buttonTip(b, r) {
   if (b.action === 'watch') { const n = r.watchers.filter(w => w.state === 'on').length; return `Pick a part of ${r.lead ? `“${ctx.titleOf(r.lead)}”` : 'its tab'} to watch, and get a notification when it changes${n ? ` (${n} running)` : ''}`; }
   if (b.action === 'open') return `Switch to ${r.lead ? ctx.titleOf(r.lead) : r.name}`;
   if (b.action === 'openNext') return `Switch to the tab and move it to ${LANE_LABEL[b.to]}`;
   if (b.action === 'link') return `Open ${fillTemplate(b.arg, buttonVars(r), { link: true })}`;
   if (b.action === 'copy') return 'Copy to the clipboard';
-  if (b.action === 'summarize') return 'Read this group’s tabs again now';
   if (b.action === 'saveClose') return 'Save this group as a workspace and close its tabs';
   return b.label;
 }
 
 /** Run one of a row's buttons (0 is the main one). */
 function runButton(r, i = 0) {
-  const b = r && rowButtons(r.stage, r.v, r.text)[i];
+  const b = r && rowButtons(r.stage)[i];
   if (!b) return;
   selId = r.g.id;
   switch (b.action) {
     case 'watch': return quickWatch(r);
     case 'open': return go(r);
     case 'openNext': go(r); return setLane(r.g.id, b.to, b.label);
-    case 'summarize': return ctx.AIUI.summarizeGroup(r.g);
     case 'saveClose': return ctx.doSaveClose(r.g);
     case 'link': {
       const url = safeLink(fillTemplate(b.arg, buttonVars(r), { link: true }));
@@ -500,9 +403,17 @@ export function openWatchForTab(tabId) {
 }
 
 /** The Delegate sheet for the task holding tab `tabId` (right-click › Delegate to an agent). Returns false when no task holds it. */
-export function openDelegateForTab(tabId) {
-  if (!rows.length) rows = buildRows();
-  return AG.openDelegateForTab(tabId, rows);
+export function openDelegateForTab(tabId, preset = '') {
+  rows = buildRows();
+  if (AG.openDelegateForTab(tabId, rows, preset)) return true;
+  // The right-click menu may have just put the tab in a new group: look again once the page has it.
+  setTimeout(() => { rows = buildRows(); if (!AG.openDelegateForTab(tabId, rows, preset)) ctx.toast('Put this tab in a group to delegate a task on it.'); }, 800);
+  return true;
+}
+
+/** Right-click a tab in Tab Desk: Delegate this tab to › an agent. */
+export function tabMenu(tabId, x, y) {
+  AG.openTabMenu(tabId, x, y, { openSheet: (id, agent = '') => openDelegateForTab(id, agent) });
 }
 
 /** Open the card of the task an agent run works on (a notification click). */
@@ -511,7 +422,8 @@ export function openRunCard(runId) {
   const run = AG.allRuns().find(x => x.id === runId);
   const r = run && rows.find(x => x.name === run.group);
   if (!r) return false;
-  if (openId !== r.g.id) toggleRow(r.g.id);
+  AG.unfold(runId);
+  if (openId !== r.g.id) toggleRow(r.g.id); else ctx.renderBoardIfShown();
   requestAnimationFrame(() => document.querySelector(`.ag-run[data-run="${runId}"]`)?.scrollIntoView({ block: 'center' }));
   return true;
 }
@@ -687,8 +599,6 @@ export function handleBoardAction(a, el, e) {
   switch (a) {
     case 'b-btn': e.stopPropagation(); return runButton(r, +el.dataset.bi || 0), true;
     case 'b-move': return setLane(id, el.dataset.to, el.textContent.trim()), true;
-    case 'b-ack': e.stopPropagation(); selId = id; return setLane(id, 'ack'), true;
-    case 'b-check': return r && checkOne(r.g).catch(err => ctx.toast(ctx.esc(err?.message || String(err)))), true;
     case 'b-watch': {
       e.stopPropagation();
       if (!r) return true;
@@ -700,24 +610,22 @@ export function handleBoardAction(a, el, e) {
     }
     case 'b-wstop': { const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.stopWatcher(wid).then(() => ctx.toast('Stopped watching.')); return true; }
     case 'b-open': e.stopPropagation(); if (openId !== id) toggleRow(id); return true;
-    case 'b-tab': { const t = r?.g.tabs.find(x => x.id === +el.dataset.tid); if (t) { selId = id; go(r, t); } return true; }
+    case 'b-tab': { e.stopPropagation(); const t = r?.g.tabs.find(x => x.id === +el.dataset.tid); if (t) { selId = id; go(r, t); } return true; }
+    case 'b-alltabs': e.stopPropagation(); allTabsOpen.has(id) ? allTabsOpen.delete(id) : allTabsOpen.add(id); ctx.renderMain(); return true;
     case 'b-wresume': { e.stopPropagation(); const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.resumeWatcher(wid).then(x => x && ctx.toast(`Watching ${ctx.esc(x.group)} again.`)); return true; }
     case 'b-wseen': { const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.updateWatcher(wid, { seen: true }); return true; }
     case 'b-tabs': return r && ctx.setView({ kind: 'group', id }), true;
     case 'b-save-close': return r && ctx.doSaveClose(r.g), true;
     case 'b-resume': { back = null; if (r) go(r); else ctx.renderMain(); return true; }
     case 'b-back-x': back = null; ctx.renderMain(); return true;
-    case 'b-triage': triageAll(); return true;
-    case 'b-triage-stop': stopChecks = true; ctx.AIUI.stopAll(); return true;
-    case 'b-triage-x': triage = null; ctx.renderMain(); return true;
   }
   return false;
 }
 
-/** The "which stage is it in?" select of a new task. */
+/** The Stage select on a task's card. */
 export function onPlace(el) {
   const id = +el.dataset.bplace;
-  setLane(id, el.value, `Placed in ${LANE_LABEL[el.value]}`);
+  setLane(id, el.value, `Moved to ${LANE_LABEL[el.value]}`);
 }
 
 /** A click on a row (not its button) opens or closes its resume card. */
@@ -728,7 +636,7 @@ export function toggleRow(id) {
   document.querySelector(`.b-row[data-bgid="${id}"]`)?.focus({ preventScroll: true });
 }
 
-/** J/K move, Enter does the main button (Watch), Space opens, A acknowledges, W watches. */
+/** J/K move, Enter does the main button (Watch), Space opens, W watches. */
 export function boardKey(e) {
   const list = [...document.querySelectorAll('.b-row')].map(n => +n.dataset.bgid);
   if (!list.length) return false;
@@ -738,7 +646,6 @@ export function boardKey(e) {
   else if (k === 'k' || k === 'ArrowUp') i = Math.max(0, i < 0 ? 0 : i - 1);
   else if (k === 'Enter' && selId != null) { runButton(rowOf(selId)); return true; }
   else if (k === ' ' && selId != null) { toggleRow(selId); return true; }
-  else if (k === 'a' && selId != null) { const r = rowOf(selId); if (r?.v?.verdict === 'needs_you' && !r.v.ack) setLane(selId, 'ack'); return true; }
   else if (k === 'w' && selId != null) { const r = rowOf(selId); if (r) quickWatch(r); return true; }
   else if (k === 'Escape' && openId != null) { openId = null; ctx.renderMain(); return true; }
   else return false;
@@ -756,8 +663,8 @@ export function laneDropTarget(e, id) {
   if (!zone) return null;
   const r = rowOf(id);
   const to = zone.dataset.laneDrop;
-  if (!r || !canMove(r.stage, to, r.placed)) return null;
-  const kind = moveKind(r.stage, to, r.placed);
+  if (!r || !canMove(r.stage, to)) return null;
+  const kind = moveKind(r.stage, to);
   return { el: zone, place: 'into', run: () => setLane(id, to, `${kind === 'back' ? 'Dragged it back' : 'Dragged it'} to ${LANE_LABEL[to]}`) };
 }
 
@@ -765,8 +672,7 @@ export function laneDropTarget(e, id) {
 export function markDropZones(id) {
   const r = rowOf(id);
   document.querySelectorAll('[data-lane-drop]').forEach(z => {
-    z.classList.toggle('can-drop', !!r && canMove(r.stage, z.dataset.laneDrop, r.placed));
-    z.classList.toggle('no-drop', !!r && z.dataset.laneDrop !== r.stage && !canMove(r.stage, z.dataset.laneDrop, r.placed));
+    z.classList.toggle('can-drop', !!r && canMove(r.stage, z.dataset.laneDrop));
   });
 }
 export function clearDropZones() { document.querySelectorAll('.can-drop, .no-drop').forEach(z => z.classList.remove('can-drop', 'no-drop')); }

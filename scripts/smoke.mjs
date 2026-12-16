@@ -84,56 +84,56 @@ try {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board.png') });
   step('board shows every group as a task in the first stage, without the stage rule text');
 
-  // The card: no note field and no stage rule; a new task can be placed in any stage once.
+  // A closed row lists its tabs, most recently used first; one click switches to a tab.
   const brow = n => `.b-row:has-text("${n}")`;
+  assert.equal(await page.locator(`${brow('Checkout redesign')} .b-tablist.mini .b-tabrow`).count(), 3, 'every tab of a 3-tab group shows');
+  assert.equal(await page.locator('.b-v, .b-desc, .b-ack, [data-act=b-triage], [data-act=b-check]').count(), 0, 'no AI summary or stage check anywhere');
+  assert.doesNotMatch(await page.textContent('.dash-bar'), /Check all stages|Summarize|needs you/i);
+  const docsUrl = A('/docs');
+  await page.click(`${brow('Checkout redesign')} .b-tabrow.mini .b-tab[title*="${docsUrl}"]`);
+  await page.waitForFunction(async u => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.url === u, docsUrl);
+  await page.bringToFront();
+  assert.equal(await page.isVisible('.b-detail'), false, 'a tab click doesn’t open the card');
+  await page.waitForFunction(u => [...document.querySelectorAll('.b-row')].find(r => r.textContent.includes('Checkout redesign'))?.querySelector('.b-tabrow.mini .b-tab').title.includes(u), docsUrl);
+  step('a closed row lists its tabs, most recent first; a click switches to the tab; no summaries or stage checks');
+
+  // The card: its stage, no note field and no stage rule. Any stage can be picked.
   await page.click(`${brow('Incident 4821')} .b-main`);
-  await page.waitForSelector('.b-detail .b-now');
+  await page.waitForSelector('.b-detail [data-bplace]');
+  assert.equal(await page.locator(`${brow('Incident 4821')} .b-tablist.mini`).count(), 0, 'the open card lists the tabs; the row doesn’t repeat them');
   assert.equal(await page.locator('.b-detail textarea').count(), 0, 'no note field');
-  assert.doesNotMatch(await page.textContent('.b-detail'), /Your note|Next when/i);
-  assert.match(await page.textContent('.b-detail .b-now-stage'), /^In Plan for .+\.$/);
+  assert.doesNotMatch(await page.textContent('.b-detail'), /Your note|Next when|Check now|Ready for/i);
+  assert.match(await page.textContent('.b-detail .b-saved'), /^In Plan for .+\./);
   await page.selectOption('.b-detail [data-bplace]', 'review');
   await page.waitForSelector(`.b-lane[data-lane=review] ${brow('Incident 4821')}`);
   await page.waitForTimeout(700);
   await page.reload();
   await page.waitForSelector(`.b-lane[data-lane=review] ${brow('Incident 4821')}`);
-  step('a row opens its card, with no note field or stage rule; a new task is placed in a stage');
+  step('a row opens its card, with its stage and no note field or stage rule; the Stage select moves it');
 
-  // One stage at a time: a drag moves to the next stage, can't skip ahead, and can go back.
+  // Any stage in one drag: skip ahead, straight to Done, back from Done, and undo.
   // Right after the reload the board may still redraw once; drag again if the first drop landed on the old row.
   await page.waitForTimeout(400);
+  await page.dragAndDrop(brow('Incident 4821'), '.b-lane[data-lane=ship]');
+  if (!(await page.waitForSelector(`.b-lane[data-lane=ship] ${brow('Incident 4821')}`, { timeout: 3000 }).catch(() => null))) await page.dragAndDrop(brow('Incident 4821'), '.b-lane[data-lane=ship]');
+  await page.waitForSelector(`.b-lane[data-lane=ship] ${brow('Incident 4821')}`);
+  // Drop on the strip's left end: the undo toast sits over its middle.
+  await page.dragAndDrop(`.b-lane[data-lane=plan] ${brow('Checkout redesign')} .b-name`, '.b-done', { targetPosition: { x: 30, y: 12 } });
+  await page.waitForSelector('.b-done-row:has-text("Checkout redesign")');
+  await page.dragAndDrop('.b-done-row:has-text("Checkout redesign")', '.b-lane[data-lane=build]');
+  await page.waitForSelector(`.b-lane[data-lane=build] ${brow('Checkout redesign')}`);
   await page.dragAndDrop(brow('Incident 4821'), '.b-lane[data-lane=test]');
-  if (!(await page.waitForSelector(`.b-lane[data-lane=test] ${brow('Incident 4821')}`, { timeout: 3000 }).catch(() => null))) await page.dragAndDrop(brow('Incident 4821'), '.b-lane[data-lane=test]');
   await page.waitForSelector(`.b-lane[data-lane=test] ${brow('Incident 4821')}`);
-  await page.dragAndDrop(brow('Incident 4821'), '.b-done');
-  await page.waitForTimeout(300);
-  assert.ok(await page.isVisible(`.b-lane[data-lane=test] ${brow('Incident 4821')}`), 'Test can’t jump to Done');
-  await page.dragAndDrop(brow('Incident 4821'), '.b-lane[data-lane=build]');
-  await page.waitForSelector(`.b-lane[data-lane=build] ${brow('Incident 4821')}`);
   await page.click('.toast button');
+  await page.waitForSelector(`.b-lane[data-lane=ship] ${brow('Incident 4821')}`);
+  await page.dragAndDrop(brow('Incident 4821'), '.b-lane[data-lane=test]');
   await page.waitForSelector(`.b-lane[data-lane=test] ${brow('Incident 4821')}`);
   assert.equal((await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers || [])).length, 0, 'moving a task to a stage starts no watcher');
-  step('drag one stage forward; a drag can’t skip ahead, sends back, and undoes; no watcher starts by itself');
+  step('drag to any stage: skip ahead, to Done and back out of it, back, and undo; no watcher starts by itself');
 
-  // The AI's answer shows on the row: Ready lights the move button, Needs you flags it until acknowledged.
-  const verdict = v => page.evaluate(v => chrome.storage.local.set({ stageVerdicts: { 'Incident 4821': v } }), v);
-  await verdict({ stage: 'test', verdict: 'ready', reason: 'The preview is live and works.', at: Date.now(), by: 'ai' });
-  await page.waitForSelector(`${brow('Incident 4821')}.ready`);
-  assert.match(await page.textContent(`${brow('Incident 4821')} .b-v.ready`), /Ready for Ship/);
-  assert.match(await page.textContent('.dash-count'), /1 ready to move on/);
-  await verdict({ stage: 'test', verdict: 'needs_you', reason: 'Vercel asks you to approve the deploy?', at: Date.now(), by: 'ai' });
-  await page.waitForSelector(`${brow('Incident 4821')}.needs`);
-  assert.equal(await page.textContent(`${brow('Incident 4821')} .b-act2`), 'Answer');
-  assert.match(await page.textContent('.dash-count'), /1 needs you/);
-  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-verdicts.png') });
-  await page.click(`${brow('Incident 4821')} .b-ack`);
-  await page.waitForSelector(`${brow('Incident 4821')}:not(.needs)`);
-  assert.equal(await page.$$eval(`${brow('Incident 4821')} .b-act:not(.ag-deleg)`, bs => bs.map(b => b.textContent.trim())).then(x => x.join()), 'Watch');
-  step('verdicts: Ready marks the row, Needs you flags it until acknowledged');
-
-  // The opened card: what's going on, the tabs to jump to, no history or move buttons.
+  // The opened card: its stage, the tabs to jump to, no history or move buttons.
   await page.click(`${brow('Incident 4821')} .b-main`);
-  await page.waitForSelector('.b-detail .b-now');
-  assert.equal(await page.isVisible(`${brow('Incident 4821')} .b-desc`), false, 'the open card says it; the row doesn’t repeat it');
+  await page.waitForSelector('.b-detail .b-tablist');
   assert.ok(await page.$$eval('.b-detail .b-tab', ns => ns.length) >= 1);
   assert.equal(await page.$$eval('.b-detail [data-act=b-move], .b-detail .b-trail', ns => ns.length), 0);
   const cardOrder = () => page.$$eval('.b-detail .b-tabrow', ns => ns.map(n => +n.dataset.tid));
@@ -148,7 +148,7 @@ try {
   assert.deepEqual(await cardOrder(), order0, 'switching to a tab doesn’t move it in the list');
   assert.equal(await page.locator('.b-detail .b-tabrow.active').count(), 1, 'the tab you’re on is highlighted');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-card.png') });
-  step('the opened card says what’s going on and lists its tabs in tab strip order; a tab click switches to it and highlights it, without moving it');
+  step('the opened card lists its tabs in tab strip order; a tab click switches to it and highlights it, without moving it');
 
   // Watch is a quick action: the picker opens on the tab, you click the part, and it's watched.
   if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
@@ -176,7 +176,7 @@ try {
   await page.waitForSelector('.toast:has-text("Watching")');
   assert.match(await page.textContent('.toast'), /Watching h1: “\/incident” on “Page \/incident”\. You’ll get a notification when it changes\./);
   assert.deepEqual(await page.$$eval('.toast button', ns => ns.map(n => n.textContent)), ['Options', 'Undo']);
-  await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 1);
+  await page.waitForFunction(() => document.querySelectorAll('.b-detail .b-wlist li').length === 1);
   if (SHOTS) { await page.waitForSelector('.b-wlist li'); await page.waitForTimeout(400); await page.screenshot({ path: join(SHOTS, 'board-quick-watch.png') }); }
   let qw = await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1));
   assert.deepEqual([qw.mode, qw.tabId, qw.pick.label, qw.guide, qw.every, qw.giveUp, qw.notify], ['change', incTid, 'h1: “/incident”', 'Any change in h1: “/incident”', 60, 4 * 3600, true]);
@@ -190,7 +190,7 @@ try {
   assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.length), 1, 'Esc starts nothing');
   await quickWatch('/incident', tp => tp.click('tab-desk-picker >> button:has-text("Whole page")'));
   await page.waitForSelector('.toast:has-text("Watching the page")');
-  await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 2);
+  await page.waitForFunction(() => document.querySelectorAll('.b-detail .b-wlist li').length === 2);
   qw = await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1));
   assert.deepEqual([qw.pick, qw.guide], [undefined, 'Any change on the page']);
   await page.waitForFunction(id => document.querySelectorAll(`.b-detail .b-tabrow[data-tid="${id}"] .b-wlist li`).length === 2, incTid);
@@ -200,11 +200,16 @@ try {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-watchers.png') });
   // Undo removes the one just started.
   await page.click('.toast button:has-text("Undo")');
-  await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 1);
+  await page.waitForFunction(() => document.querySelectorAll('.b-detail .b-wlist li').length === 1);
+  // Closed, the row shows the watcher as a mark on its tab.
+  await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.waitForFunction(id => document.querySelectorAll(`.b-row .b-tabrow.mini[data-tid="${id}"] .b-wmark.st-on`).length === 1, incTid);
+  assert.equal(await page.locator(`${brow('Incident 4821')}.cs-watch`).count(), 1, 'a watched card has a blue border');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-tab-marks.png') });
   step('Esc in the picker starts nothing; Whole page watches all of it; two watchers show on that tab’s row; Undo removes the new one');
 
-  // Options (or a watcher's chip): the Watch sheet for that watcher. No AI anywhere in it.
-  await page.click(`${brow('Incident 4821')} .b-watch`);
+  // Options (or a watcher's mark on its tab): the Watch sheet for that watcher. No AI anywhere in it.
+  await page.click(`${brow('Incident 4821')} .b-wmark`);
   await page.waitForSelector('.w-sheet');
   assert.match(await page.textContent('.dialog-head h2'), /Change a watcher on “Page \/incident”/);
   assert.equal(await page.locator('#wMode, #wGuide, #wPresets, #wAsk, #wMove').count(), 0, 'no AI options');
@@ -217,17 +222,21 @@ try {
   await page.click('#wEvery button:has-text("5 min")');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'watch-sheet.png') });
   await page.click('[data-m=ok]');
-  await page.waitForFunction(() => [...document.querySelectorAll('.b-row .b-watch')].some(n => n.textContent.includes('It says “ready” in h1')));
+  await page.waitForFunction(() => [...document.querySelectorAll('.b-row .b-wmark')].some(n => n.title.includes('It says “ready” in h1')));
   const chW = await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers);
   assert.equal(chW.length, 1, 'Update replaces the watcher');
   assert.deepEqual([chW[0].mode, chW[0].match, chW[0].ignoreNumbers, chW[0].repeat, chW[0].every, chW[0].pick.label], ['change', 'ready', true, false, 300, 'h1: “/incident”']);
   assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchEvery')).watchEvery), 300);
   // The next quick watch checks as often as you last picked.
+  await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.waitForSelector('.b-detail');
   await quickWatch('/logs', async tp => { await pointAt(tp, 'h1'); await tp.mouse.down(); await tp.mouse.up(); });
-  await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 2);
+  await page.waitForFunction(() => document.querySelectorAll('.b-detail .b-wlist li').length === 2);
   assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1).every), 300, 'a new watcher starts from the 5 minutes you picked last');
   await page.evaluate(async () => { const W = await import('./lib/watch.js'); for (const w of await W.listWatchers()) await W.removeWatcher(w.id); });
-  await page.waitForFunction(() => document.querySelectorAll('.b-row .b-watch').length === 0);
+  await page.waitForFunction(() => document.querySelectorAll('.b-detail .b-wlist li').length === 0);
+  await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.waitForSelector('.b-detail', { state: 'detached' });
   assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 0);
   step('Options and the chip open the Watch sheet (no AI): words to wait for, what counts, check interval, which the next Watch remembers');
 
@@ -244,16 +253,18 @@ try {
     text = 'Ready';
     await W.runCheck(a.id, { ...quiet, read });
   });
-  await page.waitForSelector(`${brow('Incident 4821')} .b-watch.st-met`);
+  await page.waitForSelector(`${brow('Incident 4821')} .b-wmark.st-met`);
+  assert.equal(await page.locator(`${brow('Incident 4821')}.cs-done`).count(), 1, 'a changed watch turns the border green');
   assert.match(await page.textContent(`${brow('Incident 4821')} .b-act.watch`), /Watch\s*1/, 'only the running one counts');
   assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 1, 'settled watchers have no alarm');
-  if (SHOTS) { if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`); await page.waitForSelector('.b-wlist li.st-met'); await page.screenshot({ path: join(SHOTS, 'board-settled.png') }); }
-  await page.click(`${brow('Incident 4821')} .b-watch.st-met`);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-settled.png') });
+  await page.click(`${brow('Incident 4821')} .b-wmark.st-met`);
   await page.waitForSelector('.w-result.st-met');
   assert.match(await page.textContent('.w-result'), /Now “Ready” \(was “Building”\)/);
   await page.click('[data-m=cancel]');
+  await page.click(`${brow('Incident 4821')} .b-main`);
   await page.click('.b-wlist li.st-met [data-act=b-wresume]');
-  await page.waitForFunction(() => !document.querySelector('.b-watch.st-met') && document.querySelectorAll('.b-wlist li.st-on').length === 2);
+  await page.waitForFunction(() => !document.querySelector('.b-wlist li.st-met') && document.querySelectorAll('.b-wlist li.st-on').length === 2);
   await page.evaluate(async () => { const W = await import('./lib/watch.js'); const [w] = await W.listWatchers(); await W.stopWatcher(w.id); await W.updateWatcher(w.id, { seen: false }); });
   await page.waitForSelector('.b-wlist li.st-stopped');
   await page.click('.b-wlist li.st-stopped [data-act=b-wseen]');
@@ -319,18 +330,17 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.ln-item[data-i]').length === 2);
   await page.click('#lnAdd');
   await page.fill('#lnName', 'Ship it');
-  await page.fill('#lnExit', 'It is deployed to production.');
-  await page.check('#lnAuto');
+  assert.equal(await page.locator('#lnExit, #lnAuto').count(), 0, 'no “ready when” rule or auto move');
   assert.equal(await page.$$eval('.ln-pv-lane', n => n.length), 3);
   await page.evaluate(() => { document.querySelector('.settings-panels').scrollTop = 0; });
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-stages.png') });
   await page.click('[data-m=ok]');
-  await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('new stages'));
+  await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Settings saved'));
   await page.waitForFunction(() => document.querySelectorAll('.b-lane').length === 3);
   assert.deepEqual(await page.$$eval('.b-lane', ns => ns.map(n => n.dataset.lane)), ['doing', 'check', 'ship-it']);
   // Test is gone, so the task in it goes back to the first stage.
   assert.deepEqual((await page.$$eval('.b-lane[data-lane=doing] .b-row .nm', ns => ns.map(n => n.textContent))).sort(), ['Checkout redesign', 'Incident 4821']);
-  await page.evaluate(() => chrome.storage.local.remove(['boardLanes', 'boardGroups', 'stageVerdicts', 'watchers']));
+  await page.evaluate(() => chrome.storage.local.remove(['boardLanes', 'boardGroups', 'watchers']));
   await page.waitForSelector('.b-lane[data-lane=plan]');
   await page.click('.toast button').catch(() => {});
   step('Settings › Stages: a preset plus your own stage drives the board');

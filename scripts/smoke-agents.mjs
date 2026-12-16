@@ -113,7 +113,7 @@ try {
   await page.click('#settingsBtn');
   await page.click('[role=tab][data-tab=agents]');
   await page.waitForSelector('.ag-edit:has-text("CI fixer")');
-  assert.equal(await page.locator('.ag-edit').count(), 3, 'three starter agents');
+  assert.equal(await page.locator('.ag-edit').count(), 4, 'four starter agents');
   await page.click('.ag-edit:has-text("CI fixer") summary');
   await page.fill('.ag-edit:has-text("CI fixer") [data-f=folder]', repo);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-agents.png') });
@@ -133,14 +133,15 @@ try {
   await page.dispatchEvent('#agFolder', 'change');
   await page.waitForFunction(() => /acme\/payments/.test(document.querySelector('#agFolderMsg').textContent));
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'delegate-sheet.png') });
-  assert.equal(await page.isChecked('#agWorktree'), false, 'the worktree is off until you tick it');
-  await page.check('#agWorktree');
+  assert.equal(await page.locator('#agWorktree').count(), 0, 'no worktree option');
+  assert.equal(await page.isHidden('#agShared'), true, 'no other agent works in the folder');
   await page.click('[data-m=ok]');
   await page.waitForSelector('.ag-run');
   step('Delegate sheet: agent, task, the PR and run from the tabs, folder checked against the PR’s repo');
 
   await page.waitForFunction(() => document.querySelectorAll('.ag-steps li').length >= 4);
   assert.match(await page.textContent('.b-row:has-text("Incident 4821") .ag-chip'), /CI fixer · /);
+  assert.equal(await page.locator('.b-row.cs-agent:has-text("Incident 4821")').count(), 1, 'a working agent turns the border purple');
   if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-running.png') });
   step('the run shows on the row and its steps on the card while it works');
 
@@ -150,21 +151,24 @@ try {
   if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-needs-you.png') });
   let run = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns[0];
   assert.equal(run.status, 'needs_you');
-  assert.equal(run.branch, `tabdesk/${run.id}`);
-  assert.ok(existsSync(join(run.worktree, 'retry.ts')), 'the worktree starts from the PR’s branch');
-  assert.ok(existsSync(join(run.worktree, 'notes.txt')) && !existsSync(join(repo, 'notes.txt')), 'it worked in the worktree, not your checkout');
+  assert.ok(!run.worktree, 'no worktree');
+  assert.equal(run.cwd, repo);
+  assert.ok(existsSync(join(repo, 'notes.txt')), 'it worked right in the folder');
   const sys = readFileSync(join(agentsDir, run.id, 'system.txt'), 'utf8');
   assert.match(sys, /You fix failing CI/);
+  assert.match(sys, /git checkout fix\/webhook-retry/);
   assert.match(sys, /git push origin HEAD:fix\/webhook-retry/);
   const prompt = readFileSync(join(agentsDir, run.id, 'prompt.txt'), 'utf8');
   assert.match(prompt, /Pull request #139 in acme\/payments/);
-  step('a question ends the run as Needs you, in its own worktree on the PR’s branch');
+  step('a question ends the run as Needs you, right in the folder, told the PR’s branch');
 
   /* Reply: the same session continues. */
   await page.fill(`#agReply-${run.id}`, 'Skip the e2e run, push, and let CI check it.');
   await page.click('.ag-run [data-act=ag-reply]');
   await page.waitForSelector('.ag-run.st-done', { timeout: 30000 });
   assert.match(await page.textContent('.ag-out.ok'), /pushed 1 commit/);
+  // The card is open, so the result counts as seen: no green border.
+  await page.waitForFunction(() => !document.querySelector('.b-row.cs-done') && document.querySelector('.b-row[aria-expanded="true"]'));
   assert.match(await page.textContent('.ag-steps'), /Skip the e2e run/);
   if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-done.png') });
   run = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns[0];
@@ -177,7 +181,100 @@ try {
   await page.click('.ag-run [data-act=ag-dismiss]');
   await page.waitForFunction(() => /Dismissed/.test(document.querySelector('.toast')?.textContent || ''));
   assert.equal(await page.locator('.ag-run').count(), 0);
-  step('Open in terminal copies the resume command; Dismiss forgets the run and keeps a worktree with changes');
+  step('Open in terminal copies the resume command; Dismiss forgets the run');
+
+  /* Several agents on one task at once, in one folder: the sheet says so, and the second is told who else works there. */
+  await page.click('.b-row:has-text("Incident 4821") [data-act=ag-delegate]');
+  await page.waitForSelector('.ag-sheet');
+  assert.equal(await page.locator('.ag-also').count(), 0, 'nothing else works on it yet');
+  await page.fill('#agTask', 'Look into the flaky webhook test.');
+  await page.click('[data-m=ok]');
+  await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-run').length === 1);
+  await page.click('.b-row:has-text("Incident 4821") [data-act=ag-delegate]');
+  await page.waitForSelector('.ag-sheet');
+  assert.match(await page.textContent('.ag-also'), /CI fixer is already working on this task/);
+  assert.match(await page.textContent('#agShared'), /CI fixer is working in this folder too/, 'CI fixer’s own folder');
+  await page.click('.ag-pick:has-text("Investigator")');
+  await page.fill('#agFolder', repo);
+  assert.match(await page.textContent('#agShared'), /CI fixer is working in this folder too/);
+  await page.fill('#agTask', 'Find out why the e2e job is slow.');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'delegate-shared-folder.png') });
+  await page.click('[data-m=ok]');
+  await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-run').length === 2);
+  assert.match(await page.textContent('.b-row:has-text("Incident 4821") .ag-chip'), /· \+1 \(1 working\)/);
+  assert.match(await page.textContent('.ag-runs > .b-label'), /2 agent runs · 2 working/);
+  if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-two-agents.png') });
+  const both = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns;
+  assert.equal(both.length, 2);
+  assert.ok(both.every(x => x.cwd === repo && !x.worktree), 'both work right in the folder');
+  assert.match(readFileSync(join(agentsDir, both.find(x => x.name === 'Investigator').id, 'system.txt'), 'utf8'), /Other agents \(CI fixer\) are working in this same folder/);
+  step('two agents work on one task at once in one folder; the sheet warns and the second is told');
+
+  await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-ask').length === 2, null, { timeout: 40000 });
+  assert.equal(await page.locator('.ag-run.folded').count(), 0, 'both need you, so both stay open');
+  for (const id of both.map(x => x.id)) { await page.fill(`#agReply-${id}`, 'Skip it.'); await page.click(`.ag-run[data-run="${id}"] [data-act=ag-reply]`); }
+  await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-done').length === 2, null, { timeout: 40000 });
+  assert.equal(await page.locator('.ag-run.folded').count(), 1, 'once done, the older one folds to its head');
+  await page.click('.ag-run.folded [data-act=ag-fold]');
+  await page.waitForFunction(() => !document.querySelector('.ag-run.folded'));
+  if (SHOTS) await page.locator('.b-lane:has(.ag-run)').screenshot({ path: join(SHOTS, 'board-two-done.png') });
+  step('settled runs fold and open on a click');
+
+  /* Right-click › Delegate this tab to › PR babysitter: starts at once with no task written (its preset on a PR), in the repo's folder, told the PR's branch. */
+  const quick = (which, url) => page.evaluate(async ([which, url]) => {
+    const { delegateFromMenu } = await import('./lib/quick-run.js');
+    const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+    const seen = {};
+    const run = await delegateFromMenu(which, tab, { note: (t, m) => { seen.note = `${t}: ${m}`; }, openDashboard: o => { seen.view = o.view; } });
+    const g = (await chrome.tabs.get(tab.id)).groupId;
+    return { id: run?.id || '', tabId: tab.id, ...seen, group: g >= 0 ? (await chrome.tabGroups.get(g)).title : '' };
+  }, [which, url]);
+  const q = await quick('agent:pr-babysitter', PR);
+  assert.ok(q.id, `a run started (${q.note || q.view || ''})`);
+  await page.waitForFunction(id => !!document.querySelector(`.ag-run[data-run="${id}"]`), q.id);
+  run = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns.find(x => x.id === q.id);
+  assert.equal(run.name, 'PR babysitter');
+  assert.equal(run.group, 'Incident 4821', 'the tab’s own task');
+  assert.match(run.task, /Babysit pull request #139 in acme\/payments/);
+  assert.equal(run.cwd, repo, 'right in the folder');
+  assert.match(readFileSync(join(agentsDir, run.id, 'system.txt'), 'utf8'), /git checkout fix\/webhook-retry/);
+  assert.match(readFileSync(join(agentsDir, run.id, 'prompt.txt'), 'utf8'), /branch fix\/webhook-retry into main/);
+  step('right-click › Delegate this tab to › PR babysitter starts it at once with no task written, on the tab’s task, in the repo’s folder');
+
+  // In Tab Desk: right-click a tab on the card › an agent.
+  await page.click('.b-tabrow:has-text("Run 88231") .b-tab', { button: 'right' });
+  await page.waitForSelector('.ag-menu');
+  assert.deepEqual(await page.locator('.ag-menu [data-agent] .n').allTextContents(), ['CI fixer', 'Review answerer', 'PR babysitter', 'Investigator']);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'tab-menu.png') });
+  await page.click('.ag-menu [data-agent=investigator]');
+  await page.waitForFunction(() => /Investigator started on Incident 4821/.test(document.querySelector('.toast')?.textContent || ''));
+  assert.equal(await page.locator('.ag-menu').count(), 0);
+  run = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns.find(x => x.name === 'Investigator' && /88231/.test(x.task));
+  assert.match(run.task, /Find out why GitHub Actions run 88231 in acme\/payments failed/);
+  assert.match(readFileSync(join(agentsDir, run.id, 'prompt.txt'), 'utf8'), /GitHub Actions run 88231 in acme\/payments: https:\/\/github\.com\/acme\/payments\/actions\/runs\/88231/);
+  step('in Tab Desk, right-click a tab › an agent starts it on that tab');
+
+  // A PR in a repo with no folder yet, in no group: it gets a group, and the sheet opens with the preset filled in.
+  const other = 'https://github.com/acme/web/pull/12';
+  { const p2 = await ctx.newPage(); await p2.goto(other); }
+  const q2 = await quick('agent:pr-babysitter', other);
+  assert.equal(q2.id, '');
+  assert.equal(q2.view, `delegate=${q2.tabId}:pr-babysitter`);
+  assert.match(q2.group, /^#12/, 'a new group named after the PR');
+  await page.goto('about:blank');
+  await page.goto(`chrome-extension://${extId}/dashboard.html#${q2.view}`);
+  await page.waitForSelector('.ag-sheet');
+  assert.equal(await page.getAttribute('[data-preset=babysit]', 'aria-pressed'), 'true');
+  assert.equal(await page.getAttribute('.ag-pick:has-text("PR babysitter")', 'aria-pressed'), 'true');
+  assert.match(await page.inputValue('#agTask'), /Babysit pull request #12 in acme\/web/);
+  assert.equal(await page.inputValue('#agFolder'), '', 'asks for the folder once');
+  await page.click('[data-preset=why]');
+  assert.equal(await page.getAttribute('.ag-pick:has-text("Investigator")', 'aria-pressed'), 'true');
+  assert.match(await page.inputValue('#agTask'), /Find out why the checks on pull request #12/);
+  await page.click('[data-preset=babysit]');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'delegate-quick.png') });
+  await page.click('[data-m=cancel]');
+  step('with no folder for the repo, the tab gets a group and the Delegate sheet opens with that agent and its task; quick tasks switch agent and task');
 
   assert.deepEqual(errors, []);
   step('no page errors');

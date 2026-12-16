@@ -1,7 +1,7 @@
-// Your stages: the production line every task (tab group) moves along, one stage at a time.
-// Each stage has a name, a color, who works in it, the rule for moving on ("ready for the next stage
-// when…"), whether a ready task moves on by itself, and up to two extra row
-// buttons. Watching a task starts only when you press Watch. Done is always the end of the line.
+// Your stages: the line every task (tab group) moves along; you drag a task to any stage.
+// Each stage has a name, a color, who works in it and up to two extra row buttons. (`exit` and `auto`,
+// from when an AI checked whether a task was ready to move on, are kept in saved setups but unused.)
+// Watching a task starts only when you press Watch. Done is always the end of the line.
 // Pure data and checks only (no Chrome), so they can be tested; board-ui.js loads and applies it.
 
 export const LANES_KEY = 'boardLanes';
@@ -10,16 +10,15 @@ export const MAX_BUTTONS = 2;
 export const COLORS = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink', 'grey'];
 export const WHO = { you: 'You', agent: 'Agent' };
 export const WHO_HINT = {
-  you: 'You do the work of this stage. A task here stands out and counts in “need you” when it’s ready or blocked.',
-  agent: 'An agent, a pipeline or someone else works on it. Quiet until it’s ready or needs you.',
+  you: 'You do the work of this stage. Its tasks show in full.',
+  agent: 'An agent, a pipeline or someone else works on it. Its tasks show quieter.',
 };
-/** What an extra row button can do. The main button is always the stage move (or Answer when blocked). */
+/** What an extra row button can do. The main button is always Watch. */
 export const ACTIONS = {
   open: 'Switch to the tab',
   openNext: 'Switch to the tab, then move to the next stage',
   link: 'Open a link…',
   copy: 'Copy text…',
-  summarize: 'Read the tabs again',
 };
 /** Words a stage id can't be: board commands and words the AI answers with. */
 const RESERVED = new Set(['info', 'unknown', 'done', 'auto', 'snooze', 'ack', 'none', 'ai', 'reference', 'next', 'back']);
