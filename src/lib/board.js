@@ -146,3 +146,15 @@ export function cardState(watchers = [], runs = []) {
   if (watchers.some(w => w.state === 'on')) return 'watch';
   return '';
 }
+
+/** True when this task card needs you: an agent waits on you, or a watcher changed / an agent finished and you haven't seen it. */
+export function cardNeedsYou(watchers = [], runs = []) {
+  return runs.some(r => r.status === 'needs_you')
+    || watchers.some(w => w.state === 'met' && !w.seen)
+    || runs.some(r => r.status === 'done' && !r.seen);
+}
+
+/** How many task cards need you right now (each card counts once). `cards` is [{ watchers, runs }]. */
+export function needsYouCount(cards = []) {
+  return cards.filter(c => cardNeedsYou(c && c.watchers, c && c.runs)).length;
+}

@@ -11,6 +11,7 @@ import { UNTITLED } from './lib/model.js';
 import { ALARM as AGENT_ALARM, refreshRuns, runOfNotification, listRuns, loadAgents, ensureAlarm as ensureAgentAlarm } from './lib/agent-runs.js';
 import { LIVE as AGENT_LIVE, AGENTS_KEY } from './lib/agents.js';
 import { delegateFromMenu, menuItems } from './lib/quick-run.js';
+import { updateBadge, BADGE_KEYS } from './lib/badge.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
 
@@ -176,3 +177,11 @@ chrome.notifications.onButtonClicked.addListener((id, index) => {
   }
   chrome.notifications.clear(id);
 });
+
+// Toolbar badge: cards that need you. Set at startup and whenever stored watchers or agent runs change,
+// so answering an agent or opening a changed card lowers it without reloading the extension.
+const refreshBadge = () => updateBadge().catch(e => console.error('Badge failed', e));
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && BADGE_KEYS.some(k => ch[k])) refreshBadge(); });
+chrome.runtime.onStartup.addListener(refreshBadge);
+chrome.runtime.onInstalled.addListener(refreshBadge);
+refreshBadge();
