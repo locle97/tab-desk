@@ -2,7 +2,7 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   setLanes, LANES, LANE_LABEL, stageOf, nextOf, isPlaced, canMove, moveKind, recordMove, leadTab,
-  rowButtons, sortRows, cardState, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, FORGET_MS, TRAIL_MAX,
+  rowButtons, sortRows, cardState, needsYouCount, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, FORGET_MS, TRAIL_MAX,
 } from '../src/lib/board.js';
 import { DEFAULT_STAGES, PRESETS } from '../src/lib/lanes.js';
 
@@ -104,4 +104,32 @@ test('cardState: green for unseen results, then purple for working agents, then 
   assert.equal(cardState([{ state: 'met' }], [{ status: 'running' }]), 'done');
   assert.equal(cardState([{ state: 'met', seen: true }], [{ status: 'done', seen: true }]), '');
   assert.equal(cardState([{ state: 'failed' }], [{ status: 'failed' }]), '');
+});
+
+test('needsYouCount: 0 for no cards or nothing pending', () => {
+  assert.equal(needsYouCount([]), 0);
+  assert.equal(needsYouCount(), 0);
+  assert.equal(needsYouCount([{ watchers: [{ state: 'on' }], runs: [{ status: 'running' }] }, { watchers: [], runs: [] }, {}]), 0);
+});
+
+test('needsYouCount: each case counts a card', () => {
+  assert.equal(needsYouCount([{ watchers: [], runs: [{ status: 'needs_you' }] }]), 1);
+  assert.equal(needsYouCount([{ watchers: [{ state: 'met' }], runs: [] }]), 1);
+  assert.equal(needsYouCount([{ watchers: [], runs: [{ status: 'done', seen: false }] }]), 1);
+  assert.equal(needsYouCount([{ runs: [{ status: 'needs_you' }] }, { watchers: [{ state: 'met' }] }, { runs: [{ status: 'done' }] }]), 3);
+});
+
+test('needsYouCount: a card with several items counts once', () => {
+  assert.equal(needsYouCount([{
+    watchers: [{ state: 'met' }, { state: 'met' }],
+    runs: [{ status: 'needs_you' }, { status: 'needs_you' }, { status: 'done' }],
+  }]), 1);
+});
+
+test('needsYouCount: seen items do not count', () => {
+  assert.equal(needsYouCount([{ watchers: [{ state: 'met', seen: true }], runs: [{ status: 'done', seen: true }] }]), 0);
+  assert.equal(needsYouCount([
+    { watchers: [{ state: 'met', seen: true }], runs: [{ status: 'done', seen: true }] },
+    { watchers: [], runs: [{ status: 'done', seen: true }, { status: 'needs_you' }] },
+  ]), 1);
 });
