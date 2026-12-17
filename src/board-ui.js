@@ -1,5 +1,5 @@
 // The board (dashboard and side panel): every tab group is a task on your line of stages.
-// A row is the task name, its agents, its most recently used tabs (click one to switch to it) and one
+// A row is the task name, its agents, its tabs in tab-strip order (click one to switch to it) and one
 // main button: *Watch* (pick a part of its tab to watch for a change). A tab row carries what is about
 // that tab: its PR or Actions run badge and its watchers. A task moves by dragging its row to any stage.
 // Clicking a row opens its card: its stage, its agents, every tab with its own watchers and Watch button
@@ -15,7 +15,7 @@
 import {
   LANES, LANE_LABEL, LANE_COLOR, STAGE, setLanes, stageOf, isPlaced, canMove, moveKind, recordMove,
   leadTab, rowButtons, sortRows, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel,
-  cardState,
+  cardState, cardTabs,
 } from './lib/board.js';
 import { LANES_KEY, fillTemplate, safeLink } from './lib/lanes.js';
 import * as W from './lib/watch.js';
@@ -38,7 +38,7 @@ let rows = [];               // last drawn rows: { g, name, stage, lead, since, 
 let openId = null;           // group id whose resume card is open
 let selId = null;            // keyboard selection
 let back = null;             // { away, since, current } while the welcome-back strip shows
-const allTabsOpen = new Set(); // group ids whose closed row lists every tab, not just the recent ones
+const allTabsOpen = new Set(); // group ids whose closed row lists every tab, not just the first ones
 let saveTimer = null;
 const dirty = new Set();      // names changed here and not saved yet
 
@@ -203,21 +203,10 @@ function watchMarks(r, t) {
 const tabMarks = (r, t) => `${watchMarks(r, t)}${ctx.PRUI ? ctx.PRUI.tabBadgesHtml(t, { compact: ctx.PANEL }) : ''}`;
 
 export const CARD_TABS = 3; // tabs a closed row shows before "+ N more"
-/** A group's tabs, most recently used first, the same page once (with how many tabs have it open). */
-function recentTabs(tabs) {
-  const by = new Map();
-  for (const t of [...tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))) {
-    const k = urlOf(t) || `#${t.id}`;
-    const cur = by.get(k);
-    if (cur) cur.same.push(t); else by.set(k, { t, same: [t] });
-  }
-  // A tab you're on shows as the page's row, so the marks of a watched copy aren't lost.
-  return [...by.values()].map(x => ({ ...x, t: x.same.find(y => y.active) || x.t }));
-}
-/** The closed row's tabs: the recent ones (or all), each one click away, with its marks. */
+/** The closed row's tabs: the first ones in tab-strip order (or all), each one click away, with its marks. */
 function rowTabs(r) {
   const esc = ctx.esc;
-  const list = recentTabs(r.g.tabs);
+  const list = cardTabs(r.g.tabs);
   if (!list.length) return '<p class="b-dim b-notabs">No tabs in this group.</p>';
   const all = allTabsOpen.has(r.g.id);
   const shown = all || list.length <= CARD_TABS + 1 ? list : list.slice(0, CARD_TABS);

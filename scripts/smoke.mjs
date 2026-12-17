@@ -84,18 +84,21 @@ try {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board.png') });
   step('board shows every group as a task in the first stage, without the stage rule text');
 
-  // A closed row lists its tabs, most recently used first; one click switches to a tab.
+  // A closed row lists its tabs in tab-strip order; one click switches to a tab and the order stays.
   const brow = n => `.b-row:has-text("${n}")`;
   assert.equal(await page.locator(`${brow('Checkout redesign')} .b-tablist.mini .b-tabrow`).count(), 3, 'every tab of a 3-tab group shows');
   assert.equal(await page.locator('.b-v, .b-desc, .b-ack, [data-act=b-triage], [data-act=b-check]').count(), 0, 'no AI summary or stage check anywhere');
   assert.doesNotMatch(await page.textContent('.dash-bar'), /Check all stages|Summarize|needs you/i);
   const docsUrl = A('/docs');
+  const rowOrder = () => page.$$eval(`${brow('Checkout redesign')} .b-tabrow.mini .b-tab`, bs => bs.map(b => b.title.split('\n').pop()));
+  const orderBefore = await rowOrder();
   await page.click(`${brow('Checkout redesign')} .b-tabrow.mini .b-tab[title*="${docsUrl}"]`);
   await page.waitForFunction(async u => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.url === u, docsUrl);
   await page.bringToFront();
   assert.equal(await page.isVisible('.b-detail'), false, 'a tab click doesn’t open the card');
-  await page.waitForFunction(u => [...document.querySelectorAll('.b-row')].find(r => r.textContent.includes('Checkout redesign'))?.querySelector('.b-tabrow.mini .b-tab').title.includes(u), docsUrl);
-  step('a closed row lists its tabs, most recent first; a click switches to the tab; no summaries or stage checks');
+  await page.waitForFunction(u => [...document.querySelectorAll('.b-row')].find(r => r.textContent.includes('Checkout redesign'))?.querySelector(`.b-tabrow.mini.active .b-tab[title*="${u}"]`), docsUrl);
+  assert.deepEqual(await rowOrder(), orderBefore, 'switching to a tab does not reorder the row');
+  step('a closed row lists its tabs in tab-strip order; a click switches to the tab without reordering; no summaries or stage checks');
 
   // The card: its stage, no note field and no stage rule. Any stage can be picked.
   await page.click(`${brow('Incident 4821')} .b-main`);

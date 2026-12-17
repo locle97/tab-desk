@@ -61,6 +61,21 @@ export function leadTab(tabs) {
 }
 
 /**
+ * A card's tab list, in the tab strip's order (window, then position), so switching tabs never reshuffles it.
+ * The same page open in several tabs shows once: [{ t, same }], with t the active copy if there is one.
+ */
+export function cardTabs(tabs) {
+  const by = new Map();
+  for (const t of [...tabs].sort((a, b) => (a.windowId || 0) - (b.windowId || 0) || (a.index || 0) - (b.index || 0))) {
+    const k = t.url || t.pendingUrl || `#${t.id}`;
+    const cur = by.get(k);
+    if (cur) cur.same.push(t); else by.set(k, { t, same: [t] });
+  }
+  // A tab you're on shows as the page's row, so the marks of a watched copy aren't lost.
+  return [...by.values()].map(x => ({ ...x, t: x.same.find(y => y.active) || x.t }));
+}
+
+/**
  * A row's buttons, main one first: [{ label, action, arg?, to? }]. The main button sets up a watcher
  * (or shows the one running). The stage's own buttons follow. Moving a task is a drag.
  */

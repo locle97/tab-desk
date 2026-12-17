@@ -1,7 +1,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  setLanes, LANES, LANE_LABEL, stageOf, nextOf, isPlaced, canMove, moveKind, recordMove, leadTab,
+  setLanes, LANES, LANE_LABEL, stageOf, nextOf, isPlaced, canMove, moveKind, recordMove, leadTab, cardTabs,
   rowButtons, sortRows, cardState, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, FORGET_MS, TRAIL_MAX,
 } from '../src/lib/board.js';
 import { DEFAULT_STAGES, PRESETS } from '../src/lib/lanes.js';
@@ -104,4 +104,23 @@ test('cardState: green for unseen results, then purple for working agents, then 
   assert.equal(cardState([{ state: 'met' }], [{ status: 'running' }]), 'done');
   assert.equal(cardState([{ state: 'met', seen: true }], [{ status: 'done', seen: true }]), '');
   assert.equal(cardState([{ state: 'failed' }], [{ status: 'failed' }]), '');
+});
+
+test('cardTabs keeps the tab strip order, whichever tab was used last or is active', () => {
+  const t = (id, windowId, index, url, extra = {}) => ({ id, windowId, index, url, lastAccessed: 100 - id, ...extra });
+  const tabs = [t(3, 1, 2, 'https://c'), t(1, 1, 0, 'https://a'), t(4, 2, 0, 'https://d'), t(2, 1, 1, 'https://b', { active: true, lastAccessed: 999 })];
+  assert.deepEqual(cardTabs(tabs).map(x => x.t.id), [1, 2, 3, 4]);
+  const later = tabs.map(x => (x.id === 3 ? { ...x, active: true, lastAccessed: 2000 } : { ...x, active: false }));
+  assert.deepEqual(cardTabs(later).map(x => x.t.id), [1, 2, 3, 4], 'switching tabs does not reorder');
+});
+
+test('cardTabs shows a page open twice once, at its first place, as the active copy', () => {
+  const tabs = [
+    { id: 1, windowId: 1, index: 0, url: 'https://a' },
+    { id: 2, windowId: 1, index: 1, url: 'https://b' },
+    { id: 3, windowId: 1, index: 2, url: 'https://a', active: true },
+  ];
+  const list = cardTabs(tabs);
+  assert.deepEqual(list.map(x => x.t.id), [3, 2]);
+  assert.equal(list[0].same.length, 2);
 });
