@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   permissionArgs, agentArgs, stepOfTool, foldEvent, settle, needsYouOf, agentState, repoOfRemote, expandFolder, whereText,
@@ -11,6 +11,13 @@ import {
 } from '../native-host/tab-desk-claude-host.mjs';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude-agent.mjs');
+// The command to put in TABDESK_CLAUDE: the fixture itself, or on Windows (which can't run a shebang file) a .cmd shim that runs it with node.
+function fakeClaude() {
+  if (process.platform !== 'win32') { chmodSync(FAKE, 0o755); return FAKE; }
+  const shim = join(mkdtempSync(join(tmpdir(), 'tabdesk-shim-')), 'claude.cmd');
+  writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${FAKE}" %*\r\n`);
+  return shim;
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 test('permission levels: read can’t edit or push, edit can’t push, push can’t force or touch main', () => {
@@ -74,7 +81,7 @@ test('foldEvent and settle: a stream becomes steps, files, a result and a status
 });
 
 test('folders and remotes', () => {
-  assert.equal(expandFolder('~/code/x', '/home/me'), '/home/me/code/x');
+  assert.equal(expandFolder('~/code/x', '/home/me'), resolve('/home/me/code/x'));
   assert.equal(expandFolder('code/x', '/home/me'), '', 'relative paths are refused');
   assert.equal(repoOfRemote('git@github.com:acme/pay.git'), 'acme/pay');
   assert.equal(repoOfRemote('https://github.com/acme/pay'), 'acme/pay');
@@ -117,10 +124,9 @@ async function until(id, ok, ms = 15000) {
 }
 
 test('a run works right in the folder, is told the PR branch, reports steps, can be replied to and removed', async () => {
-  chmodSync(FAKE, 0o755);
   const { root, repo } = makeRepo();
   process.env.TABDESK_AGENTS_DIR = join(root, 'agents');
-  process.env.TABDESK_CLAUDE = FAKE;
+  process.env.TABDESK_CLAUDE = fakeClaude();
   process.env.FAKE_CLAUDE_LOG = join(root, 'claude.log');
   const f = await agentFolder(repo);
   assert.equal(f.git, true);
@@ -168,10 +174,9 @@ test('a run works right in the folder, is told the PR branch, reports steps, can
 });
 
 test('a run can be stopped, a failed run says why, and bad requests are refused', async () => {
-  chmodSync(FAKE, 0o755);
   const { root, repo } = makeRepo();
   process.env.TABDESK_AGENTS_DIR = join(root, 'agents');
-  process.env.TABDESK_CLAUDE = FAKE;
+  process.env.TABDESK_CLAUDE = fakeClaude();
   const r = await agentStart({ id: 'run0002', folder: repo, model: 'haiku', level: 'edit', task: 'sleep please', minutes: 5 });
   assert.equal(r.ok, true, r.message);
   await until('run0002', s => s.status === 'running' && s.steps.length >= 3);

@@ -1,32 +1,42 @@
 # Task board
 
-The CEO's task: show a number on the extension's toolbar icon for how many cards need you right now, like an agent waiting on you or a watcher that changed. You'd know at a glance without opening the dashboard. It's probably an afternoon of work.
+The CEO's task: Finish the badge work first. QA checks it in real Chrome, and someone fixes the failing run.test.js test. Neither is done yet.
 
 The studio writes this file. Do not edit it. The project brief is in .ducks/BRIEF.md.
 
-## t1: Count the cards that need you, with unit tests
+## t1: Fix the failing test in test/run.test.js
 
 - Status: done
 - Owner: Builder One
-- Done means: src/lib/board.js exports a pure function next to cardState that returns how many task cards have at least one agent run with status 'needs_you', an unseen 'met' watcher, or an unseen 'done' run (each card counts once), and new tests under test/ cover 0, one per case, several per card and seen items, and pass.
-- Builder One (handoff): Added to src/lib/board.js, right after cardState: `needsYouCount(cards)` and a helper `cardNeedsYou(watchers, runs)`. `cards` is an array of `{ watchers, runs }`, one per task card. A card counts once if any run has status 'needs_you', or any watcher is 'met' and not seen, or any run is 'done' and not seen. Missing fields and no argument count as 0. I added 4 tests to test/board.test.js. They cover 0, one case at a time, several cards, one card with several triggers counted once, and seen items. Try it with `node --test test/board.test.js`: 15 of 15 pass, including the 4 new ones. I did not run the full `npm test` suite, and I did not wire the count into background.js (not part of my job). Call it as `needsYouCount(rows.map(r => ({ watchers: r.watchers, runs: runsOf(r.name) })))`.
-- QA Duck (passed): src/lib/board.js:136-145 exports cardNeedsYou and needsYouCount right after cardState. A card counts once if any run is 'needs_you', any watcher is 'met' and unseen, or any run is 'done' and unseen. Missing fields and no argument give 0. The four new tests in test/board.test.js cover 0, each case on its own, several cards, a card with several triggers counted once, and seen items. All 15 tests in that file pass. One gap: the new tests live in the existing test/board.test.js, not a new file, which fits "under test/". I did not run the full suite, because `node --test test/` fails on this Node with MODULE_NOT_FOUND. That is a problem with how I invoked it, not with the code.
+- Done means: Running `node --test` from the project root on this Windows machine shows test/run.test.js and every other test file passing with 0 failures. The fix keeps what the test checks: a workflow with no runs still returns 'This workflow has no runs yet', and a workflow with a run still returns that run's data. The test is not deleted or skipped.
+- Builder One (handoff): `node --test` from D:\Coding\tab-deck now shows 181 pass, 0 fail, with no skips. No test was deleted or skipped. The "no runs yet" and "a run returns its data" checks are unchanged. Everything was already failing or hanging on Windows. The cause was fake `gh`/`claude` helpers written as shebang/sh scripts, which Windows can't execute.
 
-## t2: Show the count on the toolbar icon and keep it current
+Changes:
+- **test/run.test.js**: the fake `gh` is now a node script (`gh.js`) behind a `gh.cmd` shim on Windows, or an sh wrapper elsewhere. This was the assigned failing test.
+- **test/claude-code.test.js**: added a `fakeCommand` helper that does the same for the fake `claude` and `gh`. The "no gh" check also skips when a real `gh.exe` is in Program Files.
+- **test/agents-host.test.js**: it now uses a `.cmd` shim for the fixture on Windows, and the expandFolder expectation uses `resolve()`.
+- **native-host/tab-desk-claude-host.mjs**: this is the only non-test change. `relPath` now returns `/` separators, so step text reads "Read src/a.ts" on Windows too.
+- **test/fixtures/fake-claude-agent.mjs**: it now exits at once when run without `-p`. `node --test` ran this fixture as a test file, and on Windows it waited on stdin for about 5 minutes.
+
+I did not commit anything. To check it, run `node --test` from D:\Coding\tab-deck. To check only the target test, run `node --test test/run.test.js`.
+- QA Duck (passed): I ran `node --test` from D:\Coding\tab-deck and got 181 tests, 181 pass, 0 fail, 0 skipped, 0 todo, in about 10.6s. `node --test test/run.test.js` alone gives 8 of 8 passing, including "helper end to end: a workflow with no runs says so". The diff of test/run.test.js shows only the fake `gh` changed, from an sh script to a node script behind a `.cmd` shim on Windows. The assertions are unchanged: the empty list gives `ok:false` with code `gh-not-found`, and a run with databaseId 7 returns `ok:true` with run number 3. The test is not deleted, skipped or marked `.only`. I did not separately check the 'This workflow has no runs yet' message text.
+
+## t2: Write a real-Chrome check guide for the toolbar badge
 
 - Status: doing
 - Owner: Builder One
-- Done means: src/background.js sets chrome.action badge text to the count (empty when 0, with a set badge colour) at startup and whenever the stored agent runs or watchers change, so answering an agent or opening a changed card lowers the number without reloading the extension. A smoke check or manual run confirms the badge goes 0 → 1 → 0.
-- Builder One (handoff): The toolbar badge now shows how many cards need you and updates itself. It is untested in a real Chrome; the 0 → 1 → 0 check ran against a fake `chrome` object only.
+- Done means: docs/qa/badge-chrome-check.md explains how to load the unpacked extension in Chrome and how to put saved `watchers`/`agentRuns` data into chrome.storage from the service worker console. It covers four cases: a card where an agent needs you, a watcher that is met and unseen, an agent run that finished and is unseen, and a count of zero. For each case it gives the badge you should see (the number in
+- Builder One (handoff): I wrote docs/qa/badge-chrome-check.md. I did not run it in real Chrome, because there is no Chrome here. The task text I was given was cut off mid-sentence ("the badge you should see (the number in…"). I wrote the expected badge for each case from the code, so please check it against the full task.
 
-What changed:
-- **New `src/lib/badge.js`:** `updateBadge()` reads the stored `watchers` and `agentRuns`, groups them into cards by `.group`, and counts them with `needsYouCount`. It then sets the badge colour to #d93025 and the text to the count, or '' when the count is 0.
-- **`src/background.js`:** it imports `updateBadge` and calls it at startup and install, and once each time the worker loads. It also calls it on every `chrome.storage.onChanged` for the watchers or agent-runs keys. That is what makes answering an agent or opening a changed card lower the number without reloading the extension.
-- **New `test/badge.test.js`:** it covers the 0 → 1 → 0 transitions for both agent runs and watchers. It also checks that the text is '' and the colour is set at 0.
-- **`.ducks/DECISIONS.md`:** I added one line about the badge wiring.
+What the guide covers:
+- **Loading:** `chrome://extensions` → Developer mode → Load unpacked → the `src` folder → open the "service worker" console.
+- **Putting data in:** a `setData(watchers, agentRuns)` helper to paste into the console. It writes `chrome.storage.local` keys `watchers` and `agentRuns`, then prints the badge text and colour. It also says how to save and restore the existing data.
+- **The four cases**, each with a paste-ready snippet and the badge to expect:
+  - Agent needs you (`status: 'needs_you'`): badge 1, red #d93025.
+  - Watcher met and unseen (`state: 'met'`, `seen: false`): badge 1. Setting `seen: true` clears it to empty.
+  - Agent run done and unseen (`status: 'done'`, `seen: false`): badge 1. Setting `seen: true` clears it.
+  - Zero: no badge text at all, and a "0" counts as a failure. A snippet of items that must not count also gives an empty badge.
+- **Extras:** one card with several items counts as 1, and two cards count as 2. The badge updates without reloading the extension, and it comes back after restarting Chrome.
+- **Pass/fail rule:** judged on the real toolbar icon, not just the console.
 
-To try it, run `node --test test/badge.test.js test/board.test.js`. That gave 17 pass, 0 fail, and `node --check src/background.js` is clean.
-
-The full `npm test` has a failing test in `test/run.test.js` (it expected `gh-not-found` and got `no-gh`). I did not touch that file and did not check whether it already failed before my change, because I was denied the `git stash` needed to compare.
-
-For a manual check in Chrome, reload the extension. Then in the service worker console, set `chrome.storage.local.set({agentRuns:[{id:'x',group:'A',status:'needs_you'}]})` and the badge should show 1. Set `status` to 'running' and it should clear.
+To check that the guide matches the code, I read `badge.js`, `board.js` and `background.js` and ran `node --test test/badge.test.js test/board.test.js`. All 17 tests pass. I did not touch `run.test.js`, which is a separate to-do.

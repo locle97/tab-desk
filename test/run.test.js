@@ -95,15 +95,25 @@ test('helper end to end: a workflow with no runs says so', async () => {
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const dir = mkdtempSync(join(tmpdir(), 'tabdesk-gh-'));
-  const gh = join(dir, 'gh');
-  writeFileSync(gh, `#!/bin/sh\nif [ "$1" = run ] && [ "$2" = list ]; then echo '[]'; exit 0; fi\nif [ "$1" = run ] && [ "$2" = view ]; then echo '{"databaseId":7,"number":3,"status":"completed","conclusion":"success","jobs":[]}'; exit 0; fi\nexit 1\n`);
+  // A fake `gh` that also works on Windows: a node script behind a .cmd shim (Windows) or an sh wrapper (elsewhere).
+  const js = join(dir, 'gh.js');
+  const gh = join(dir, process.platform === 'win32' ? 'gh.cmd' : 'gh');
+  const fake = runs => writeFileSync(js, [
+    'const [a, b, c] = process.argv.slice(2);',
+    `if (a === 'run' && b === 'list') { console.log(${JSON.stringify(JSON.stringify(runs))}); process.exit(0); }`,
+    `if (a === 'run' && b === 'view' && c === '7') { console.log('{"databaseId":7,"number":3,"status":"completed","conclusion":"success","jobs":[]}'); process.exit(0); }`,
+    'process.exit(1);', ''].join('\n'));
+  fake([]);
+  writeFileSync(gh, process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "%~dp0gh.js" %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/gh.js" "$@"\n`);
   chmodSync(gh, 0o755);
   const before = process.env.TABDESK_GH;
   process.env.TABDESK_GH = gh;
   try {
     const none = await handle({ id: 1, type: 'gh', kind: 'workflow', repo: 'acme/web', file: 'ci.yml' });
     assert.deepEqual([none.ok, none.code], [false, 'gh-not-found']);
-    writeFileSync(gh, `#!/bin/sh\nif [ "$1" = run ] && [ "$2" = list ]; then echo '[{"databaseId":7}]'; exit 0; fi\nif [ "$1" = run ] && [ "$2" = view ] && [ "$3" = 7 ]; then echo '{"databaseId":7,"number":3,"status":"completed","conclusion":"success","jobs":[]}'; exit 0; fi\nexit 1\n`);
+    fake([{ databaseId: 7 }]);
     const ok = await handle({ id: 2, type: 'gh', kind: 'workflow', repo: 'acme/web', file: 'ci.yml' });
     assert.equal(ok.ok, true);
     assert.equal(summarizeRun(ok.data).number, 3);
