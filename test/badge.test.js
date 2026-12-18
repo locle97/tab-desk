@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { updateBadge, countFromStorage, ciFailingGroups, badgeState, nextNeedsYou } from '../src/lib/badge.js';
+import { updateBadge, countFromStorage, ciFailingGroups, badgeState, nextNeedsYou, nextTarget, openNextNeedsYou } from '../src/lib/badge.js';
 
 test('badgeState: none -> blue, Tab Desk, 0', () => {
   assert.deepEqual(badgeState([]), { count: 0, color: '#1a73e8', title: 'Tab Desk' });
@@ -102,4 +102,28 @@ test('nextNeedsYou: ties keep list order; missing timestamps come last', () => {
   const none = { group: 'N', runs: [{ status: 'needs_you' }] };
   assert.equal(nextNeedsYou([none, a]), a);
   assert.equal(nextNeedsYou([none, { group: 'M', ci: 'fail' }]), none);
+});
+
+test('nextTarget: agent run, group, group not open, none', () => {
+  const groups = [{ id: 7, title: 'Ship' }];
+  assert.equal(nextTarget({ group: 'Ship', runs: [{ id: 'ab1', status: 'needs_you' }], watchers: [] }, groups), 'agent=ab1');
+  assert.equal(nextTarget({ group: 'Ship', runs: [{ id: 'ab1', status: 'done', seen: false }], watchers: [] }, groups), 'agent=ab1');
+  assert.equal(nextTarget({ group: 'Ship', runs: [], watchers: [{ state: 'met' }] }, groups), 'group=7');
+  assert.equal(nextTarget({ group: 'Gone', runs: [], watchers: [{ state: 'met' }] }, groups), '');
+  assert.equal(nextTarget(null, groups), null);
+});
+
+test('openNextNeedsYou: opens the older card, or says nothing waits', async () => {
+  const mk = (watchers, runs) => { globalThis.chrome = {
+    storage: { local: { get: async () => ({ watchers, agentRuns: runs }) } },
+    tabs: { query: async () => [] },
+    tabGroups: { query: async () => [{ id: 3, title: 'Old' }, { id: 4, title: 'New' }] } }; };
+  const opened = [], said = [];
+  const io = { open: v => opened.push(v), say: t => said.push(t) };
+  mk([{ group: 'New', state: 'met', seen: false, lastChange: 2000 }, { group: 'Old', state: 'met', seen: false, lastChange: 1000 }], []);
+  assert.equal(await openNextNeedsYou(io), 'group=3');
+  mk([], []);
+  assert.equal(await openNextNeedsYou(io), null);
+  assert.deepEqual(opened, ['group=3']);
+  assert.deepEqual(said, ['Nothing needs you']);
 });

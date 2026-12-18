@@ -11,7 +11,7 @@ import { UNTITLED } from './lib/model.js';
 import { ALARM as AGENT_ALARM, refreshRuns, runOfNotification, listRuns, loadAgents, ensureAlarm as ensureAgentAlarm } from './lib/agent-runs.js';
 import { LIVE as AGENT_LIVE, AGENTS_KEY } from './lib/agents.js';
 import { delegateFromMenu, menuItems } from './lib/quick-run.js';
-import { updateBadge, BADGE_KEYS } from './lib/badge.js';
+import { updateBadge, openNextNeedsYou, BADGE_KEYS } from './lib/badge.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
 
@@ -45,6 +45,7 @@ function buildMenus() {
     await chrome.contextMenus.removeAll();
     const add = o => chrome.contextMenus.create(o, () => void chrome.runtime.lastError);
     add({ id: 'open-dashboard', title: 'Open full dashboard', contexts: ['action'] });
+    add({ id: 'open-next-needs-you', title: 'Open next thing that needs me', contexts: ['action'] });
     add({ id: 'watch', title: 'Watch this tab', contexts: PAGE_CONTEXTS });
     add({ id: 'watch:pick', parentId: 'watch', title: 'Pick a part to watch…', contexts: PAGE_CONTEXTS });
     add({ id: 'watch:page', parentId: 'watch', title: 'Any change on the page', contexts: PAGE_CONTEXTS });
@@ -66,11 +67,18 @@ chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'open-dashboard') openDashboard({ windowId: tab?.windowId });
+  else if (info.menuItemId === 'open-next-needs-you') nextNeedsYouNow();
   else if (String(info.menuItemId).startsWith('watch:')) watchFromMenu(info, tab).catch(e => console.error('Watch from the menu failed', e));
   else if (String(info.menuItemId).startsWith('delegate:')) {
     delegateFromMenu(String(info.menuItemId).slice(9), tab, { note, openDashboard }).catch(e => { console.error('Delegate from the menu failed', e); note('Couldn’t start the agent', e?.message || String(e)); });
   }
 });
+
+/** Open the card that has waited longest on you, or say nothing is waiting. */
+function nextNeedsYouNow() {
+  return openNextNeedsYou({ open: view => openDashboard({ view }), say: note })
+    .catch(e => { console.error('Next needs you failed', e); note('Couldn’t open the next card', e?.message || String(e)); });
+}
 
 /** A short Chrome notification from the right-click watch (no buttons). */
 function note(title, message) {
@@ -117,6 +125,7 @@ async function watchFromMenu(info, tab) {
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === 'open-dashboard') openDashboard({ windowId: tab?.windowId });
+  if (command === 'open-next-needs-you') nextNeedsYouNow();
   if (command === 'open-palette') openDashboard({ palette: true, windowId: tab?.windowId });
 });
 
