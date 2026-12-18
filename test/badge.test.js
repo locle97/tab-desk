@@ -1,6 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { updateBadge, countFromStorage, BADGE_COLOR } from '../src/lib/badge.js';
+import { updateBadge, countFromStorage, BADGE_COLOR, badgeState } from '../src/lib/badge.js';
+
+test('badgeState: none -> blue, Tab Desk, 0', () => {
+  assert.deepEqual(badgeState([]), { count: 0, color: '#1a73e8', title: 'Tab Desk' });
+  assert.equal(badgeState([{ group: 'A', watchers: [], runs: [{ status: 'running' }] }]).title, 'Tab Desk');
+});
+test('badgeState: orange for needs_you, blue for changed', () => {
+  assert.equal(badgeState([{ group: 'A', runs: [{ status: 'needs_you' }] }]).color, '#e8710a');
+  const s = badgeState([{ group: 'B', watchers: [{ state: 'met', seen: false }] }]);
+  assert.equal(s.color, '#1a73e8');
+  assert.equal(s.title, 'B: watcher changed');
+});
+test('badgeState: failing CI counts alone and wins red; one line per card', () => {
+  const s = badgeState([
+    { group: 'A', runs: [{ status: 'needs_you' }] },
+    { group: 'B', ci: { state: 'fail' } },
+    { group: 'C', ci: 'pass' },
+  ]);
+  assert.equal(s.count, 2);
+  assert.equal(s.color, '#d93025');
+  assert.equal(s.title, 'A: agent needs you\nB: CI failed');
+});
 
 function fakeChrome(store) {
   const badge = { text: null, color: null };
