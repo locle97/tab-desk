@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { updateBadge, countFromStorage, BADGE_COLOR, badgeState } from '../src/lib/badge.js';
+import { updateBadge, countFromStorage, ciFailingGroups, badgeState } from '../src/lib/badge.js';
 
 test('badgeState: none -> blue, Tab Desk, 0', () => {
   assert.deepEqual(badgeState([]), { count: 0, color: '#1a73e8', title: 'Tab Desk' });
@@ -23,11 +23,13 @@ test('badgeState: failing CI counts alone and wins red; one line per card', () =
   assert.equal(s.title, 'A: agent needs you\nB: CI failed');
 });
 
-function fakeChrome(store) {
-  const badge = { text: null, color: null };
+function fakeChrome(store, tabs = [], groups = []) {
+  const badge = { text: null, color: null, title: null };
   globalThis.chrome = {
     storage: { local: { get: async () => ({ ...store }) } },
-    action: { setBadgeText: async ({ text }) => { badge.text = text; }, setBadgeBackgroundColor: async ({ color }) => { badge.color = color; } },
+    tabs: { query: async () => tabs },
+    tabGroups: { query: async () => groups },
+    action: { setTitle: async ({ title }) => { badge.title = title; }, setBadgeText: async ({ text }) => { badge.text = text; }, setBadgeBackgroundColor: async ({ color }) => { badge.color = color; } },
   };
   return badge;
 }
@@ -41,7 +43,8 @@ test('badge goes 0 -> 1 -> 0', async () => {
   const badge = fakeChrome(store);
   assert.equal(await updateBadge(), 0);
   assert.equal(badge.text, '');
-  assert.equal(badge.color, BADGE_COLOR);
+  assert.equal(badge.color, '#1a73e8');
+  assert.equal(badge.title, 'Tab Desk');
   store.agentRuns = [{ id: 'r1', group: 'A', status: 'needs_you' }];
   assert.equal(await updateBadge(), 1);
   assert.equal(badge.text, '1');
@@ -52,4 +55,27 @@ test('badge goes 0 -> 1 -> 0', async () => {
   assert.equal(await updateBadge(), 1);
   store.watchers = [{ id: 'w', group: 'A', state: 'met', seen: true }];
   assert.equal(await updateBadge(), 0);
+});
+
+const pr = (id, groupId, n, favIconUrl = '') => ({ id, groupId, url: `https://github.com/o/r/pull/${n}`, favIconUrl });
+const FAIL = 'https://github.githubassets.com/favicon-failure.svg';
+
+test('ciFailingGroups: data beats favicon, favicon only without data, ungrouped ignored, once per card', () => {
+  const groups = [{ id: 1, title: 'A' }, { id: 2, title: 'B' }, { id: 3, title: 'C' }];
+  const tabs = [pr(1, 1, 1, FAIL), pr(2, 1, 2), pr(3, 2, 3, FAIL), pr(4, -1, 4, FAIL), pr(5, 3, 5)];
+  const prBadges = { 'o/r#2': { data: { ci: { state: 'fail' } } }, 'o/r#3': { data: { ci: { state: 'pass' } } } };
+  assert.deepEqual([...ciFailingGroups(tabs, groups, prBadges)], ['A']);
+});
+
+test('updateBadge: failing CI paints red and titles the card; orange without it', async () => {
+  const store = { watchers: [], agentRuns: [{ id: 'r', group: 'B', status: 'needs_you' }] };
+  const groups = [{ id: 1, title: 'A' }, { id: 2, title: 'B' }];
+  const badge = fakeChrome(store, [pr(1, 1, 1, FAIL), pr(2, 1, 2, FAIL)], groups);
+  assert.equal(await updateBadge(), 2);
+  assert.equal(badge.color, '#d93025');
+  assert.equal(badge.title, 'B: agent needs you\nA: CI failed');
+  store.prBadges = { 'o/r#1': { data: { ci: { state: 'pass' } } }, 'o/r#2': { data: { ci: { state: 'pass' } } } };
+  assert.equal(await updateBadge(), 1);
+  assert.equal(badge.color, '#e8710a');
+  assert.equal(badge.title, 'B: agent needs you');
 });

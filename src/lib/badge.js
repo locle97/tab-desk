@@ -2,6 +2,8 @@
 import { needsYouCount } from './board.js';
 import { WATCH_KEY } from './watch.js';
 import { RUNS_KEY } from './agents.js';
+import { parsePrUrl, faviconCi } from './pr.js';
+import { UNTITLED } from './model.js';
 
 export const BADGE_COLOR = '#d93025';
 export const COLOR_RED = '#d93025';
@@ -36,22 +38,59 @@ export function badgeState(cards = []) {
   };
 }
 
-export const BADGE_KEYS = [WATCH_KEY, RUNS_KEY];
+export const PR_KEY = 'prBadges';
+export const BADGE_KEYS = [WATCH_KEY, RUNS_KEY, PR_KEY];
+
+/** Group watchers and runs into task cards by group name: Map of group -> { group, watchers, runs }. */
+export function cardsFromStorage(watchers = [], runs = []) {
+  const by = new Map();
+  const card = g => { if (!by.has(g)) by.set(g, { group: g, watchers: [], runs: [] }); return by.get(g); };
+  for (const w of watchers) card(w.group).watchers.push(w);
+  for (const r of runs) card(r.group).runs.push(r);
+  return by;
+}
 
 /** Group watchers and runs into task cards (by group name) and count the ones that need you. */
 export function countFromStorage(watchers = [], runs = []) {
-  const by = new Map();
-  const card = g => { if (!by.has(g)) by.set(g, { watchers: [], runs: [] }); return by.get(g); };
-  for (const w of watchers) card(w.group).watchers.push(w);
-  for (const r of runs) card(r.group).runs.push(r);
-  return needsYouCount([...by.values()]);
+  return needsYouCount([...cardsFromStorage(watchers, runs).values()]);
 }
 
-/** Read the stored watchers and agent runs and set the toolbar badge. Returns the count. */
+/**
+ * Names of cards (tab groups, by title) with a failing PR tab. Stored prBadges data.ci.state wins;
+ * the tab's failure favicon is used only when that entry has no data. Ungrouped tabs are ignored.
+ */
+export function ciFailingGroups(tabs = [], groups = [], prBadges = {}) {
+  const names = new Map((groups || []).map(g => [g.id, g.title || UNTITLED]));
+  const out = new Set();
+  for (const t of tabs || []) {
+    if (t.groupId == null || t.groupId < 0 || !names.has(t.groupId)) continue;
+    const pr = parsePrUrl(t.url || t.pendingUrl);
+    if (!pr) continue;
+    const data = prBadges?.[pr.key]?.data;
+    const state = data ? data.ci?.state : faviconCi(t.favIconUrl);
+    if (state === 'fail') out.add(names.get(t.groupId));
+  }
+  return out;
+}
+
+/** All badge cards: watchers/runs by group, plus `ci: 'fail'` on groups with a failing PR. */
+export function buildCards(watchers, runs, failing = new Set()) {
+  const by = cardsFromStorage(watchers, runs);
+  for (const g of failing) { if (!by.has(g)) by.set(g, { group: g, watchers: [], runs: [] }); by.get(g).ci = 'fail'; }
+  return [...by.values()];
+}
+
+/** Read storage, tabs and tab groups and set the toolbar badge colour, text and hover title. Returns the count. */
 export async function updateBadge() {
-  const got = await chrome.storage.local.get(BADGE_KEYS);
-  const n = countFromStorage(got[WATCH_KEY] || [], got[RUNS_KEY] || []);
-  await chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR });
-  await chrome.action.setBadgeText({ text: n > 0 ? String(n) : '' });
-  return n;
+  const [got, tabs, groups] = await Promise.all([
+    chrome.storage.local.get(BADGE_KEYS),
+    chrome.tabs.query({}).catch(() => []),
+    chrome.tabGroups.query({}).catch(() => []),
+  ]);
+  const failing = ciFailingGroups(tabs, groups, got[PR_KEY] || {});
+  const s = badgeState(buildCards(got[WATCH_KEY] || [], got[RUNS_KEY] || [], failing));
+  await chrome.action.setBadgeBackgroundColor({ color: s.color });
+  await chrome.action.setBadgeText({ text: s.count > 0 ? String(s.count) : '' });
+  await chrome.action.setTitle({ title: s.title });
+  return s.count;
 }
