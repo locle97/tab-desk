@@ -106,12 +106,25 @@ function talk(messages, env) {
   });
 }
 
+// A fake command that runs on Windows too: a node script behind a .cmd shim (Windows) or a shebang (elsewhere).
+function fakeCommand(dir, name, js) {
+  if (process.platform !== 'win32') {
+    const p = join(dir, name);
+    writeFileSync(p, `#!${process.execPath}\n${js}`);
+    chmodSync(p, 0o755);
+    return p;
+  }
+  writeFileSync(join(dir, `${name}.js`), js);
+  const p = join(dir, `${name}.cmd`);
+  writeFileSync(p, `@echo off\r\n"${process.execPath}" "%~dp0${name}.js" %*\r\n`);
+  return p;
+}
+
 test('host end to end with a fake claude: ping, prompt, sign-in error, missing claude', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tabdesk-cc-'));
-  const fake = join(dir, 'claude');
   const seen = join(dir, 'seen.json');
   // Records its arguments, the system prompt file and stdin, then answers like `claude -p --output-format json`.
-  writeFileSync(fake, `#!${process.execPath}
+  const fake = fakeCommand(dir, 'claude', `
 const fs = require('fs');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('9.9.9 (Claude Code)'); process.exit(0); }
@@ -124,7 +137,6 @@ process.stdin.on('data', d => input += d).on('end', () => {
     usage: { input_tokens: 5, output_tokens: 40, cache_read_input_tokens: 600, cache_creation_input_tokens: 2700 }, total_cost_usd: 0.0006, duration_ms: 3100 }));
 });
 `);
-  chmodSync(fake, 0o755);
   const res = await talk([
     { id: 1, type: 'ping' },
     { id: 2, type: 'prompt', model: 'haiku', system: 'Reply with JSON only.', user: 'Title: Page\npurple-otter' },
@@ -182,9 +194,8 @@ test('host gh: only fixed read-only commands, with a checked repository and numb
 
 test('host end to end with a fake gh: pull request, failed run with its log, sign-in error, no gh', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tabdesk-gh-'));
-  const fake = join(dir, 'gh');
   const seen = join(dir, 'seen.txt');
-  writeFileSync(fake, `#!${process.execPath}
+  const fake = fakeCommand(dir, 'gh', `
 const fs = require('fs');
 const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(seen)}, a.join(' ') + '\\n');
@@ -195,7 +206,6 @@ if (a.includes('--log-failed')) { console.log('build\\tTest\\t2026-12-01T10:00:0
 if (a[0] === 'run') { console.log(JSON.stringify({ databaseId: +a[2], status: 'completed', conclusion: 'failure', jobs: [] })); process.exit(0); }
 process.exit(1);
 `);
-  chmodSync(fake, 0o755);
   const res = await talk([
     { id: 1, type: 'gh', kind: 'pr', repo: 'acme/web', number: 7 },
     { id: 2, type: 'gh', kind: 'run', repo: 'acme/web', run: '55' },
@@ -217,6 +227,7 @@ process.exit(1);
 
   const [none] = await talk([{ id: 1, type: 'gh', kind: 'pr', repo: 'acme/web', number: 1 }], { TABDESK_GH: join(dir, 'nope'), PATH: dir + '-empty', HOME: dir + '-empty' });
   // The host also looks in /usr/local/bin, /usr/bin and /opt/homebrew/bin; skip when this machine has gh there.
-  if (['/usr/local/bin/gh', '/usr/bin/gh', '/opt/homebrew/bin/gh'].some(p => existsSync(p))) return;
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  if (['/usr/local/bin/gh', '/usr/bin/gh', '/opt/homebrew/bin/gh', join(pf, 'GitHub CLI', 'gh.exe'), join(pf, 'Git', 'cmd', 'gh.exe')].some(p => existsSync(p))) return;
   assert.equal(none.code, 'no-gh');
 });

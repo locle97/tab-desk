@@ -441,7 +441,7 @@ export function agentArgs({ model, effort, sessionId, resume = false, systemFile
 
 const cut1 = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 /** A path as the person reads it: relative to where the agent works. */
-const relPath = (p, cwd) => { const s = String(p || ''); if (!cwd || !isAbsolute(s)) return s; const r = relative(cwd, s); return r && !r.startsWith('..') ? r : s; };
+const relPath = (p, cwd) => { const s = String(p || ''); if (!cwd || !isAbsolute(s)) return s; const r = relative(cwd, s); return r && !r.startsWith('..') ? r.replace(/\\/g, '/') : s; };
 
 /** One tool call as a step: { kind, text }. */
 export function stepOfTool(name, input = {}, cwd = '') {

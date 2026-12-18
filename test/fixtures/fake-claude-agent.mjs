@@ -8,6 +8,8 @@ import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('9.9.9 (Claude Code)'); process.exit(0); }
+// `node --test` runs every file under test/, this one too; with no claude arguments there is nothing to fake, so stop (it would wait on stdin forever).
+if (!args.includes('-p')) process.exit(0);
 if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ args, cwd: process.cwd() }) + '\n');
 const sid = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];
 let input = '';
