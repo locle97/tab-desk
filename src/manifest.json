@@ -51,6 +51,12 @@
       },
       "description": "Open the Tab Desk side panel"
     },
+    "open-next-needs-you": {
+      "suggested_key": {
+        "default": "Alt+Shift+N"
+      },
+      "description": "Open the next card waiting on you"
+    },
     "open-dashboard": {
       "suggested_key": {
         "default": "Alt+Shift+F"

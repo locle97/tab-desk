@@ -38,8 +38,48 @@ export function badgeState(cards = []) {
   };
 }
 
+const num = v => { const n = typeof v === 'string' ? Date.parse(v) : v; return Number.isFinite(n) && n > 0 ? n : null; };
+const firstNum = (...vs) => { for (const v of vs) { const n = num(v); if (n != null) return n; } return null; };
+
+/** When a counted card started waiting on you (ms), or null if no timestamp is known. Earliest of its counted items. */
+export function waitingSince(card = {}) {
+  const t = [];
+  if (ciFails(card.ci)) t.push(firstNum(card.ciAt, card.ci?.at, card.ci?.since));
+  for (const r of card.runs || []) {
+    if (r.status === 'needs_you' || (r.status === 'done' && !r.seen)) t.push(firstNum(r.status === 'done' ? r.endedAt : null, r.updatedAt, r.endedAt, r.startedAt));
+  }
+  for (const w of card.watchers || []) if (w.state === 'met' && !w.seen) t.push(firstNum(w.lastChange, w.metAt, w.updatedAt));
+  const known = t.filter(x => x != null);
+  return known.length ? Math.min(...known) : null;
+}
+
+/** The counted card (same rules as cardReason) that has waited longest; ties keep list order; unknown times come last. Null if none. */
+export function nextNeedsYou(cards = []) {
+  let best = null, bestT = Infinity;
+  for (const c of cards || []) {
+    if (!c || !cardReason(c)) continue;
+    const t = waitingSince(c) ?? Infinity;
+    if (!best || t < bestT) { best = c; bestT = t; }
+  }
+  return best;
+}
+
 export const PR_KEY = 'prBadges';
 export const BADGE_KEYS = [WATCH_KEY, RUNS_KEY, PR_KEY];
+
+/**
+ * Dashboard view (URL hash) for a card from nextNeedsYou: "agent=<runId>" when an agent run needs you or
+ * finished unseen, else "group=<id>" (id of the open tab group titled card.group), else '' (plain dashboard
+ * when that group is not open). Null when there is no card.
+ */
+export function nextTarget(card, groups = []) {
+  if (!card) return null;
+  const runs = card.runs || [];
+  const run = runs.find(r => r.status === 'needs_you') || runs.find(r => r.status === 'done' && !r.seen);
+  if (run && /^[a-z0-9]+$/.test(String(run.id))) return `agent=${run.id}`;
+  const g = (groups || []).find(x => (x.title || UNTITLED) === card.group);
+  return g ? `group=${g.id}` : '';
+}
 
 /** Group watchers and runs into task cards by group name: Map of group -> { group, watchers, runs }. */
 export function cardsFromStorage(watchers = [], runs = []) {
@@ -78,6 +118,26 @@ export function buildCards(watchers, runs, failing = new Set()) {
   const by = cardsFromStorage(watchers, runs);
   for (const g of failing) { if (!by.has(g)) by.set(g, { group: g, watchers: [], runs: [] }); by.get(g).ci = 'fail'; }
   return [...by.values()];
+}
+
+/** Task cards as the badge sees them, plus the open tab groups: { cards, groups }. */
+export async function loadCards() {
+  const [got, tabs, groups] = await Promise.all([
+    chrome.storage.local.get(BADGE_KEYS),
+    chrome.tabs.query({}).catch(() => []),
+    chrome.tabGroups.query({}).catch(() => []),
+  ]);
+  const failing = ciFailingGroups(tabs, groups, got[PR_KEY] || {});
+  return { cards: buildCards(got[WATCH_KEY] || [], got[RUNS_KEY] || [], failing), groups };
+}
+
+/** Pick the oldest waiting card and open it: open(view) / say(title, message). Returns the view, or null when nothing waits. */
+export async function openNextNeedsYou({ open, say }) {
+  const { cards, groups } = await loadCards();
+  const view = nextTarget(nextNeedsYou(cards), groups);
+  if (view == null) { say('Nothing needs you', 'No card is waiting on you right now.'); return null; }
+  await open(view);
+  return view;
 }
 
 /** Read storage, tabs and tab groups and set the toolbar badge colour, text and hover title. Returns the count. */
