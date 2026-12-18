@@ -5,7 +5,7 @@ A card counts once, however many things on it need you. With nothing waiting, th
 
 Colour: **red** (#d93025) if any counted card has failing CI, else **orange** (#e8710a) if any agent run is `needs_you`, else **blue** (#1a73e8, a watcher changed or an agent finished). Hovering the icon shows a tooltip with one line per counted card, `<group>: <reason>` (reasons: `CI failed`, `agent needs you`, `watcher changed`, `agent finished`). With nothing counted the tooltip is just `Tab Desk`.
 
-Code: `src/lib/badge.js` (`updateBadge`), `src/lib/board.js` (`cardNeedsYou`, `needsYouCount`), wired in `src/background.js`.
+Code: `src/lib/badge.js` (`updateBadge`, `nextNeedsYou`), `src/lib/board.js` (`cardNeedsYou`, `needsYouCount`), wired in `src/background.js`.
 
 ## 1. Load the unpacked extension
 
@@ -147,6 +147,34 @@ Checkout: agent finished
 
 Check: every counted card appears exactly once, with its group name and the right reason; unseen/non-counting items (e.g. a `running` agent) are absent; console `title:` matches the tooltip. Then `await setData([], [])` and hover again: tooltip is just `Tab Desk`.
 
+### Case G: "Next thing that needs me" (Alt+Shift+N and the right-click item)
+
+Both the shortcut and the toolbar icon's right-click menu item **Next thing that needs me** (id `open-next-needs-you`) open the **oldest** waiting card in the dashboard. Age is the earliest of a run's `updatedAt`/`endedAt` or a watcher's `lastChange`; a card with no timestamp sorts last.
+
+Setup needs real tab groups, because the card is opened by its tab group:
+
+1. Start clean: `await setData([], [])`. Close any open dashboard.
+2. Make two tab groups in one window (any tabs): name one `Older` and the other `Newer`.
+3. Make two waiting cards of different ages (older first):
+   ```js
+   const now = Date.now();
+   await setData([], [
+     { id: 'run-old', group: 'Older', status: 'needs_you', updatedAt: now - 2 * 3600e3 },
+     { id: 'run-new', group: 'Newer', status: 'needs_you', updatedAt: now - 5 * 60e3 },
+   ]);
+   ```
+   Expect badge **2**, orange.
+4. Press **Alt+Shift+N**. Expect the dashboard opens on the card `Older` (not `Newer`). Close the dashboard tab.
+5. Right-click the toolbar icon and choose **Next thing that needs me**. Expect the same: the dashboard opens on `Older`.
+6. Swap the ages (`Older` gets `now - 5 * 60e3`, `Newer` gets `now - 2 * 3600e3`) and repeat steps 4 and 5. Expect `Newer` to open first now. This proves it is age, not list order.
+7. Mixed kinds: make `Older` a watcher instead: `await setData([{ id: 'w-o', group: 'Older', state: 'met', seen: false, lastChange: now - 3 * 3600e3 }], [{ id: 'run-new', group: 'Newer', status: 'needs_you', updatedAt: now - 5 * 60e3 }])`. Expect `Older` opens first.
+8. Group closed: close the `Older` tab group, then press Alt+Shift+N. Expect the plain dashboard opens (no crash, no error in the service worker console).
+9. If Alt+Shift+N does nothing, check `chrome://extensions/shortcuts`: Tab Desk's "next thing that needs me" must be bound to Alt+Shift+N (another extension may hold it).
+
+**Nothing waiting:** `await setData([], [])`, close the dashboard, then press Alt+Shift+N and also use the right-click item. Expect a Chrome **notification** from Tab Desk each time saying nothing is waiting, and **no** dashboard opens. (If notifications are off for Chrome in the OS, turn them on, or nothing is visible.)
+
+A seen item must behave the same: `await setData([{ id: 'w', group: 'Older', state: 'met', seen: true }], [])` gives the notification and no dashboard.
+
 ## 4. Extra checks (quick)
 
 - **Counts cards, not items.** All on one card:
@@ -160,6 +188,6 @@ Check: every counted card appears exactly once, with its group name and the righ
 ## 5. Pass / fail
 
 Pass when every "Expect" above matches on the toolbar icon in real Chrome (not just in the console).
-Fail, and report with a screenshot of the toolbar plus the console output, if the number is wrong, a "0" shows, the badge stays after the data is cleared, the colour is wrong (orange for a needs_you agent, red for failing CI and when both happen, blue otherwise), or the tooltip does not list each counted card as `<group>: <reason>`.
+Fail, and report with a screenshot of the toolbar plus the console output, if the number is wrong, a "0" shows, the badge stays after the data is cleared, the colour is wrong (orange for a needs_you agent, red for failing CI and when both happen, blue otherwise), or the tooltip does not list each counted card as `<group>: <reason>`, or Alt+Shift+N / the menu item opens the newer card first, or nothing-waiting opens a dashboard instead of showing a notification.
 
 Automated unit tests cover the same logic without Chrome: `node --test test/badge.test.js`.

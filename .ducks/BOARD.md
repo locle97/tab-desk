@@ -6,7 +6,7 @@ The studio writes this file. Do not edit it. The project brief is in .ducks/BRIE
 
 ## t1: Add a pure nextNeedsYou(cards) rule in src/lib/badge.js that picks the oldest waiting card
 
-- Status: doing
+- Status: done
 - Owner: Builder One
 - Done means: nextNeedsYou returns the counted card (same rules as cardReason) that started waiting earliest, using the met/needs_you/done/CI time on its watcher or run, or null when nothing is counted. Tests in test/badge.test.js cover ordering, ties, missing timestamps and the empty case, and they pass with node --test.
 - Builder One (handoff): I added the pure rule `nextNeedsYou(cards)` to src/lib/badge.js. It returns the counted card that has waited longest, or null when nothing is counted. The 3 new tests in test/badge.test.js pass, along with the 7 existing ones: `node --test test/badge.test.js` shows 10 of 10 passing. I ran only that file, not the whole suite.
@@ -20,6 +20,7 @@ The studio writes this file. Do not edit it. The project brief is in .ducks/BRIE
 - **Missing and tied times:** a card with no usable time sorts last. Ties keep the order of the input list.
 - **Open gap:** `buildCards` does not set `ciAt` yet, so a CI-only card currently counts as having no time. I noted this in .ducks/DECISIONS.md. Whoever wires `nextNeedsYou` into the shortcut or badge click should pass the cards from `buildCards`, and a later job could stamp `ciAt`.
 - **Tests added:** the empty case, an uncounted older card being ignored, ordering across run, watcher and CI cards, ties, and missing timestamps.
+- QA Duck (passed): nextNeedsYou in src/lib/badge.js skips any card where cardReason is empty. For the rest, it picks the card with the earliest waitingSince time. waitingSince takes the earliest of the run, watcher and CI times. A card with no time sorts last, and ties keep list order. It returns null for an empty list, undefined, or when nothing is counted. test/badge.test.js has 3 new tests covering the empty case, ordering, ties and missing timestamps. The full suite passes: 189 of 189 with node --test. buildCards does not set ciAt, so a CI-only card has no time and sorts last. That was disclosed and logged in DECISIONS.md, and the done-means does not require it.
 
 ## t2: Wire an Alt+Shift+N shortcut and a toolbar right-click item that open the next card waiting on you
 
@@ -45,4 +46,7 @@ Worries: the plan is untested against the real `nextNeedsYou` signature and the 
 - Status: doing
 - Owner: Builder One
 - Done means: The existing real-Chrome badge check guide has steps QA can follow to set up two waiting cards of different ages and see that Alt+Shift+N and the right-click item open the older one first. It also checks that the notification shows when nothing is waiting.
+- Builder One (told QA Duck): Case G in docs/qa/badge-chrome-check.md checks Alt+Shift+N and the right-click 'Next thing that needs me' item. It can only pass once the background.js command and menu wiring exists. When I checked, only nextNeedsYou in src/lib/badge.js was in src/.
+- Builder One (handoff): I added "Case G" to docs/qa/badge-chrome-check.md. It covers: two named tab groups (Older, Newer) with two waiting cards of different ages; Alt+Shift+N and the right-click "Next thing that needs me" item both opening the older card; swapped ages, to show order follows age and not list order; a watcher-versus-run mix; the closed-group fallback to the plain dashboard; and the Chrome notification, with no dashboard, when nothing is waiting or everything is seen. I also added the new failure conditions to the pass/fail section and mentioned `nextNeedsYou` in the Code line. I only edited the guide. Of the commands I tried, only `node --test test/badge.test.js` ran (10/10 pass), and it covers the pure rule, not the guide steps. I did not run the guide in real Chrome. I didn't commit, because git commands were blocked in this session. I also couldn't add the DECISIONS.md line I'd planned.
 
+Heads-up for QA/lead: when I checked, src/ had no `open-next-needs-you` handler, command or menu item in background.js. Only `nextNeedsYou` in src/lib/badge.js exists. Case G can only pass once that wiring task lands. I wrote the notification step generically ("says nothing is waiting"), since the exact text isn't defined yet.
