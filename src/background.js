@@ -180,8 +180,17 @@ chrome.notifications.onButtonClicked.addListener((id, index) => {
 
 // Toolbar badge: cards that need you. Set at startup and whenever stored watchers or agent runs change,
 // so answering an agent or opening a changed card lowers it without reloading the extension.
-const refreshBadge = () => updateBadge().catch(e => console.error('Badge failed', e));
+let badgeTimer = null;
+const runBadge = () => updateBadge().catch(e => console.error('Badge failed', e));
+const refreshBadge = () => { clearTimeout(badgeTimer); badgeTimer = setTimeout(runBadge, 200); }; // one short debounce for event bursts
 chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && BADGE_KEYS.some(k => ch[k])) refreshBadge(); });
-chrome.runtime.onStartup.addListener(refreshBadge);
-chrome.runtime.onInstalled.addListener(refreshBadge);
-refreshBadge();
+// Tabs and tab groups decide which card a PR tab belongs to (and its failure favicon).
+chrome.tabs.onCreated.addListener(refreshBadge);
+chrome.tabs.onUpdated.addListener((id, info) => { if ('favIconUrl' in info || 'url' in info || 'groupId' in info) refreshBadge(); });
+chrome.tabs.onRemoved.addListener(refreshBadge);
+chrome.tabGroups.onCreated.addListener(refreshBadge);
+chrome.tabGroups.onUpdated.addListener(refreshBadge);
+chrome.tabGroups.onRemoved.addListener(refreshBadge);
+chrome.runtime.onStartup.addListener(runBadge);
+chrome.runtime.onInstalled.addListener(runBadge);
+runBadge();
