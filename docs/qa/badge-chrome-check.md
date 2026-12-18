@@ -1,7 +1,9 @@
 # Toolbar badge: real-Chrome check
 
-The Tab Desk toolbar icon shows a red badge with the number of **task cards that need you**.
+The Tab Desk toolbar icon shows a badge with the number of **task cards that need you**.
 A card counts once, however many things on it need you. With nothing waiting, the badge is empty (no "0").
+
+Colour: **red** (#d93025) if any counted card has failing CI, else **orange** (#e8710a) if any agent run is `needs_you`, else **blue** (#1a73e8, a watcher changed or an agent finished). Hovering the icon shows a tooltip with one line per counted card, `<group>: <reason>` (reasons: `CI failed`, `agent needs you`, `watcher changed`, `agent finished`). With nothing counted the tooltip is just `Tab Desk`.
 
 Code: `src/lib/badge.js` (`updateBadge`), `src/lib/board.js` (`cardNeedsYou`, `needsYouCount`), wired in `src/background.js`.
 
@@ -29,17 +31,18 @@ async function setData(watchers, agentRuns) {
   await new Promise(r => setTimeout(r, 300)); // storage change -> badge refresh
   const text = await chrome.action.getBadgeText({});
   const color = await chrome.action.getBadgeBackgroundColor({});
-  console.log('badge text:', JSON.stringify(text), 'color:', color);
+  const title = await chrome.action.getTitle({});
+  console.log('badge text:', JSON.stringify(text), 'color:', color, 'title:', JSON.stringify(title));
 }
 ```
 
-`getBadgeText` is only for reading the value back. Always also look at the real toolbar icon, which is the point of this check.
+`getBadgeText`, `getBadgeBackgroundColor` and `getTitle` are only for reading the value back. Always also look at the real toolbar icon, which is the point of this check.
 
 To go back to a clean state at any point: `await setData([], [])`.
 
 Note: this overwrites any real watchers and runs in the profile. Use a throwaway Chrome profile, or save the originals first with `const saved = await chrome.storage.local.get(['watchers','agentRuns'])` and restore with `await chrome.storage.local.set(saved)`.
 
-## 3. The four cases
+## 3. The cases
 
 Run each case on its own. Start each from the clean state (`await setData([], [])`).
 
@@ -49,7 +52,7 @@ Run each case on its own. Start each from the clean state (`await setData([], []
 await setData([], [{ id: 'run-a', group: 'Docs site', status: 'needs_you' }]);
 ```
 
-Expect: toolbar badge **1**, white number on a red (#d93025) background. Console prints `badge text: "1"`.
+Expect: toolbar badge **1**, white number on an **orange** (#e8710a) background (console colour `[232, 113, 10, 255]`). Console prints `badge text: "1"`. Hover tooltip: `Docs site: agent needs you`.
 
 ### Case B: a watcher is met and unseen
 
@@ -57,7 +60,7 @@ Expect: toolbar badge **1**, white number on a red (#d93025) background. Console
 await setData([{ id: 'w-b', group: 'Payments', state: 'met', seen: false }], []);
 ```
 
-Expect: badge **1**, red. Console prints `"1"`.
+Expect: badge **1**, **blue** (#1a73e8). Console prints `"1"`. Hover tooltip: `Payments: watcher changed`.
 
 Then check it clears once seen:
 
@@ -65,7 +68,7 @@ Then check it clears once seen:
 await setData([{ id: 'w-b', group: 'Payments', state: 'met', seen: true }], []);
 ```
 
-Expect: badge **empty** (no number).
+Expect: badge **empty** (no number), tooltip back to `Tab Desk`.
 
 ### Case C: an agent run finished and is unseen
 
@@ -73,7 +76,7 @@ Expect: badge **empty** (no number).
 await setData([], [{ id: 'run-c', group: 'Checkout', status: 'done', seen: false }]);
 ```
 
-Expect: badge **1**, red. Console prints `"1"`.
+Expect: badge **1**, **blue**. Console prints `"1"`. Hover tooltip: `Checkout: agent finished`.
 
 Then check it clears once seen:
 
@@ -89,7 +92,7 @@ Expect: badge **empty**.
 await setData([], []);
 ```
 
-Expect: **no badge text at all**, just the plain icon. Console prints `badge text: ""`. A "0" on the icon is a failure.
+Expect: **no badge text at all**, just the plain icon, tooltip `Tab Desk`. Console prints `badge text: ""`. A "0" on the icon is a failure.
 
 Also try items that must not count, in one go:
 
@@ -102,19 +105,61 @@ await setData(
 
 Expect: badge **empty**. (A watcher that is still running, a met watcher you have seen, a running agent and a finished-and-seen agent do not need you.)
 
+### Case E: CI fails on a grouped PR tab (red), and red wins
+
+CI comes from a **real Chrome tab group**, not from the helper above. A card's name is its tab group's title, and a PR tab in the group is matched to the cached PR data in `storage.local` key `prBadges`, entry `<owner/repo lowercase>#<number>`, field `data.ci.state`.
+
+1. Start clean: `await setData([], [])`.
+2. Open a GitHub PR tab, e.g. `https://github.com/octo/demo/pull/7`. Group it (right-click the tab → **Add tab to new group**) and name the group `Release`.
+3. Fake a failing CI result for that PR:
+   ```js
+   await chrome.storage.local.set({ prBadges: { 'octo/demo#7': { data: { ci: { state: 'fail' } } } } });
+   await new Promise(r => setTimeout(r, 800)); // tab/prBadges events are debounced
+   console.log(await chrome.action.getBadgeText({}), await chrome.action.getBadgeBackgroundColor({}), await chrome.action.getTitle({}));
+   ```
+   Expect: badge **1**, **red** (#d93025, `[217, 48, 37, 255]`). Hover tooltip: `Release: CI failed`.
+4. Red wins. Add an agent that needs you on a **different** card, and a changed watcher on a third:
+   ```js
+   await setData([{ id: 'w-f', group: 'Payments', state: 'met', seen: false }], [{ id: 'run-f', group: 'Docs site', status: 'needs_you' }]);
+   ```
+   Expect: badge **3**, still **red** (not orange or blue). Tooltip has three lines, in any order: `Release: CI failed`, `Docs site: agent needs you`, `Payments: watcher changed`.
+5. Same card: put the `needs_you` run on group `Release` too (`group: 'Release'`). Expect the card counts once, tooltip line for `Release` shows `CI failed`, badge stays red.
+6. Clear: `await chrome.storage.local.remove('prBadges'); await setData([], [])`. Expect badge **empty**, tooltip `Tab Desk`. Ungroup or close the PR tab when done.
+
+If the PR tab is not in a titled group, or its repo/number does not match the `prBadges` key, it must **not** count. Check by renaming the group to something else and confirming the card name in the tooltip follows.
+
+### Case F: hover tooltip lists each counted card
+
+```js
+await setData(
+  [{ id: 'w1', group: 'Payments', state: 'met', seen: false }],
+  [{ id: 'r1', group: 'Docs site', status: 'needs_you' }, { id: 'r2', group: 'Checkout', status: 'done', seen: false }]
+);
+```
+
+Expect: badge **3**, **orange** (an agent needs you, no CI failure). Move the mouse over the toolbar icon and wait about a second. The real tooltip shows one line per counted card, each as `<group>: <reason>`:
+
+```
+Payments: watcher changed
+Docs site: agent needs you
+Checkout: agent finished
+```
+
+Check: every counted card appears exactly once, with its group name and the right reason; unseen/non-counting items (e.g. a `running` agent) are absent; console `title:` matches the tooltip. Then `await setData([], [])` and hover again: tooltip is just `Tab Desk`.
+
 ## 4. Extra checks (quick)
 
 - **Counts cards, not items.** All on one card:
   ```js
   await setData([{ id: 'w', group: 'Same', state: 'met', seen: false }], [{ id: 'r', group: 'Same', status: 'needs_you' }]);
   ```
-  Expect **1**, not 2. Then put the two on different groups (`group: 'One'` and `group: 'Two'`). Expect **2**.
+  Expect **1**, not 2 (orange: an agent needs you). Then put the two on different groups (`group: 'One'` and `group: 'Two'`). Expect **2**.
 - **Updates live.** Switching between the cases above without reloading the extension changes the badge each time.
 - **Survives a restart.** Set Case A, then quit and reopen Chrome (or click reload on `chrome://extensions`). The badge shows **1** again after the service worker starts.
 
 ## 5. Pass / fail
 
 Pass when every "Expect" above matches on the toolbar icon in real Chrome (not just in the console).
-Fail, and report with a screenshot of the toolbar plus the console output, if the number is wrong, a "0" shows, the badge stays after the data is cleared, or the colour is not red.
+Fail, and report with a screenshot of the toolbar plus the console output, if the number is wrong, a "0" shows, the badge stays after the data is cleared, the colour is wrong (orange for a needs_you agent, red for failing CI and when both happen, blue otherwise), or the tooltip does not list each counted card as `<group>: <reason>`.
 
 Automated unit tests cover the same logic without Chrome: `node --test test/badge.test.js`.
