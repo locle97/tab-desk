@@ -38,6 +38,32 @@ export function badgeState(cards = []) {
   };
 }
 
+const num = v => { const n = typeof v === 'string' ? Date.parse(v) : v; return Number.isFinite(n) && n > 0 ? n : null; };
+const firstNum = (...vs) => { for (const v of vs) { const n = num(v); if (n != null) return n; } return null; };
+
+/** When a counted card started waiting on you (ms), or null if no timestamp is known. Earliest of its counted items. */
+export function waitingSince(card = {}) {
+  const t = [];
+  if (ciFails(card.ci)) t.push(firstNum(card.ciAt, card.ci?.at, card.ci?.since));
+  for (const r of card.runs || []) {
+    if (r.status === 'needs_you' || (r.status === 'done' && !r.seen)) t.push(firstNum(r.status === 'done' ? r.endedAt : null, r.updatedAt, r.endedAt, r.startedAt));
+  }
+  for (const w of card.watchers || []) if (w.state === 'met' && !w.seen) t.push(firstNum(w.lastChange, w.metAt, w.updatedAt));
+  const known = t.filter(x => x != null);
+  return known.length ? Math.min(...known) : null;
+}
+
+/** The counted card (same rules as cardReason) that has waited longest; ties keep list order; unknown times come last. Null if none. */
+export function nextNeedsYou(cards = []) {
+  let best = null, bestT = Infinity;
+  for (const c of cards || []) {
+    if (!c || !cardReason(c)) continue;
+    const t = waitingSince(c) ?? Infinity;
+    if (!best || t < bestT) { best = c; bestT = t; }
+  }
+  return best;
+}
+
 export const PR_KEY = 'prBadges';
 export const BADGE_KEYS = [WATCH_KEY, RUNS_KEY, PR_KEY];
 

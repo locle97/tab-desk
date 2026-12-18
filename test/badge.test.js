@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { updateBadge, countFromStorage, ciFailingGroups, badgeState } from '../src/lib/badge.js';
+import { updateBadge, countFromStorage, ciFailingGroups, badgeState, nextNeedsYou } from '../src/lib/badge.js';
 
 test('badgeState: none -> blue, Tab Desk, 0', () => {
   assert.deepEqual(badgeState([]), { count: 0, color: '#1a73e8', title: 'Tab Desk' });
@@ -78,4 +78,28 @@ test('updateBadge: failing CI paints red and titles the card; orange without it'
   assert.equal(await updateBadge(), 1);
   assert.equal(badge.color, '#e8710a');
   assert.equal(badge.title, 'B: agent needs you');
+});
+
+test('nextNeedsYou: empty and nothing counted -> null', () => {
+  assert.equal(nextNeedsYou([]), null);
+  assert.equal(nextNeedsYou(undefined), null);
+  assert.equal(nextNeedsYou([{ group: 'A', runs: [{ status: 'running', updatedAt: 1 }] }, { group: 'B', watchers: [{ state: 'met', seen: true, lastChange: 1 }] }]), null);
+});
+test('nextNeedsYou: oldest counted card wins, uncounted older ones ignored', () => {
+  const a = { group: 'A', runs: [{ status: 'needs_you', updatedAt: 300 }] };
+  const b = { group: 'B', watchers: [{ state: 'met', seen: false, lastChange: 200 }] };
+  const c = { group: 'C', runs: [{ status: 'done', seen: false, endedAt: 250 }] };
+  const d = { group: 'D', runs: [{ status: 'done', seen: true, endedAt: 1 }] };
+  assert.equal(nextNeedsYou([a, d, c, b]), b);
+  assert.equal(nextNeedsYou([a, c]), c);
+  assert.equal(nextNeedsYou([{ group: 'E', ci: 'fail', ciAt: 100 }, a, b]).group, 'E');
+});
+test('nextNeedsYou: ties keep list order; missing timestamps come last', () => {
+  const a = { group: 'A', runs: [{ status: 'needs_you', updatedAt: 5 }] };
+  const b = { group: 'B', runs: [{ status: 'needs_you', updatedAt: 5 }] };
+  assert.equal(nextNeedsYou([a, b]), a);
+  assert.equal(nextNeedsYou([b, a]), b);
+  const none = { group: 'N', runs: [{ status: 'needs_you' }] };
+  assert.equal(nextNeedsYou([none, a]), a);
+  assert.equal(nextNeedsYou([none, { group: 'M', ci: 'fail' }]), none);
 });
