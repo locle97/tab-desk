@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  cleanAgent, cleanAgents, DEFAULT_AGENTS, buildSystem, buildTask, contextLines, newRunId, mergeState, trimRuns, terminalCommand, runMeta, chipText, notification, MAX_RUNS, runsOfGroup, groupChipText, folderBusy,
+  cleanAgent, cleanAgents, DEFAULT_AGENTS, buildTask, contextLines, newRunId, mergeState, trimRuns, terminalCommand, runMeta, chipText, notification, MAX_RUNS, runsOfGroup, groupChipText, folderBusy,
 } from '../src/lib/agents.js';
 
 test('agents: nothing saved gives the starter agents; an empty list stays empty; bad values are cleaned', () => {
@@ -17,16 +17,6 @@ test('agents: nothing saved gives the starter agents; an empty list stays empty;
   const two = cleanAgents([{ name: 'A' }, { name: 'a' }, { name: '' }, { name: 'B', id: 'x' }, { name: 'C', id: 'x' }]);
   assert.deepEqual(two.map(x => x.name), ['A', 'B', 'C'], 'names are unique (case-insensitive), nameless ones dropped');
   assert.notEqual(two[1].id, two[2].id, 'ids are unique');
-});
-
-test('the system prompt carries the agent’s words, its permission rule and the NEEDS YOU rule', () => {
-  const s = buildSystem(cleanAgent({ name: 'CI fixer', instructions: 'Fix CI.', level: 'push' }));
-  assert.match(s, /“CI fixer”/);
-  assert.match(s, /Fix CI\./);
-  assert.match(s, /Never push to main or master/);
-  assert.match(s, /NEEDS YOU:/);
-  assert.match(buildSystem(cleanAgent({ name: 'R', level: 'read' })), /can’t edit files or push/);
-  assert.match(buildSystem(cleanAgent({ name: 'E', level: 'edit' })), /can’t push/);
 });
 
 test('the prompt is the task, then the task’s addresses (not page text)', () => {

@@ -1274,6 +1274,8 @@ body.panel .b-detail { width: 100%; border-left: 0; padding: 14px 14px 18px; }
 .board.cols .b-tmarks .prb-p { padding: 0 4px; }
 .board.cols .b-tmarks .prb .sq, .board.cols .b-tmarks .prb .cm span, .board.cols .b-more-row .prb .num { display: none; }
 /* ---------- Settings › Agent guide (guide-ui.js) ---------- */
+#gdAll { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; }
+.gd-missing { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 .gd-tabs { display: grid; gap: 6px; }
 .gd-tab { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.4fr) 28px; gap: 6px; align-items: center; }
 .gd-tab input, .gd-mem input, .gd-add input { width: 100%; min-width: 0; font: inherit; font-size: 13px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
@@ -1286,7 +1288,9 @@ body.panel .b-detail { width: 100%; border-left: 0; padding: 14px 14px 18px; }
 .gd-add { display: flex; gap: 8px; margin-top: 4px; }
 .gd-preview { margin-top: 18px; }
 .gd-preview summary { font-size: 13px; color: var(--muted); cursor: pointer; }
-.gd-preview pre { max-height: 320px; overflow: auto; margin: 8px 0 0; padding: 12px; border-radius: 9px; background: var(--surface-2); font-family: var(--font-mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gd-part { margin-top: 10px; border-radius: 9px; background: var(--surface-2); overflow: hidden; }
+.gd-part header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 10px 12px 0; font-size: 13px; }
+.gd-part pre { margin: 0; padding: 8px 12px 12px; font-family: var(--font-mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .wk-guide { flex: none; margin-left: auto; font-size: 12.5px; }
 .b-about { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 560px) { .gd-tab { grid-template-columns: minmax(0, 1fr) 28px; } .gd-tab [data-f="about"] { grid-column: 1; grid-row: 2; } }

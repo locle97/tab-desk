@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newItem, newTodo, findItem, forgetItems, parseTodo, mentionAt, matchAgents, syncItem, planQueue, waitReason, teamTask, teamState, toCheck, progressOf, FORGET_MS, START_LIMIT_MS } from '../src/lib/work.js';
-import { finishOf, buildSystem, notification, cleanAgents } from '../src/lib/agents.js';
+import { finishOf, notification, cleanAgents } from '../src/lib/agents.js';
 
 const agents = [{ id: 'ci', name: 'CI fixer', level: 'push' }, { id: 'pr', name: 'PR', level: 'push' }, { id: 'baby', name: 'PR babysitter', level: 'push' }, { id: 'inv', name: 'Investigator', level: 'read' }];
 const item = (id, todos, o = {}) => ({ ...newItem(id), id, ...o, todos: todos.map((t, i) => ({ ...newTodo(t), id: `${id}${i}`, queuedAt: i + 1, folder: '/code/app', ...t })) });
@@ -111,11 +111,9 @@ test('finishOf reads the note and the reason it is not done, with or without Mar
   assert.match(notification({ name: 'CI fixer', group: 'X', status: 'done', result: 'NOT DONE: no key' }).title, /couldn’t finish/);
 });
 
-test('team rules only go to agents on a to-do; the starters include a Deployer that asks first', () => {
+test('the starters include a Deployer that asks first', () => {
   const a = cleanAgents(null).find(x => x.id === 'deployer');
   assert.match(a.instructions, /needs the person’s yes/);
-  assert.match(buildSystem(a, { team: true }), /NOTE FOR THE TEAM/);
-  assert.doesNotMatch(buildSystem(a), /NOTE FOR THE TEAM/);
 });
 
 test('teamState and progress', () => {

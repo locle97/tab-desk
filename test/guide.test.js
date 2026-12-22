@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanGuide, matchesTab, aboutUrl, explainItems, factsOf, withoutFacts, addFacts, editFacts, guideText, MAX_MEMORY, MEMORY_BUDGET } from '../src/lib/guide.js';
-import { buildSystem, contextLines, finishOf, cleanAgents, notification } from '../src/lib/agents.js';
+import { cleanGuide, matchesTab, aboutUrl, explainItems, factsOf, withoutFacts, addFacts, editFacts, buildSystem, systemParts, spoken, missingSignals, DEFAULT_INSTRUCTIONS, MAX_GUIDE, MAX_MEMORY, MEMORY_BUDGET } from '../src/lib/guide.js';
+import { contextLines, finishOf, notification } from '../src/lib/agents.js';
 
-const guide = cleanGuide({ instructions: ' Use English. ', tabs: [{ pattern: 'github.com', about: 'Code' }, { pattern: 'github.com/acme/api', about: 'The payments API' }, { pattern: 'x.com', about: ' ' }], projects: { '~/code/app/': 'Our app.', '~/empty': '' } });
+const guide = cleanGuide({ v: 2, instructions: ' Use English. ', tabs: [{ pattern: 'github.com', about: 'Code' }, { pattern: 'github.com/acme/api', about: 'The payments API' }, { pattern: 'x.com', about: ' ' }], projects: { '~/code/app/': 'Our app.', '~/empty': '' } });
 
 test('the guide is cleaned: rules without words and empty projects go, folders lose a trailing slash', () => {
   assert.equal(guide.instructions, 'Use English.');
   assert.equal(guide.tabs.length, 2);
   assert.deepEqual(guide.projects, { '~/code/app': 'Our app.' });
-  assert.deepEqual(cleanGuide(undefined), { instructions: '', tabs: [], projects: {} });
+  assert.deepEqual(cleanGuide(undefined), { v: 2, instructions: DEFAULT_INSTRUCTIONS, tabs: [], projects: {} });
 });
 
 test('an address covers its site or everything under it; the most exact rule wins', () => {
@@ -49,14 +49,27 @@ test('memory: a repeated fact becomes the newest, the oldest go when full, edits
   assert.deepEqual(e.map(f => f.text), ['Two, fixed.', 'Three.']);
 });
 
-test('the system prompt holds the guide before the agent’s own instructions; memory keeps to its room', () => {
-  const memory = addFacts([], ['Old.', 'New.'], 'A');
-  const g = guideText(guide, { folder: '~/code/app/', memory });
-  const s = buildSystem(cleanAgents()[0], { guide: g });
-  assert.match(s, /Use English\.[\s\S]*github\.com\/acme\/api: The payments API[\s\S]*The project \(app\)\nOur app\.[\s\S]*- New\.\n- Old\.[\s\S]*REMEMBER:[\s\S]*# Your instructions/);
-  assert.doesNotMatch(guideText(guide, { folder: '~/code/app', memory, room: 8 }), /Old\./);
-  assert.doesNotMatch(guideText(guide, { folder: '~/other' }), /Our app/);
+test('the instructions start as the default; older ones move into its rules section; emptied ones stay empty', () => {
+  assert.ok(DEFAULT_INSTRUCTIONS.length < MAX_GUIDE / 2);
+  assert.deepEqual(missingSignals(DEFAULT_INSTRUCTIONS), []);
+  assert.doesNotMatch(spoken(DEFAULT_INSTRUCTIONS), /^\/\/|\n\/\//);
+  const old = cleanGuide({ instructions: 'Costs $1 & up.' });
+  assert.match(old.instructions, /# My words and rules\nCosts \$1 & up\.\n\n# How to work/);
+  assert.deepEqual(cleanGuide(old), old, 'only once');
+  assert.equal(cleanGuide({ v: 2, instructions: ' ' }).instructions, '');
+  assert.equal(spoken('A\n  // note\nsee https://x.dev // y\n//z'), 'A\nsee https://x.dev // y');
+  assert.deepEqual(missingSignals('// NOT DONE:\nNEEDS YOU: REMEMBER: NOTE FOR THE TEAM:').map(s => s.word), ['NOT DONE:']);
+});
+
+test('the system prompt is only the guide and the agent’s own instructions; memory keeps to its room', () => {
+  const memory = addFacts([], ['Old.', 'New.'], 'A'), a = { name: 'Fixer', instructions: 'Fix CI.' };
+  assert.equal(buildSystem(a, guide, { folder: '~/code/app/', memory }), [
+    'Use English.', '', '# What my tabs are for', '- github.com: Code', '- github.com/acme/api: The payments API', '', '# The project: app', 'Our app.', '',
+    '# What earlier agents remember about this project (newest first)', '- New.', '- Old.', '', '# Your job: Fixer', 'Fix CI.',
+  ].join('\n'));
+  assert.doesNotMatch(buildSystem(a, guide, { folder: '~/code/app', memory, room: 8 }), /Old\./);
+  assert.doesNotMatch(buildSystem(a, guide, { folder: '~/other' }), /Our app|remember/);
   const many = addFacts([], Array.from({ length: 60 }, (_, i) => `${i} ${'x'.repeat(280)}`));
-  assert.ok(guideText(null, { folder: 'a', memory: many }).length < MEMORY_BUDGET + 1000);
-  assert.equal(guideText(cleanGuide(null)), '');
+  assert.ok(buildSystem(a, null, { folder: 'a', memory: many }).length < MEMORY_BUDGET + 200);
+  assert.deepEqual(systemParts({ name: 'A' }, cleanGuide({ v: 2 })), []);
 });

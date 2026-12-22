@@ -1,10 +1,9 @@
-// Settings › Agent guide: what every agent reads besides its own instructions. Your instructions for all
+// Settings › Agent guide: the system prompt your agents share, all of it yours to edit. Your instructions for all
 // of them, what your tabs are for, and each project's context and memory. Rules: lib/guide.js.
 
-import { GUIDE_KEY, MAX_GUIDE, MAX_CONTEXT, MAX_TAB_RULES, MAX_PATTERN, MAX_ABOUT, MAX_FACT, cleanGuide, projectKey, projectName, matchesTab, aboutUrl, siteOf, guideText, editFacts } from './lib/guide.js';
+import { GUIDE_KEY, MAX_GUIDE, MAX_CONTEXT, MAX_TAB_RULES, MAX_PATTERN, MAX_ABOUT, MAX_FACT, cleanGuide, projectKey, projectName, matchesTab, aboutUrl, siteOf, editFacts, systemParts, missingSignals, DEFAULT_INSTRUCTIONS } from './lib/guide.js';
 import { loadGuide, loadMemory } from './lib/guide-store.js';
 import { compilePattern } from './lib/ai-core.js';
-import { buildSystem } from './lib/agents.js';
 
 let guide = cleanGuide(null);
 /** Keep the guide at hand for the cards. */
@@ -23,8 +22,10 @@ export const guideIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentCo
 
 export function guidePanelHtml() {
   return `<h3 class="first">Agent guide</h3>
-    <p class="ai-muted ai-small">Every agent reads this before its own instructions. Changes count from the next time an agent starts.</p>
-    <label class="ai-field"><span>Instructions for every agent</span><textarea id="gdAll" rows="6" maxlength="${MAX_GUIDE}" placeholder="How you work, what your words mean, and what agents must always do. For example:&#10;A “story” is a Jira ticket. “Staging” is where we test before release.&#10;Write commit messages in English. Ask before you change the database."></textarea></label>
+    <p class="ai-muted ai-small">This is the system prompt every agent gets. Tab Desk adds only a note on where the agent works. Changes count from the next time an agent starts.</p>
+    <label class="ai-field"><span>Instructions for every agent</span><textarea id="gdAll" rows="18" maxlength="${MAX_GUIDE}" spellcheck="false"></textarea></label>
+    <ul class="gd-missing" id="gdMissing" hidden></ul>
+    <div class="wp-foot"><button class="link ai-small" id="gdReset" type="button">Go back to the default</button></div>
     <h3>What your tabs are for</h3>
     <p class="ai-muted ai-small">An agent gets the address of every tab on its card. Say what each site is, and it knows which one to use for what.</p>
     <div class="gd-tabs" id="gdTabs"></div>
@@ -34,7 +35,10 @@ export function guidePanelHtml() {
     <label class="ai-field gd-project"><span>Project</span><select id="gdProject"></select></label>
     <label class="ai-field" id="gdNewBox" hidden><span>Folder on this computer</span><input type="text" id="gdNew" spellcheck="false" maxlength="500" placeholder="~/code/app"></label>
     <div id="gdProjectBox"></div>
-    <details class="gd-preview"><summary>See what an agent reads</summary><pre id="gdPreview" tabindex="0"></pre></details>`;
+    <details class="gd-preview"><summary>See what an agent reads</summary>
+      <p class="ai-muted ai-small">Claude Code gets this on top of its own system prompt, then a note on where it works (folder, branch, not losing your changes there), and then its to-do with the card’s tabs and links.</p>
+      <label class="ai-field gd-project"><span>As read by</span><select id="gdAs"></select></label>
+      <div id="gdPreview"></div></details>`;
 }
 
 /** What Settings needs to open: the guide, the memory, and every folder agents know. */
@@ -49,14 +53,26 @@ export function wireGuide(box, { guide: saved, memory, folders }, { esc, toast, 
   const $ = id => box.querySelector('#' + id);
   const NEW = '\n';
   let dirty = false;
-  const g = { instructions: saved.instructions, tabs: saved.tabs.map(t => ({ ...t })), projects: { ...saved.projects } };
+  const g = { v: saved.v, instructions: saved.instructions, tabs: saved.tabs.map(t => ({ ...t })), projects: { ...saved.projects } };
   const list = [...new Set([projectKey(project), ...folders, ...agents.map(a => projectKey(a.folder))].filter(Boolean))];
   let sel = projectKey(project) || list[0] || NEW;
   const changes = {}; // folder → { edits, removed, added }
   const changeOf = k => (changes[k] ||= { edits: {}, removed: [], added: [] });
 
   $('gdAll').value = g.instructions;
-  $('gdAll').oninput = e => { g.instructions = e.target.value; dirty = true; };
+  const checkAll = () => {
+    const gone = missingSignals(g.instructions);
+    $('gdMissing').innerHTML = `<li>Your instructions no longer ask for ${gone.length > 1 ? 'these lines' : 'this line'}, which Tab Desk acts on:</li>${gone.map(s => `<li><b>${esc(s.word)}</b> ${esc(s.does)}</li>`).join('')}`;
+    $('gdMissing').hidden = !gone.length;
+    $('gdReset').hidden = g.instructions.trim() === DEFAULT_INSTRUCTIONS;
+  };
+  $('gdAll').oninput = e => { g.instructions = e.target.value; dirty = true; checkAll(); };
+  $('gdReset').onclick = () => {
+    const mine = g.instructions;
+    $('gdAll').value = g.instructions = DEFAULT_INSTRUCTIONS; dirty = true; checkAll();
+    toast('The default instructions are back.', () => { $('gdAll').value = g.instructions = mine; checkAll(); });
+  };
+  checkAll();
 
   /* What tabs are for. */
   const tabsEl = $('gdTabs');
@@ -125,9 +141,15 @@ export function wireGuide(box, { guide: saved, memory, folders }, { esc, toast, 
   const preview = () => {
     if (!pre.open) return;
     const folder = sel === NEW ? '' : sel;
-    const a = agents[0] || { name: 'Agent', instructions: '', level: 'edit' };
-    $('gdPreview').textContent = buildSystem(a, { team: true, guide: guideText(cleanGuide(g), { folder, memory: facts(folder) }) });
+    const a = agents[+$('gdAs').value] || { name: 'Agent', instructions: '', level: 'edit' };
+    const FROM = {
+      all: 'Instructions for every agent', tabs: 'What your tabs are for', project: `What agents should know about ${projectName(folder)}`,
+      memory: 'What agents remember', agent: `${a.name}’s own instructions`,
+    };
+    $('gdPreview').innerHTML = systemParts(a, cleanGuide(g), { folder, memory: facts(folder) }).map(p => `<section class="gd-part"><header><b>${esc(FROM[p.from])}</b>${p.from === 'agent' ? '<button class="link ai-small" data-goagents type="button">Edit in Agents</button>' : ''}</header><pre>${esc(p.text)}</pre></section>`).join('') || '<p class="ai-muted ai-small">Nothing. Agents start with only their to-do.</p>';
   };
+  $('gdAs').innerHTML = agents.map((a, i) => `<option value="${i}">${esc(a.name)}</option>`).join('') || '<option>Any agent</option>';
+  $('gdPreview').onclick = e => { if (e.target.closest('[data-goagents]')) box.querySelector('#setTab-agents').click(); };
   pre.addEventListener('toggle', preview);
   box.querySelector('#setPanel-guide').addEventListener('input', preview);
   box.querySelector('#setPanel-guide').addEventListener('click', () => setTimeout(preview));

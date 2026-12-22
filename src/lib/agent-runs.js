@@ -6,11 +6,11 @@
 
 import * as AI from './ai.js';
 import {
-  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, cleanAgents, folderBusy, buildSystem, buildTask, newRunId, mergeState, trimRuns, notification,
+  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, cleanAgents, folderBusy, buildTask, newRunId, mergeState, trimRuns, notification,
 } from './agents.js';
 
 import { loadGuide, loadMemory, learnFrom } from './guide-store.js';
-import { explainItems, guideText, projectKey } from './guide.js';
+import { explainItems, buildSystem, projectKey } from './guide.js';
 
 export const ALARM = 'agents';
 const HELPER_ROOM = 38000; // the helper takes 40,000 characters of instructions and task together
@@ -65,7 +65,7 @@ export async function startRun(o) {
   const [guide, memory] = await Promise.all([loadGuide(), loadMemory()]);
   const task = o.prompt || buildTask(o.task, { group: o.group, items: explainItems(guide, o.items, o.task) });
   // Memory gets what the rest leaves free, so a long guide never keeps an agent from starting.
-  const system = room => buildSystem(a, { team: !!o.prompt, guide: guideText(guide, { folder: o.folder, memory: memory[projectKey(o.folder)] || [], room }) });
+  const system = room => buildSystem(a, guide, { folder: o.folder, memory: memory[projectKey(o.folder)] || [], room });
   const reply = await ask({ type: 'agent-start', run: {
     id, folder: o.folder, model: o.model || a.model, effort, level: a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
     system: system(HELPER_ROOM - system(0).length - task.length), task, minutes: a.minutes, usd: a.usd, name: a.name,
