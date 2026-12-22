@@ -2,7 +2,7 @@
 // background page starts them (pump), so nothing starts twice. Rules and shapes: work.js.
 
 import {
-  ITEMS_KEY, LINKS_KEY, MAX_TODOS, MAX_GOAL, MAX_TEXT, newItem, newTodo, findItem, forgetItems, syncItem, planQueue, teamTask, BUSY_STATES,
+  ITEMS_KEY, LINKS_KEY, MAX_TODOS, MAX_TEXT, newItem, newTodo, findItem, forgetItems, syncItem, planQueue, teamTask, BUSY_STATES,
 } from './work.js';
 import { AGENTS_KEY, RUNS_KEY, FOLDERS_KEY } from './agents.js';
 import { startRun, listRuns, loadAgents, loadFolders, renameRuns } from './agent-runs.js';
@@ -55,7 +55,6 @@ export async function updateItem(group, fn) {
 const patch = (item, id, p) => ({ ...item, todos: item.todos.map(t => (t.id === id ? { ...t, ...(typeof p === 'function' ? p(t) : p) } : t)) });
 const patchById = (itemId, todoId, p) => edit(items => (items[itemId] ? { ...items, [itemId]: { ...patch(items[itemId], todoId, p), updated: Date.now() } } : items));
 
-export const setGoal = (group, goal) => updateItem(group, i => ({ ...i, goal: String(goal).trim().slice(0, MAX_GOAL) }));
 export const setFolder = (group, folder) => updateItem(group, i => ({ ...i, folder: String(folder).trim().slice(0, 500), todos: i.todos.map(t => (t.state === 'queued' ? { ...t, folder: String(folder).trim() } : t)) }));
 
 /** Add a to-do. o: { text, agent (null: yours), start: 'now'|'after'|'later', folder }. Throws with a plain message when the list is full. */

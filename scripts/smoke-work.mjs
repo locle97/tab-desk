@@ -1,4 +1,4 @@
-// End-to-end smoke test for work items: a card's goal, to-dos you hand to agents with "@", the queue
+// End-to-end smoke test for work items: to-dos you hand to agents with "@", the queue
 // (two cards at once, agents that edit taking turns in one folder), answering, checking and notes.
 // Loads the extension in Chromium with the real Claude Code helper and a fake `claude`.
 // Run with: npm run smoke:work   (SHOTS_DIR=… saves screenshots)
@@ -91,7 +91,6 @@ try {
   step('the team strip shows every agent, ready');
 
   await row('Webhook retries').locator('.b-name').click();
-  await page.fill('.wk [data-wk=goal]', 'Failed webhooks are retried for 24 hours');
   await page.locator('.wk [data-wk=add]').pressSequentially('Get the checks green @ci', { delay: 20 });
   await page.waitForSelector('.wk-pick');
   assert.match(await page.textContent('.wk-pick [aria-selected=true]'), /CI fixer/);
@@ -123,7 +122,7 @@ try {
 
   /* A second card at the same time, in the same folder: it takes its turn. */
   await row('Saved cards').locator('.b-name').click();
-  await page.waitForFunction(() => document.querySelector('.wk .wk-goal') && !document.querySelector('.wk-todo'));
+  await page.waitForFunction(() => document.querySelector('.wk') && !document.querySelector('.wk-todo'));
   await add('@Reproducer');
   await page.waitForSelector('.wk-ask-folder');
   await page.fill('.wk [data-wk=folder]', repo);
@@ -140,10 +139,10 @@ try {
   const runs = await page.evaluate(() => chrome.storage.local.get('agentRuns').then(r => r.agentRuns));
   assert.deepEqual(runs.map(r => r.name).sort(), ['CI fixer', 'Investigator', 'PR babysitter', 'Reproducer'], 'each to-do started once');
   const promptOf = name => readFileSync(join(agentsDir, runs.find(r => r.name === name).id, 'prompt.txt'), 'utf8');
-  assert.match(promptOf('CI fixer'), /# Your to-do\nGet the checks green[\s\S]*Goal: Failed webhooks are retried for 24 hours[\s\S]*acme\/payments/);
+  assert.match(promptOf('CI fixer'), /# Your to-do\nGet the checks green[\s\S]*“Webhook retries”[\s\S]*acme\/payments/);
   assert.match(promptOf('PR babysitter'), /What teammates found[\s\S]*- CI fixer: Done\. Wrote notes\.txt/);
   assert.match(promptOf('Reproducer'), /acme\/web/);
-  step('the queue finished them all by itself; each agent got the goal, the tab and what teammates found');
+  step('the queue finished them all by itself; each agent got the tab and what teammates found');
 
   assert.equal(all.find(i => i.name === 'Webhook retries').todos[2].state, 'open', 'yours is still yours');
   await page.waitForFunction(() => /4 to check/.test(document.querySelector('.dash-count').textContent));

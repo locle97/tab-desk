@@ -1,6 +1,6 @@
 # Work items with to-dos: implementation plan
 
-**Goal:** Cards get a goal, to-dos with @mentions, a queue and shared notes.
+**Goal:** Cards get to-dos with @mentions, a queue and shared notes.
 **Architecture:** `lib/work.js` holds the pure rules, `lib/work-run.js` the storage and the queue (pumped by the
 background page), `work-ui.js` the card section, row list and team strip. Runs stay in `agent-runs.js`.
 **Tech stack:** Manifest V3, plain ES modules, `node --test`, Playwright smoke scripts.

@@ -41,16 +41,15 @@ const item = name => Object.values(store.local.workItems || {}).find(i => i.name
 const states = name => item(name).todos.map(t => t.state);
 const finish = (n, result, status = 'done') => { store.local.agentRuns = store.local.agentRuns.map(r => (r.id === started[n].id ? { ...r, status, result, endedAt: Date.now() } : r)); };
 
-test('two cards at once: the queue starts one editing agent per folder, then the next, with goal, tab and notes', async () => {
+test('two cards at once: the queue starts one editing agent per folder, then the next, with its tab and notes', async () => {
   reset();
-  await Promise.all([WR.setGoal(A, 'Total is right'), WR.addTodo(A, { text: 'Get it green', agent: ci, folder: '/code/web' }), WR.addTodo(A, { text: 'Pick wording' })]);
+  await Promise.all([WR.addTodo(A, { text: 'Get it green', agent: ci, folder: '/code/web' }), WR.addTodo(A, { text: 'Pick wording' })]);
   await WR.addTodo(A, { agent: inv, start: 'after', folder: '/code/web' });
   await WR.addTodo(B, { text: 'Fix billing', agent: ci, folder: '/code/web' });
-  assert.equal(item('Checkout').goal, 'Total is right');
   assert.equal(item('Checkout').todos.length, 3, 'nothing lost when written at once');
   await Promise.all([WR.pump(), WR.pump(), WR.pump()]);
   assert.equal(started.length, 1);
-  assert.match(started[0].task, /Get it green[\s\S]*Goal: Total is right[\s\S]*acme\/web/);
+  assert.match(started[0].task, /Get it green[\s\S]*“Checkout”[\s\S]*acme\/web/);
   assert.match(started[0].system, /NOTE FOR THE TEAM/);
   assert.deepEqual([...states('Checkout'), ...states('Billing')], ['working', 'open', 'queued', 'queued']);
   finish(0, 'Green.\nNOTE FOR THE TEAM: use the fake clock');

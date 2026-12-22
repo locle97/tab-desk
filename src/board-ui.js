@@ -241,7 +241,10 @@ export function renderBoard({ columns = false } = {}) {
   const ICON = ctx.ICON, esc = ctx.esc;
   const now = Date.now();
   if (openId != null && !rows.some(r => r.g.id === openId)) openId = null;
-  let h = `<div class="board${columns ? ' cols' : ''}" id="board" style="--lanes:${LANES.length}">`;
+  // In columns, the stage whose card is open gets more room.
+  const openLane = rows.find(r => r.g.id === openId)?.stage;
+  const widths = LANES.map(l => (l === openLane ? 'minmax(330px, 2.4fr)' : openLane ? 'minmax(138px, 1fr)' : 'minmax(170px, 1fr)')).join(' ');
+  let h = `<div class="board${columns ? ' cols' : ''}" id="board"${columns ? ` style="grid-template-columns:${widths}"` : ''}>`;
   h += backStrip();
   h += WK.teamStrip();
   LANES.forEach((lane, li) => {
@@ -311,7 +314,7 @@ function detail(r) {
   return `<div class="b-detail" data-bgid="${r.g.id}" data-lane="${r.stage}">
     <div class="b-place"><label class="b-label" for="bplace-${r.g.id}">Stage</label>
       <select id="bplace-${r.g.id}" data-bplace="${r.g.id}">${[...LANES, 'done'].map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
-      <span class="b-saved">${stageLine} Pick a stage here, or drag the row to any stage.</span></div>
+      <span class="b-saved">${stageLine} Pick a stage here, or drag the card to any stage.</span></div>
     ${WK.cardWork(r)}
     ${AG.cardSection(r.name)}
     <div><div class="b-label">${r.g.tabs.length} ${r.g.tabs.length === 1 ? 'tab' : 'tabs'}</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}</div>

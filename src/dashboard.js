@@ -416,15 +416,17 @@ const dash = (() => {
   if (!SORTS[d.sort]) d.sort = 'manual'; // "Most urgent" went with the tab statuses
   // The action board is the default; pages saved before it existed open on it once.
   if (!d.board) { d.view = 'board'; d.board = 1; }
-  if (!['board', 'columns', 'grid', 'list'].includes(d.view)) d.view = 'board';
+  // 'columns' was a choice of its own before the board always showed its stages as columns.
+  if (!['board', 'grid', 'list'].includes(d.view)) d.view = 'board';
   delete d.doneOpen;
   return d;
 })();
 function saveDash() { try { localStorage.setItem(DASH_KEY, JSON.stringify(dash)); } catch {} }
 const CARD_TABS = { grid: 3, list: 6 }; // tabs on a collapsed card before "+ N more"
 /** The board (a list of lanes, or lanes side by side on the full page) instead of group cards. */
-const boardMode = () => dash.view === 'board' || dash.view === 'columns';
-const boardColumns = () => dash.view === 'columns' && !PANEL;
+const boardMode = () => dash.view === 'board';
+/** The stages are columns, side by side; the side panel is too narrow, so it stacks them. */
+const boardColumns = () => boardMode() && !PANEL;
 function renderBoardIfShown() { if (view.kind === 'dashboard' && boardMode() && !drag && !renaming) renderMain(); }
 
 const sortMode = () => dash.sort;
@@ -484,13 +486,12 @@ function inboxRow() {
   </section>`;
 }
 
-/** Board / Columns / Cards. The side panel has no room for columns. */
+/** Board / Cards. */
 function layoutSeg() {
   const b = (v, icon, label, pressed) => `<button class="icon-btn" data-act="view" data-v="${v}" type="button" aria-pressed="${pressed}" title="${label}" aria-label="${label}">${icon}</button>`;
   const cards = !boardMode();
   return `<span class="seg" role="group" aria-label="Layout">
-    ${b('board', ICON.lanes, 'Board: groups by what they need, as a list', dash.view === 'board' || (PANEL && dash.view === 'columns'))}
-    ${PANEL ? '' : b('columns', ICON.kanban, 'Board as columns, side by side', dash.view === 'columns')}
+    ${b('board', PANEL ? ICON.lanes : ICON.kanban, PANEL ? 'Board: your stages, one under another' : 'Board: your stages as columns', boardMode())}
     ${b(PANEL ? 'grid' : (dash.view === 'list' ? 'list' : 'grid'), ICON.cols, 'Cards: every group with its tabs', cards)}
   </span>${cards && !PANEL ? `<span class="seg" role="group" aria-label="Card layout">
     <button class="icon-btn" data-act="view" data-v="grid" type="button" aria-pressed="${dash.view === 'grid'}" title="Cards in a grid" aria-label="Cards in a grid">${ICON.cols}</button>
@@ -544,7 +545,7 @@ function renderDashboard() {
       else b += B.renderBoard({ columns: boardColumns() });
       if (model.inbox.length) b += inboxRow();
     }
-    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> or <kbd>W</kbd> watch</span><span><kbd>Space</kbd> open</span><span>Drag a row to any stage</span></div>`;
+    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> or <kbd>W</kbd> watch</span><span><kbd>Space</kbd> open</span><span>Drag a card to any stage</span></div>`;
     return b + '</div>';
   }
   const sorted = sortGroups(model.groups, sortMode());

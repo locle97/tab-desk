@@ -104,7 +104,7 @@ try {
   await page.click(`${brow('Incident 4821')} .b-main`);
   await page.waitForSelector('.b-detail [data-bplace]');
   assert.equal(await page.locator(`${brow('Incident 4821')} .b-tablist.mini`).count(), 0, 'the open card lists the tabs; the row doesn’t repeat them');
-  assert.equal(await page.locator('.b-detail textarea:not(.wk-goal)').count(), 0, 'no note field');
+  assert.equal(await page.locator('.b-detail textarea').count(), 0, 'no note field');
   assert.doesNotMatch(await page.textContent('.b-detail'), /Your note|Next when|Check now|Ready for/i);
   assert.match(await page.textContent('.b-detail .b-saved'), /^In Plan for .+\./);
   await page.selectOption('.b-detail [data-bplace]', 'review');
@@ -313,7 +313,6 @@ try {
   step('closing a watched tab stops its watcher at once');
 
   // Columns: the five stages side by side.
-  await page.click('[data-act=view][data-v=columns]');
   await page.waitForFunction(() => { const n = document.querySelector('.board.cols'); return n && getComputedStyle(n).gridTemplateColumns.split(' ').length === 5; });
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-columns.png') });
   // Keyboard: J selects the first row, Space opens it.
@@ -626,7 +625,7 @@ try {
   await panel.goto(`chrome-extension://${extId}/panel.html`);
   await panel.waitForSelector('.card[data-card]');
   assert.equal(await panel.isVisible('.side'), false, 'the panel has no group sidebar');
-  assert.equal(await panel.isVisible('[data-act=view][data-v=columns]'), false, 'no columns layout in the panel');
+  assert.equal(await panel.isVisible('[data-act=view][data-v=columns]'), false, 'no layout switch for columns');
   assert.equal(await panel.isVisible('[data-act=view][data-v=list]'), false, 'no grid/list toggle in the panel');
   assert.equal(await panel.evaluate(() => getComputedStyle(document.querySelector('.cards')).gridTemplateColumns.split(' ').length), 1);
   assert.equal(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'no sideways scroll');

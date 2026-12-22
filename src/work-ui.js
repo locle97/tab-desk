@@ -1,9 +1,9 @@
 // Work items on the board: the team strip on top, a task's to-dos on its row, and on its open card the
-// goal, the to-dos (type "@" to hand one to an agent) and the notes agents share.
+// to-dos (type "@" to hand one to an agent) and the notes agents share.
 // Rules: lib/work.js. Storage and the queue: lib/work-run.js. Agents and their runs: agents-ui.js.
 
 import * as WR from './lib/work-run.js';
-import { ITEMS_KEY, LINKS_KEY, MAX_GOAL, MAX_TEXT, findItem, parseTodo, mentionAt, matchAgents, waitReason, progressOf, toCheck, teamState } from './lib/work.js';
+import { ITEMS_KEY, LINKS_KEY, MAX_TEXT, findItem, parseTodo, mentionAt, matchAgents, waitReason, progressOf, toCheck, teamState } from './lib/work.js';
 import { DEFAULT_AGENTS, MAX_AGENTS, MAX_TASK, LIVE, LEVEL_SHORT, STATUS_LABEL } from './lib/agents.js';
 import * as AR from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
@@ -138,8 +138,6 @@ export function cardWork(r) {
   const folder = item?.folder || '';
   const asks = needFolder.get(id)?.size;
   return `<section class="wk" data-gid="${id}">
-    <div><label class="b-label" for="wkGoal-${id}">Goal</label>
-      <textarea class="wk-goal" id="wkGoal-${id}" data-wk="goal" rows="1" maxlength="${MAX_GOAL}" placeholder="What does finished look like? Every agent on this card reads it.">${val(`wkGoal-${id}`, item?.goal)}</textarea></div>
     <div><div class="b-label">To-dos${total ? ` · ${n} of ${total} done` : ''}</div>
       ${total ? `<ol class="wk-list">${todos.map((t, i) => todoLi(item, t, i)).join('')}</ol>` : ''}
       ${asks ? `<div class="wk-ask-folder"><label for="wkFolder-${id}"><b>Which folder on this computer should the agent work in?</b></label><div class="wk-line"><input type="text" id="wkFolder-${id}" data-wk="folder" list="wkFolders" spellcheck="false" placeholder="~/code/app" value="${val(`wkFolder-${id}`, folder)}"><button class="btn sm primary" data-act="wk-folder" type="button">Start</button></div></div>` : ''}
@@ -212,6 +210,7 @@ function picker(input) {
   el.setAttribute('role', 'listbox');
   el.innerHTML = list.map((x, i) => `<button type="button" role="option" tabindex="-1" data-i="${i}">${avatar(x.a)}<span class="n">${esc(x.a.name)}</span><span class="m">${esc(x.sub)}</span></button>`).join('');
   input.closest('.wk-add').append(el);
+  el.style.top = `${input.offsetTop + input.offsetHeight + 4}px`;
   input.setAttribute('aria-expanded', 'true');
   pick = { input, el, list, from: m.from, query: m.query.trim(), i: Math.min(was, list.length - 1) };
   // pointerdown, so the field keeps the focus.
@@ -249,14 +248,6 @@ function onLeave(e) {
   const el = fieldOf(e.target);
   if (!el || !el.isConnected) return;
   if (pick?.input === el) closePicker();
-  if (el.dataset.wk === 'goal') saveGoal(el);
-}
-function saveGoal(el) {
-  const r = rowOfEl(el);
-  if (!r || !drafts.has(el.id)) return;
-  const goal = el.value;
-  done(el.id);
-  if (goal.trim() !== (itemOf(r)?.goal || '')) WR.setGoal(groupOf(r), goal).catch(fail);
 }
 /** Keys in a card's fields. In the capture phase, so the board's own keys never see them. */
 function onKey(e) {
@@ -273,7 +264,6 @@ function onKey(e) {
   }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault(); e.stopPropagation();
-    if (el.dataset.wk === 'goal') return el.blur();
     const act = { add: 'wk-add', edit: 'wk-save', reply: 'wk-reply', folder: 'wk-folder' }[el.dataset.wk];
     handleWorkAction(act, el, e, rowOfEl(el));
   } else if (e.key === 'Escape') {

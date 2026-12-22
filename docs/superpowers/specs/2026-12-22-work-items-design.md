@@ -3,8 +3,8 @@
 **Why.** A card on the board should be a work item you can hand to a team: you write to-dos, mention an
 agent on each, several cards move at once, and you only check results and move the card on.
 
-**Goals.** A goal, a to-do list and shared notes per card. `@Agent` on a to-do hands it over. A queue
-starts to-dos, waits when it must, and says why. Each agent gets the goal, the other to-dos and what
+**Goals.** A to-do list and shared notes per card (no goal field: dropped after trying it). `@Agent` on a to-do hands it over. A queue
+starts to-dos, waits when it must, and says why. Each agent gets the card's name, the other to-dos and what
 teammates found. Finished to-dos tick themselves and stay "Done, to check" until you say it looks right.
 
 **Not in this phase.** Browser control, questions in the middle of a run, screenshots as proof, a Lead
@@ -20,7 +20,7 @@ that plans, to-dos per stage. Agents still end a run with `NEEDS YOU:` when they
 3. One lead session that directs the others: one long run holds everything and is hard to stop in parts.
 
 ## Data
-`chrome.storage.local.workItems`: `{ [id]: { id, name, goal, folder, todos, notes, updated } }`.
+`chrome.storage.local.workItems`: `{ [id]: { id, name, folder, todos, notes, updated } }`.
 A to-do: `{ id, text, agentId, agentName, state, after, anyway, folder, runId, error, result, checked, manual, created, queuedAt, startedAt, doneAt }`,
 `agentId: ''` is yours. States: `open`, `queued`, `starting`, `working`, `ask`, `done`, `failed`.
 `chrome.storage.session.workLinks`: `{ [tab group id]: item id }`. Group ids change when Chrome restarts, so

@@ -91,12 +91,12 @@ test('planQueue: after waits for the to-do above; five at most; a deleted agent 
   assert.equal(planQueue({ x: item('x', [q('gone')]) }, [], agents).length, 1);
 });
 
-test('teamTask: the to-do, goal, tabs, what teammates found and the other to-dos', () => {
+test('teamTask: the to-do, tabs, what teammates found and the other to-dos', () => {
   const i = item('i', [{ agentId: 'ci', agentName: 'CI fixer', state: 'done', text: 'Get it green' }, { agentId: 'inv', agentName: 'Investigator', state: 'starting', text: 'Why?' }, { text: 'Pick wording' }],
-    { name: 'Checkout', goal: 'Total is right', notes: [{ who: 'CI fixer', todoId: 'i0', text: 'Rounds twice' }, { who: 'Investigator', todoId: 'i1', text: 'mine' }] });
+    { name: 'Checkout', notes: [{ who: 'CI fixer', todoId: 'i0', text: 'Rounds twice' }, { who: 'Investigator', todoId: 'i1', text: 'mine' }] });
   const t = teamTask({ item: i, todo: i.todos[1], text: 'Why?', stage: 'Build', items: [{ kind: 'tab', title: 'Cart', url: 'https://shop.test' }] });
   assert.match(t, /^# Your to-do\nWhy\?/);
-  assert.match(t, /Goal: Total is right\nStage: Build/);
+  assert.match(t, /work item: “Checkout”\nStage: Build/);
   assert.match(t, /“Cart” https:\/\/shop\.test/);
   assert.match(t, /- CI fixer: Rounds twice/);
   assert.doesNotMatch(t, /: mine/);

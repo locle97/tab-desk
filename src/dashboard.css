@@ -733,7 +733,7 @@ body.panel .inbox-row { margin-top: 10px; }
 /* note when leaving a group */
 
 /* columns: the five lanes side by side (full page only) */
-.board.cols { max-width: none; display: grid; grid-template-columns: repeat(var(--lanes, 5), minmax(170px, 1fr)); gap: 10px; align-items: start; overflow-x: auto; padding-bottom: 4px; }
+.board.cols { max-width: none; display: grid; gap: 10px; align-items: start; overflow-x: auto; padding-bottom: 4px; }
 .board.cols > .b-back, .board.cols > .b-wstrip, .board.cols > .b-triage, .board.cols > .b-done { grid-column: 1 / -1; margin: 0; }
 .board.cols .b-lane { background: var(--surface-2); min-height: 320px; padding: 2px 0 8px; }
 .board.cols .b-lane-head { flex-wrap: wrap; padding: 10px 10px 6px; }
@@ -1154,7 +1154,7 @@ button.ag-head:hover { background: color-mix(in srgb, var(--ac) 12%, var(--surfa
 .b-row[class*=" cs-"], .b-row[class*=" cs-"]:hover, .b-row[class*=" cs-"].sel, .b-row[class*=" cs-"][aria-expanded="true"] { border-color: var(--cs); box-shadow: inset 3px 0 0 var(--cs); }
 .board.cols .b-row[class*=" cs-"] { box-shadow: 0 0 0 1px var(--cs), inset 3px 0 0 var(--cs); }
 
-/* ---------- work items: the team strip, a card's goal and to-dos (work-ui.js) ---------- */
+/* ---------- work items: the team strip, a card's to-dos (work-ui.js) ---------- */
 .wk-team { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 4px; }
 .wk-team .b-label { margin: 0 4px 0 0; }
 .wk-agent { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; color: var(--ink); padding: 3px 10px 3px 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); cursor: pointer; white-space: nowrap; }
@@ -1182,7 +1182,6 @@ body.panel .wk-team { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none
 .wk-bar i { display: block; height: 100%; border-radius: 4px; background: var(--g-green); }
 .wk { display: grid; gap: 14px; min-width: 0; }
 .wk input[type="text"], .wk textarea, .wk select { font: inherit; font-size: 13px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); min-width: 0; }
-.wk-goal { display: block; width: 100%; resize: none; field-sizing: content; min-height: 32px; max-height: 160px; }
 .wk-line { display: flex; gap: 8px; align-items: center; }
 .wk-line input { flex: 1; }
 .board.cols .wk-add .wk-line, body.panel .wk-add .wk-line { flex-wrap: wrap; }
@@ -1218,7 +1217,16 @@ body.panel .wk-team { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none
 .wk-notes { font-size: 12.5px; }
 .wk-notes summary { cursor: pointer; color: var(--muted); }
 .wk-notes ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
-.wk-pick { position: absolute; z-index: 30; left: 0; top: calc(100% + 4px); width: min(320px, 100%); max-height: 260px; overflow-y: auto; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
+.wk-pick { position: absolute; z-index: 30; left: 0; width: min(320px, 100%); max-height: 260px; overflow-y: auto; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
 .wk-pick button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 7px; background: none; color: var(--ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .wk-pick button[aria-selected="true"], .wk-pick button:hover { background: var(--surface-2); }
-.wk-pick .m { margin-left: auto; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.wk-pick .n { flex: none; }
+.wk-pick .m { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+
+/* An open card inside a column: flush under its row, and a folded run's task on a line of its own. */
+.board.cols .b-row[aria-expanded="true"] { margin-bottom: 0; }
+.board.cols .b-detail { margin: 0 6px 8px; }
+.board.cols .ag-run.folded .ag-head, body.panel .ag-run.folded .ag-head { flex-wrap: wrap; row-gap: 2px; }
+.board.cols .ag-run.folded .ag-who, body.panel .ag-run.folded .ag-who { flex: 1; }
+.board.cols .ag-run.folded .ag-where, body.panel .ag-run.folded .ag-where { display: none; }
+.board.cols .ag-run.folded .ag-fold-task, body.panel .ag-run.folded .ag-fold-task { flex: 1 0 100%; }
