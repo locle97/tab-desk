@@ -22,8 +22,8 @@ components:
     purpose: Pull request and Actions run badges for tab groups.
   - name: agents
     label: comp:agents
-    paths: ["src/agents-ui.js", "src/lib/agents.js", "src/lib/agent-runs.js"]
-    purpose: Delegating tasks to local Claude Code agents and following their runs.
+    paths: ["src/agents-ui.js", "src/lib/agents.js", "src/lib/agent-runs.js", "src/work-ui.js", "src/lib/work.js", "src/lib/work-run.js", "src/guide-ui.js", "src/lib/guide.js", "src/lib/guide-store.js"]
+    purpose: A card's to-dos, and delegating them to local Claude Code agents.
   - name: native-host
     label: comp:native-host
     paths: ["native-host/**"]

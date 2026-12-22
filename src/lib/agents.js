@@ -9,6 +9,7 @@
 //   agentFolders: { 'owner/name': folder }  the folder you last used for a GitHub repo
 
 import { CLAUDE_EFFORTS } from './ai-core.js';
+import { withoutFacts } from './guide.js';
 
 export const AGENTS_KEY = 'agents';
 export const RUNS_KEY = 'agentRuns';
@@ -40,6 +41,10 @@ export const DEFAULT_AGENTS = [
     instructions: 'You look after a pull request until it’s ready to merge. Loop: wait for its checks (`gh pr checks <n> --watch`), read any failed run (`gh run view <id> --log-failed`) and fix failures the pull request caused; read unresolved review threads and make the change asked for, or reply on the thread when you disagree. Run the related tests, commit with a clear message and push to the pull request’s branch, then wait for the checks again. Don’t change code for a flaky or unrelated failure: re-run it once (`gh run rerun <id> --failed`) and say so. Stop when every check passes and no review thread is unresolved. Never merge.' },
   { id: 'investigator', name: 'Investigator', model: 'sonnet', level: 'read', minutes: 30, usd: 2, color: 'green',
     instructions: 'You find out why something happens, without changing anything. Read the code, the logs and the pull request or run you are given, and explain the cause in a few sentences with the files and lines that matter, then suggest the fix.' },
+  { id: 'deployer', name: 'Deployer', model: 'sonnet', level: 'edit', minutes: 45, usd: 2, color: 'orange',
+    instructions: 'You put a branch on the test environment. Find how this project deploys to test in its README, docs, scripts and workflows. Never touch production. Deploying needs the person’s yes: before you run anything that deploys, stop and ask with the exact command, the branch and the environment. Once they say yes, run exactly that, wait for it to finish, and check that the environment answers with the new version. If you can’t find a documented way to deploy to test, ask instead of guessing.' },
+  { id: 'reproducer', name: 'Reproducer', model: 'sonnet', level: 'edit', minutes: 45, usd: 3, color: 'pink',
+    instructions: 'You find out whether a reported problem really happens. Run the app or its tests on this computer, or call its API. You can’t click in a browser. Try the reported steps first, then vary one thing at a time. Stop when you have seen it twice with the same steps, or after five honest attempts. Report the numbered steps, what you saw and what you expected. “Could not reproduce”, with what you tried, is a good answer. Don’t fix anything, and undo test files you made.' },
 ];
 
 const str = (v, n) => String(v ?? '').trim().slice(0, n);
@@ -79,40 +84,28 @@ export function cleanAgents(raw) {
   return out.slice(0, MAX_AGENTS);
 }
 
-export const NEEDS_YOU_RULE = 'When you can’t continue without the person (a decision only they can make, a secret, access you don’t have), stop and end your final message with one line that starts with “NEEDS YOU:” followed by your question. Don’t use that line otherwise.';
-
-/** The agent's instructions, as appended to Claude Code's own system prompt. The helper adds where it works. */
-export function buildSystem(agent) {
-  const rules = {
-    read: 'You may read files and run commands that only read (gh, git log, git diff and the like). You can’t edit files or push: report what you find.',
-    edit: 'You may edit files, run commands (tests, builds) and commit. You can’t push: leave your commits for the person.',
-    push: 'You may edit files, run commands, commit, and push to a branch. Never push to main or master, never force-push, and never merge a pull request.',
-  }[agent.level] || '';
-  return [
-    `You are “${agent.name}”, an agent the person started from Tab Desk (their Chrome extension) to do one task on their computer. They aren’t watching: work on your own until the task is done, then stop.`,
-    '',
-    '# Your instructions',
-    agent.instructions || 'Do the task you are given, carefully and completely.',
-    '',
-    '# Rules',
-    `- ${rules}`,
-    '- Stay on the task. Keep changes small and focused, and follow the project’s own conventions (its CLAUDE.md, README, tests).',
-    '- Look things up yourself: read pull requests, runs and issues with gh, and the code with your tools. Don’t guess.',
-    `- ${NEEDS_YOU_RULE}`,
-    '- End with a short summary for the person: what you did, what changed (files, commits, pushes) and anything left to do.',
-  ].join('\n');
+const lineOf = name => new RegExp(`^[ \\t>*_-]*${name}:?[*_]*:?[ \\t]*(.+)$`, 'im');
+const NOTE_RE = lineOf('NOTE FOR THE TEAM'), NOT_DONE_RE = lineOf('NOT DONE');
+/** What a finished run's last message says: { summary, note (for teammates), notDone (why it isn't finished, or '') }. */
+export function finishOf(text) {
+  const t = withoutFacts(text);
+  const pick = re => (re.exec(t)?.[1] || '').replace(/[*_]+$/, '').trim();
+  const summary = t.replace(NOTE_RE, '').replace(NOT_DONE_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+  return { summary, note: pick(NOTE_RE) || summary.replace(/\s+/g, ' ').slice(0, 400), notDone: pick(NOT_DONE_RE) };
 }
 
 /**
  * What the agent gets from the task's tabs, as lines for the prompt. Addresses and facts, not page text:
- * the agent reads them itself. items: [{ kind: 'pr'|'run'|'tab'|'summary', … }].
+ * the agent reads them itself. items: [{ kind: 'pr'|'run'|'tab'|'link'|'summary', about (what you said the page is for), … }].
  */
 export function contextLines(items) {
   const out = [];
+  const add = (it, line) => out.push(`- ${line}${it.about ? `. What it’s for: ${it.about}` : ''}`);
   for (const it of items || []) {
-    if (it.kind === 'pr') out.push(`- Pull request #${it.number} in ${it.repo}: ${it.url}${it.head ? ` (branch ${it.head}${it.base ? ` into ${it.base}` : ''})` : ''}${it.title ? `, “${it.title}”` : ''}`);
-    else if (it.kind === 'run') out.push(`- GitHub Actions ${it.run ? `run ${it.run}` : `workflow ${it.file}${it.branch ? ` on ${it.branch}` : ''}`} in ${it.repo}: ${it.url}`);
-    else if (it.kind === 'tab') out.push(`- A tab: ${it.title ? `“${it.title}” ` : ''}${it.url}`);
+    if (it.kind === 'pr') add(it, `Pull request #${it.number} in ${it.repo}: ${it.url}${it.head ? ` (branch ${it.head}${it.base ? ` into ${it.base}` : ''})` : ''}${it.title ? `, “${it.title}”` : ''}`);
+    else if (it.kind === 'run') add(it, `GitHub Actions ${it.run ? `run ${it.run}` : `workflow ${it.file}${it.branch ? ` on ${it.branch}` : ''}`} in ${it.repo}: ${it.url}`);
+    else if (it.kind === 'tab') add(it, `A tab: ${it.title ? `“${it.title}” ` : ''}${it.url}`);
+    else if (it.kind === 'link') add(it, `A link in the task: ${it.url}`);
     else if (it.kind === 'summary') out.push(`- Tab Desk’s summary of “${it.title}”: ${it.summary}`);
   }
   return out;
@@ -151,13 +144,20 @@ export function runsOfGroup(runs, group) {
     .sort((a, b) => (RANK[a.status] ?? 5) - (RANK[b.status] ?? 5) || (b.created || 0) - (a.created || 0));
 }
 
-/** Words for a task's row chip when it has several runs: "CI fixer needs you · +2 (1 working)". */
+/** One line for a card with several runs: what waits for you first, then "2 agents working", else the latest. */
 export function groupChipText(list) {
   if (!list?.length) return '';
-  const head = chipText(list[0]);
-  if (list.length === 1) return head;
-  const working = list.slice(1).filter(r => LIVE.has(r.status)).length;
-  return `${head} · +${list.length - 1}${working ? ` (${working} working)` : ''}`;
+  const working = list.filter(r => LIVE.has(r.status)).length;
+  return LIVE.has(list[0].status) && working > 1 ? `${working} agents working` : chipText(list[0]);
+}
+
+/** The same in a word or two, for a narrow card beside the agent's avatar. */
+export function groupChipShort(list) {
+  if (!list?.length) return '';
+  const working = list.filter(r => LIVE.has(r.status)).length;
+  const head = list[0];
+  if (LIVE.has(head.status)) return working > 1 ? `${working} agents working` : `${head.name}`;
+  return { needs_you: 'Needs you', done: 'Done', failed: 'Failed', limit: 'Hit its limit', stopped: 'Stopped' }[head.status] || STATUS_LABEL[head.status] || '';
 }
 
 /** The working runs (of any task) in this folder now. Agents share one checkout there, so the sheet says so and each is told. */
@@ -204,8 +204,10 @@ export function chipText(run) {
 /** A notification's title and message for a run that settled. */
 export function notification(run) {
   const where = run.group ? ` · ${run.group}` : '';
+  const notDone = run.status === 'done' ? finishOf(run.result).notDone : '';
+  if (notDone) return { title: `${run.name} couldn’t finish${where}`.slice(0, 120), message: notDone.slice(0, 300) };
   const title = { done: `${run.name} finished${where}`, needs_you: `${run.name} needs you${where}`, failed: `${run.name} failed${where}`, stopped: `${run.name} stopped${where}` }[run.status] || `${run.name}${where}`;
-  const first = s => String(s || '').replace(/\n?NEEDS YOU:.*$/is, '').replace(/\s+/g, ' ').trim();
+  const first = s => withoutFacts(s).replace(/\n?NEEDS YOU:.*$/is, '').replace(/\s+/g, ' ').trim();
   const message = run.status === 'needs_you' ? run.question : run.status === 'done' ? first(run.result) : run.error || first(run.result);
   return { title: title.slice(0, 120), message: String(message || '').slice(0, 300) };
 }

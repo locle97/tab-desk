@@ -36,7 +36,7 @@ const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 't
   headless: true,
   channel: 'chromium',
   args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`],
-  viewport: { width: 1280, height: 820 },
+  viewport: { width: 1280, height: 940 },
 });
 const errors = [];
 let sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
@@ -101,12 +101,12 @@ try {
   step('a closed row lists its tabs in tab-strip order; a click switches to the tab without reordering; no summaries or stage checks');
 
   // The card: its stage, no note field and no stage rule. Any stage can be picked.
-  await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.click(`${brow('Incident 4821')} .b-name`);
   await page.waitForSelector('.b-detail [data-bplace]');
-  assert.equal(await page.locator(`${brow('Incident 4821')} .b-tablist.mini`).count(), 0, 'the open card lists the tabs; the row doesn’t repeat them');
+  assert.equal(await page.locator(`${brow('Incident 4821')} .b-tablist.mini`).count(), 1, 'the card on the board stays as it was');
   assert.equal(await page.locator('.b-detail textarea').count(), 0, 'no note field');
   assert.doesNotMatch(await page.textContent('.b-detail'), /Your note|Next when|Check now|Ready for/i);
-  assert.match(await page.textContent('.b-detail .b-saved'), /^In Plan for .+\./);
+  assert.match(await page.textContent('.b-detail .b-saved'), /^In Plan for .+/);
   await page.selectOption('.b-detail [data-bplace]', 'review');
   await page.waitForSelector(`.b-lane[data-lane=review] ${brow('Incident 4821')}`);
   await page.waitForTimeout(700);
@@ -135,7 +135,7 @@ try {
   step('drag to any stage: skip ahead, to Done and back out of it, back, and undo; no watcher starts by itself');
 
   // The opened card: its stage, the tabs to jump to, no history or move buttons.
-  await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.click(`${brow('Incident 4821')} .b-name`);
   await page.waitForSelector('.b-detail .b-tablist');
   assert.ok(await page.$$eval('.b-detail .b-tab', ns => ns.length) >= 1);
   assert.equal(await page.$$eval('.b-detail [data-act=b-move], .b-detail .b-trail', ns => ns.length), 0);
@@ -154,7 +154,7 @@ try {
   step('the opened card lists its tabs in tab strip order; a tab click switches to it and highlights it, without moving it');
 
   // Watch is a quick action: the picker opens on the tab, you click the part, and it's watched.
-  if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-main`);
+  if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-name`);
   assert.equal(await page.locator('.b-detail .b-label:text-is("Watching")').count(), 0, 'no separate Watching section');
   // Headless Chromium can't answer the page access prompt: say yes for it.
   await page.evaluate(() => { window.__realReq = chrome.permissions.request; chrome.permissions.request = async () => true; });
@@ -205,7 +205,7 @@ try {
   await page.click('.toast button:has-text("Undo")');
   await page.waitForFunction(() => document.querySelectorAll('.b-detail .b-wlist li').length === 1);
   // Closed, the row shows the watcher as a mark on its tab.
-  await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.keyboard.press('Escape');
   await page.waitForFunction(id => document.querySelectorAll(`.b-row .b-tabrow.mini[data-tid="${id}"] .b-wmark.st-on`).length === 1, incTid);
   assert.equal(await page.locator(`${brow('Incident 4821')}.cs-watch`).count(), 1, 'a watched card has a blue border');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-tab-marks.png') });
@@ -231,14 +231,14 @@ try {
   assert.deepEqual([chW[0].mode, chW[0].match, chW[0].ignoreNumbers, chW[0].repeat, chW[0].every, chW[0].pick.label], ['change', 'ready', true, false, 300, 'h1: “/incident”']);
   assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchEvery')).watchEvery), 300);
   // The next quick watch checks as often as you last picked.
-  await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.click(`${brow('Incident 4821')} .b-name`);
   await page.waitForSelector('.b-detail');
   await quickWatch('/logs', async tp => { await pointAt(tp, 'h1'); await tp.mouse.down(); await tp.mouse.up(); });
   await page.waitForFunction(() => document.querySelectorAll('.b-detail .b-wlist li').length === 2);
   assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1).every), 300, 'a new watcher starts from the 5 minutes you picked last');
   await page.evaluate(async () => { const W = await import('./lib/watch.js'); for (const w of await W.listWatchers()) await W.removeWatcher(w.id); });
   await page.waitForFunction(() => document.querySelectorAll('.b-detail .b-wlist li').length === 0);
-  await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.keyboard.press('Escape');
   await page.waitForSelector('.b-detail', { state: 'detached' });
   assert.equal((await sw.evaluate(async () => (await chrome.alarms.getAll()).filter(a => a.name.startsWith('watch:')).length)), 0);
   step('Options and the chip open the Watch sheet (no AI): words to wait for, what counts, check interval, which the next Watch remembers');
@@ -265,7 +265,7 @@ try {
   await page.waitForSelector('.w-result.st-met');
   assert.match(await page.textContent('.w-result'), /Now “Ready” \(was “Building”\)/);
   await page.click('[data-m=cancel]');
-  await page.click(`${brow('Incident 4821')} .b-main`);
+  await page.click(`${brow('Incident 4821')} .b-name`);
   await page.click('.b-wlist li.st-met [data-act=b-wresume]');
   await page.waitForFunction(() => !document.querySelector('.b-wlist li.st-met') && document.querySelectorAll('.b-wlist li.st-on').length === 2);
   await page.evaluate(async () => { const W = await import('./lib/watch.js'); const [w] = await W.listWatchers(); await W.stopWatcher(w.id); await W.updateWatcher(w.id, { seen: false }); });
@@ -313,7 +313,6 @@ try {
   step('closing a watched tab stops its watcher at once');
 
   // Columns: the five stages side by side.
-  await page.click('[data-act=view][data-v=columns]');
   await page.waitForFunction(() => { const n = document.querySelector('.board.cols'); return n && getComputedStyle(n).gridTemplateColumns.split(' ').length === 5; });
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-columns.png') });
   // Keyboard: J selects the first row, Space opens it.
@@ -596,7 +595,7 @@ try {
   // Dashboard columns: 3 on a large main area, 2 on medium, 1 on small.
   const cols = () => page.evaluate(() => getComputedStyle(document.querySelector('.cards')).gridTemplateColumns.split(' ').length);
   for (const [w, n] of [[1600, 3], [1100, 2], [600, 1]]) {
-    await page.setViewportSize({ width: w, height: 820 });
+    await page.setViewportSize({ width: w, height: 940 });
     let got = 0;
     for (let k = 0; k < 30 && got !== n; k++) { got = await cols(); if (got !== n) await page.waitForTimeout(100); }
     assert.equal(got, n, `${w}px wide should show ${n} columns`);
@@ -613,7 +612,7 @@ try {
     });
     assert.deepEqual(holes, [], `${w}px: cards pack under the card above`);
   }
-  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.setViewportSize({ width: 1280, height: 940 });
   step('dashboard shows 3, 2 or 1 columns depending on width');
 
   // Side panel: the toolbar icon opens it; it shows the dashboard alone and opens the full page.
@@ -626,7 +625,7 @@ try {
   await panel.goto(`chrome-extension://${extId}/panel.html`);
   await panel.waitForSelector('.card[data-card]');
   assert.equal(await panel.isVisible('.side'), false, 'the panel has no group sidebar');
-  assert.equal(await panel.isVisible('[data-act=view][data-v=columns]'), false, 'no columns layout in the panel');
+  assert.equal(await panel.isVisible('[data-act=view][data-v=columns]'), false, 'no layout switch for columns');
   assert.equal(await panel.isVisible('[data-act=view][data-v=list]'), false, 'no grid/list toggle in the panel');
   assert.equal(await panel.evaluate(() => getComputedStyle(document.querySelector('.cards')).gridTemplateColumns.split(' ').length), 1);
   assert.equal(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'no sideways scroll');
@@ -638,6 +637,13 @@ try {
   assert.equal(await panel.$$eval('.b-row', r => r.length), await page.$$eval('.card[data-card]:not(.inbox)', c => c.length));
   assert.equal(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'no sideways scroll on the board');
   if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'side-panel-board.png') });
+  await panel.locator('.b-row .b-name').first().click();
+  await panel.waitForSelector('.b-detail');
+  await panel.waitForTimeout(300);
+  assert.deepEqual(await panel.$eval('.b-detail', n => [Math.round(n.getBoundingClientRect().left), n.scrollWidth <= n.clientWidth]), [0, true], 'an open card fills the side panel');
+  if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'side-panel-card.png') });
+  await panel.click('.b-detail [data-act=b-close]');
+  await panel.waitForSelector('.b-detail', { state: 'detached' });
   await panel.click('[data-act=view][data-v=grid]');
   await panel.waitForSelector('.card[data-card]');
   step('side panel switches between the board and cards');
@@ -703,6 +709,9 @@ try {
   assert.deepEqual(errors, []);
   step('no page errors');
   console.log('\nSmoke test passed.');
+} catch (e) {
+  if (SHOTS) await Promise.all(ctx.pages().filter(p => p.url().includes('dashboard.html')).map((p, i) => p.screenshot({ path: join(SHOTS, `failed${i || ''}.png`) }).catch(() => {})));
+  throw e;
 } finally {
   await ctx.close();
   server.close();

@@ -5,11 +5,11 @@
 import * as AR from './lib/agent-runs.js';
 import {
   AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, LEVELS, LEVEL_SHORT, MODELS, MINUTES, MAX_AGENTS, MAX_TASK, MAX_INSTRUCTIONS, COLORS, DEFAULT_AGENTS,
-  STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, groupChipText, folderBusy, MAX_RUNNING,
+  STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, finishOf, groupChipText, groupChipShort, folderBusy, MAX_RUNNING,
 } from './lib/agents.js';
+import { factsOf } from './lib/guide.js';
 import { CLAUDE_EFFORTS } from './lib/ai-core.js';
-import { prsOfTabs, prKey } from './lib/pr.js';
-import { runsOfTabs } from './lib/run.js';
+import { contextOfTabs, addRunTodo } from './lib/work-run.js';
 import * as AI from './lib/ai.js';
 import { PRESETS, presetById, agentFor, presetOfAgent, taskForTab } from './lib/quick-delegate.js';
 import { delegateTabTo, ensureGroup } from './lib/quick-run.js';
@@ -60,15 +60,21 @@ export const runsOf = name => runsOfGroup(runs, name);
 const toggled = new Map();
 /** Show a run open on its card (a notification click). */
 export const unfold = id => { toggled.set(id, true); };
+export const fold = id => { toggled.set(id, false); };
+export const isUnfolded = id => !!toggled.get(id);
 /** Mark a task's finished runs as seen (its card was opened). */
 export function markSeen(name) {
   for (const r of runsOf(name)) if (!r.seen && !LIVE.has(r.status)) AR.markSeen(r.id).catch(() => {});
 }
 export const workingCount = () => runs.filter(r => LIVE.has(r.status)).length;
 export const allRuns = () => runs;
+export const folderMap = () => folders;
 export const agentList = () => agents;
 
 /* ---------- on the board ---------- */
+
+/** An agent's initial on its color. */
+export const avatar = a => `<span class="wk-av" style="background:var(--g-${ctx.esc(a?.color || 'grey')})" aria-hidden="true">${ctx.esc((a?.name || '?').slice(0, 1).toUpperCase())}</span>`;
 
 /** The agent chip on a task's row. */
 export function rowChip(name) {
@@ -78,7 +84,9 @@ export function rowChip(name) {
   const esc = ctx.esc;
   const one = x => `${x.name}: ${STATUS_LABEL[x.status] || x.status}. ${runMeta(x)}\nTask: ${x.task}${x.question ? `\nQuestion: ${x.question}` : ''}${x.error ? `\n${x.error}` : ''}`;
   const tip = `${list.slice(0, 5).map(one).join('\n\n')}${list.length > 5 ? `\n\n+${list.length - 5} more` : ''}\nClick to see what ${list.length > 1 ? 'they' : 'it'} did.`;
-  return `<div class="b-watches"><button class="ag-chip st-${CHIP[r.status] || 'stop'}" data-act="b-open" type="button" title="${esc(tip)}">${BOT}<span>${esc(groupChipText(list))}</span></button></div>`;
+  const who = agents.find(a => a.id === r.agentId) || { name: r.name, color: 'grey' };
+  const lead = LIVE.has(r.status) ? '<span class="ai-spin" aria-hidden="true"></span>' : avatar(who);
+  return `<button class="ag-chip st-${CHIP[r.status] || 'stop'}" data-act="b-open" type="button" title="${esc(tip)}" aria-label="${esc(groupChipText(list))}">${lead}<span>${esc(groupChipShort(list))}</span></button>`;
 }
 
 /** The Delegate button for a row (or the card). */
@@ -86,16 +94,20 @@ export function delegateButton({ compact = false } = {}) {
   return `<button class="b-act ag-deleg${compact ? ' icon' : ''}" data-act="ag-delegate" type="button" title="Delegate a task on this group to an agent (a Claude Code session on this computer)" aria-label="Delegate to an agent">${BOT}${compact ? '' : '<span>Delegate</span>'}</button>`;
 }
 
-/** A task's runs on its card. With several, the ones that work or need you are open; the others fold to their head. */
-export function cardSection(name) {
-  const list = runsOf(name);
+/** A task's runs that no to-do on its card tells about (told: their ids). With several, the ones that work or need you are open. */
+export function cardSection(name, told = new Set()) {
+  const list = runsOf(name).filter(r => !told.has(r.id));
   if (!list.length) return '';
   if (list.length === 1) return runHtml(list[0], true);
-  return `<div class="ag-runs"><div class="b-label">${list.length} agent runs${list.some(r => LIVE.has(r.status)) ? ` · ${list.filter(r => LIVE.has(r.status)).length} working` : ''}</div>${list.map((r, i) => runHtml(r, toggled.has(r.id) ? toggled.get(r.id) : (LIVE.has(r.status) || r.status === 'needs_you' || i === 0), true)).join('')}</div>`;
+  return `<div class="ag-runs"><div class="b-label">Earlier agent work</div>${list.map((r, i) => runHtml(r, toggled.has(r.id) ? toggled.get(r.id) : (LIVE.has(r.status) || r.status === 'needs_you' || i === 0), { fold: true })).join('')}</div>`;
 }
+/** A run inside its to-do, which already says who, what and how it's going: the steps, the whole result, and the tools. */
+export const metaOf = r => runMeta(r);
+export const forget = id => AR.dismissRun(id).catch(() => {});
+export const runInTodo = r => runHtml(r, true, { inTodo: true });
 
 /** One run: who, how it's going, the task, its steps, the result or question, and what you can do. */
-function runHtml(r, open, fold = false) {
+function runHtml(r, open, { fold = false, inTodo = false } = {}) {
   const esc = ctx.esc;
   const live = LIVE.has(r.status);
   const steps = (r.steps || []).slice(-40);
@@ -105,9 +117,12 @@ function runHtml(r, open, fold = false) {
     const now = live && !thinking && i === steps.length - 1 && s.kind !== 'say' && s.kind !== 'you';
     return `<li class="k-${esc(s.kind)}${s.failed ? ' failed' : ''}${now ? ' now' : ''}"><span class="i" aria-hidden="true">${STEP_ICON[s.kind] || '·'}</span><span class="t" title="${esc(s.text)}">${esc(s.text)}${s.denied ? ' <em>(not allowed)</em>' : s.failed ? ' <em>(failed)</em>' : ''}</span><span class="at">${s.at ? ago(s.at) : ''}</span></li>`;
   };
-  const body = String(r.result || '').replace(/\n?\**NEEDS YOU:?\**:?.*$/is, '').trim();
+  const learned = LIVE.has(r.status) ? [] : factsOf(r.result);
+  const body = finishOf(r.result).summary.replace(/\n?\**NEEDS YOU:?\**:?.*$/is, '').trim();
   let outcome = '';
-  if (r.status === 'needs_you') outcome = `<div class="ag-out ask"><span class="b-label">Question</span><p>${esc(r.question)}</p>${body ? `<details><summary>What it said before</summary><div class="ag-text">${esc(body)}</div></details>` : ''}</div>`;
+  if (r.status === 'needs_you' && inTodo) outcome = body ? `<div class="ag-out"><span class="b-label">What it said before</span><div class="ag-text">${esc(body)}</div></div>` : '';
+  else if (r.status === 'needs_you') outcome = `<div class="ag-out ask"><span class="b-label">Question</span><p>${esc(r.question)}</p>${body ? `<details><summary>What it said before</summary><div class="ag-text">${esc(body)}</div></details>` : ''}</div>`;
+  else if (r.status === 'done' && finishOf(r.result).notDone) outcome = `<div class="ag-out bad"><span class="b-label">Not done</span><p>${esc(finishOf(r.result).notDone)}</p>${body ? `<div class="ag-text">${esc(body)}</div>` : ''}</div>`;
   else if (r.status === 'done') outcome = `<div class="ag-out ok"><span class="b-label">Result</span><div class="ag-text">${esc(body || 'Finished without a summary.')}</div></div>`;
   else if (r.status === 'failed' || r.status === 'stopped') outcome = `<div class="ag-out bad"><span class="b-label">${r.status === 'failed' ? 'Failed' : 'Stopped'}</span><p>${esc(r.error || 'It ended early.')}</p>${body ? `<div class="ag-text">${esc(body)}</div>` : ''}</div>`;
   const files = (r.files || []).length ? `<div class="ag-files">${r.files.slice(0, 12).map(f => `<code>${esc(f)}</code>`).join('')}${r.files.length > 12 ? `<span class="b-dim">+${r.files.length - 12} more</span>` : ''}</div>` : '';
@@ -117,18 +132,18 @@ function runHtml(r, open, fold = false) {
   if (fold && !open) {
     return `<div class="ag-run folded st-${CHIP[r.status] || 'stop'}" data-run="${esc(r.id)}"><button class="ag-head" data-act="ag-fold" type="button" aria-expanded="false" title="Show this run">${head}<span class="ag-fold-task">${esc(r.task)}</span></button></div>`;
   }
-  return `<div class="ag-run st-${CHIP[r.status] || 'stop'}" data-run="${esc(r.id)}">
-    ${fold ? `<button class="ag-head" data-act="ag-fold" type="button" aria-expanded="true" title="Fold this run">${head}</button>` : `<div class="ag-head">${head}</div>`}
-    <div class="ag-task"><span class="b-label">Task</span><p>${esc(r.task)}</p></div>
+  return `<div class="ag-run${inTodo ? ' in-todo' : ''} st-${CHIP[r.status] || 'stop'}" data-run="${esc(r.id)}">
+    ${inTodo ? '' : `${fold ? `<button class="ag-head" data-act="ag-fold" type="button" aria-expanded="true" title="Fold this run">${head}</button>` : `<div class="ag-head">${head}</div>`}
+    <div class="ag-task"><span class="b-label">Task</span><p>${esc(r.task)}</p></div>`}
     ${r.note ? `<p class="ag-note">${esc(r.note)}</p>` : ''}
     ${steps.length ? `<ol class="ag-steps" aria-label="What the agent did">${steps.map(stepLi).join('')}${thinking ? `<li class="now"><span class="i" aria-hidden="true"><span class="ai-spin"></span></span><span class="t">${esc(r.now || 'Thinking…')}</span><span class="at">now</span></li>` : ''}</ol>` : live ? '<p class="ag-note"><span class="ai-spin" aria-hidden="true"></span> Starting Claude Code…</p>' : ''}
-    ${outcome}${files}
-    ${live ? '' : `<div class="ag-reply"><input type="text" id="agReply-${esc(r.id)}" maxlength="${MAX_TASK}" placeholder="${r.status === 'needs_you' ? `Answer ${esc(r.name)}…` : r.status === 'done' ? `Ask ${esc(r.name)} for more…` : `Tell ${esc(r.name)} how to continue…`}" aria-label="Reply to ${esc(r.name)}"><button class="btn sm${r.status === 'needs_you' ? ' primary' : ''}" data-act="ag-reply" type="button">${r.status === 'needs_you' ? 'Send' : 'Continue'}</button></div>`}
+    ${outcome}${learned.length ? `<div class="ag-out"><span class="b-label">Remembered for next time</span>${learned.map(f => `<p>${esc(f)}</p>`).join('')}</div>` : ''}${files}
+    ${live || inTodo ? '' : `<div class="ag-reply"><input type="text" id="agReply-${esc(r.id)}" maxlength="${MAX_TASK}" placeholder="${r.status === 'needs_you' ? `Answer ${esc(r.name)}…` : r.status === 'done' ? `Ask ${esc(r.name)} for more…` : `Tell ${esc(r.name)} how to continue…`}" aria-label="Reply to ${esc(r.name)}"><button class="btn sm${r.status === 'needs_you' ? ' primary' : ''}" data-act="ag-reply" type="button">${r.status === 'needs_you' ? 'Send' : 'Continue'}</button></div>`}
     <div class="ag-foot">
       ${r.prUrl ? '<button class="btn sm ghost" data-act="ag-pr" type="button">Open PR</button>' : ''}
       ${cmd ? `<button class="btn sm ghost" data-act="ag-term" type="button" title="Copy: ${esc(cmd)}">Open in terminal</button>` : ''}
       <span class="grow"></span>
-      ${live ? '<button class="btn sm ghost danger" data-act="ag-stop" type="button">Stop</button>' : '<button class="btn sm ghost" data-act="ag-dismiss" type="button" title="Forget this run. Its changes stay in the folder.">Dismiss</button>'}
+      ${live && !inTodo ? '<button class="btn sm ghost danger" data-act="ag-stop" type="button">Stop</button>' : inTodo ? '' : '<button class="btn sm ghost" data-act="ag-dismiss" type="button" title="Forget this run. Its changes stay in the folder.">Dismiss</button>'}
     </div>
   </div>`;
 }
@@ -204,6 +219,7 @@ export function openTabMenu(tabId, x, y, { openSheet }) {
       const tab = await chrome.tabs.get(tabId);
       const res = await delegateTabTo(tab, b.dataset.agent);
       if (res.sheet) { openSheet(tabId, b.dataset.agent); return; }
+      if (res.queued) { ctx.toast(`${esc(res.queued)} is waiting its turn on ${esc(res.group.name)}: ${MAX_RUNNING} agents are already working. It starts by itself.`); return; }
       ctx.toast(`${esc(res.run.name)} started on ${esc(res.group.name)}${res.group.made ? ', a new group for this tab' : ''}. You’ll get a notification when it’s done or needs you.`);
     } catch (err) { ctx.toast(`${esc(name)} couldn’t start: ${esc(err?.message || String(err))}`); }
   });
@@ -215,14 +231,7 @@ export function openTabMenu(tabId, x, y, { openSheet }) {
 async function contextOf(r) {
   const tabs = r.g.tabs;
   const cache = (await chrome.storage.local.get('prBadges').catch(() => ({}))).prBadges || {};
-  const prs = prsOfTabs(tabs).map(p => {
-    const d = cache[prKey(p.repo, p.number)]?.data || {};
-    return { kind: 'pr', repo: p.repo, number: p.number, url: p.url, head: d.head || '', base: d.base || '', title: d.title || '', tabIds: p.tabIds };
-  });
-  const runsOf = runsOfTabs(tabs).map(p => ({ kind: 'run', repo: p.repo, run: p.run || '', file: p.file || '', branch: p.branch || '', url: p.url, tabIds: p.tabIds }));
-  const used = new Set([...prs, ...runsOf].flatMap(x => x.tabIds));
-  const others = tabs.filter(t => !used.has(t.id) && /^https?:/.test(t.url || t.pendingUrl || '')).map(t => ({ kind: 'tab', title: ctx.titleOf(t), url: t.url || t.pendingUrl, tabIds: [t.id] }));
-  return { prs, runs: runsOf, others };
+  return contextOfTabs(tabs, cache, ctx.titleOf);
 }
 
 /** The Delegate sheet for the task holding tab `tabId`. Returns false when no task holds it. */
@@ -241,7 +250,7 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
     return;
   }
   const live = runs.filter(x => LIVE.has(x.status));
-  if (live.length >= MAX_RUNNING) { ctx.toast(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`); return; }
+  if (live.length >= MAX_RUNNING) { ctx.toast(`${MAX_RUNNING} agents are already working. Add a to-do on the card instead: it starts when one finishes.`); return; }
   const here = live.filter(x => x.group === r.name);
   const c = await contextOf(r);
   const repo = c.prs[0]?.repo || c.runs[0]?.repo || '';
@@ -358,8 +367,11 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
       try {
         const run = await AR.startRun({ agent: pick, group: r.name, groupId: r.g.id, task, items: chosen, folder, model: $b('#agModel').value, effort: $b('#agEffort').value,
           branch: pr?.head || '', repo, prUrl: pr?.url || '' });
+        await addRunTodo({ id: r.g.id, name: r.name }, run, task).catch(e => console.warn('No to-do for the run', e));
         ctx.closeModal();
+        toggled.set(run.id, true);
         ctx.openCard?.(r.g.id);
+        ctx.renderBoardIfShown?.();
         ctx.toast(`${esc(run.name)} is working on ${esc(r.name)}${here.length ? `, alongside ${here.length === 1 ? esc(here[0].name) : `${here.length} other agents`}` : ''}. You’ll get a notification when it’s done or needs you.`);
       } catch (e) {
         btn.disabled = false; btn.textContent = 'Start agent';

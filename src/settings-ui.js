@@ -5,6 +5,8 @@ import { lanesPanelHtml, wireLanes } from './lanes-ui.js';
 import { currentLanes } from './lib/board.js';
 import { LANES_KEY } from './lib/lanes.js';
 import { agentsPanelHtml, wireAgents, botIcon } from './agents-ui.js';
+import { guidePanelHtml, wireGuide, loadGuidePanel, guideIcon } from './guide-ui.js';
+import { saveGuide, applyMemory } from './lib/guide-store.js';
 import { loadAgents, saveAgents } from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
 import { claudeCodeInstallCommand } from './lib/ai-core.js';
@@ -28,7 +30,7 @@ const esc = s => ctx.esc(s);
 const CC_OK = 'tabdesk.claudeCodeOk';
 const ccWorked = () => { try { return !!localStorage.getItem(CC_OK); } catch { return false; } };
 const TAB_KEY = 'tabdesk.settingsTab';
-const TABS = ['general', 'board', 'agents'];
+const TABS = ['general', 'board', 'agents', 'guide'];
 const lastTab = () => { try { const t = localStorage.getItem(TAB_KEY); return TABS.includes(t) ? t : 'general'; } catch { return 'general'; } };
 
 /** The Claude Code helper part of Settings: Test connection, and the install command for each OS. */
@@ -76,13 +78,14 @@ export async function openSettings(opts = {}) {
   const os = /Win/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'win' : /Mac/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'mac' : 'linux';
   const strip = await getTabStrip();
   const agentDefs = await loadAgents().catch(() => []);
+  const guideDefs = await loadGuidePanel();
   const picks = (s.rules || []).filter(r => r.pick);
   const tab = TABS.includes(opts.tab) ? opts.tab : lastTab();
   const tabBtn = (id, icon, label) => `<button class="settings-tab" role="tab" id="setTab-${id}" data-tab="${id}" aria-controls="setPanel-${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" type="button">${icon}<span>${label}</span></button>`;
   ctx.openModal(`<div class="dialog-head"><h2>Settings</h2></div>
     <div class="settings-layout">
       <nav class="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
-        ${tabBtn('general', IC.gear, 'General')}${tabBtn('board', IC.lanes, 'Stages')}${tabBtn('agents', botIcon(), 'Agents')}
+        ${tabBtn('general', IC.gear, 'General')}${tabBtn('board', IC.lanes, 'Stages')}${tabBtn('agents', botIcon(), 'Agents')}${tabBtn('guide', guideIcon, 'Agent guide')}
       </nav>
       <div class="dialog-body ai-settings settings-panels">
       <section class="settings-panel" role="tabpanel" id="setPanel-general" aria-labelledby="setTab-general" ${tab === 'general' ? '' : 'hidden'}>
@@ -123,6 +126,10 @@ export async function openSettings(opts = {}) {
       <section class="settings-panel" role="tabpanel" id="setPanel-agents" aria-labelledby="setTab-agents" ${tab === 'agents' ? '' : 'hidden'}>
       ${agentsPanelHtml()}
       </section>
+
+      <section class="settings-panel" role="tabpanel" id="setPanel-guide" aria-labelledby="setTab-guide" ${tab === 'guide' ? '' : 'hidden'}>
+      ${guidePanelHtml()}
+      </section>
       </div>
     </div>
     <div class="dialog-foot"><button class="btn" data-m="cancel" type="button">Cancel</button><button class="btn primary" data-m="ok" type="button">Save</button></div>`,
@@ -154,6 +161,7 @@ export async function openSettings(opts = {}) {
     });
     const lanesEd = wireLanes(box, currentLanes(), { esc, toast: ctx.toast });
     const agentsEd = wireAgents(box, agentDefs, { esc, toast: ctx.toast });
+    const guideEd = wireGuide(box, guideDefs, { esc, toast: ctx.toast, agents: agentDefs, project: opts.project });
     wireClaudeCode(box, os, extId);
     const forget = new Set();
     box.querySelectorAll('[data-m=pickdel]').forEach(b => b.onclick = () => { const li = b.closest('li'); forget.add(li.dataset.pattern); li.remove(); });
@@ -190,12 +198,15 @@ export async function openSettings(opts = {}) {
       if (lanesOut.error) { ctx.toast(esc(lanesOut.error)); return; }
       const agentsOut = agentsEd.collect();
       if (agentsOut.error) { ctx.toast(esc(agentsOut.error)); return; }
+      const guideOut = guideEd.collect();
+      if (guideOut.error) { ctx.toast(esc(guideOut.error)); return; }
       // Agents and badges talk to the helper: ask for native messaging inside the click, before any await.
       if ((agentsEd.changed() && agentsOut.agents.length) || ($b('#aiPrBadges').checked && !s.prBadges)) AI.requestNativeAccess();
       await saveTabStrip({ collapseOthers: $b('#stripCollapseOthers').checked });
       // Every Tab Desk page applies the new stages when this is stored (board-ui.js loadLanes).
       if (lanesEd.changed()) await chrome.storage.local.set({ [LANES_KEY]: lanesOut.lanes });
       if (agentsEd.changed()) await saveAgents(agentsOut.agents);
+      if (guideEd.changed()) { await saveGuide(guideOut.guide); await applyMemory(guideOut.memory); }
       const patch = { prBadges: $b('#aiPrBadges').checked };
       if (forget.size) {
         const now = await AI.getSettings();

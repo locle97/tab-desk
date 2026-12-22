@@ -24,6 +24,8 @@ import { pickElement } from './lib/picker.js';
 import { readerFor, pagesLikePattern } from './lib/reading.js';
 import { watchRuleFor, cleanPick } from './lib/ai-core.js';
 import * as AG from './agents-ui.js';
+import * as WK from './work-ui.js';
+import * as GD from './guide-ui.js';
 
 const GROUPS_KEY = 'boardGroups';
 const META_KEY = 'boardMeta';
@@ -38,6 +40,7 @@ let rows = [];               // last drawn rows: { g, name, stage, lead, since, 
 let openId = null;           // group id whose resume card is open
 let selId = null;            // keyboard selection
 let back = null;             // { away, since, current } while the welcome-back strip shows
+const lastNames = new Map();  // group id → the name it had at the last draw
 const allTabsOpen = new Set(); // group ids whose closed row lists every tab, not just the first ones
 let saveTimer = null;
 const dirty = new Set();      // names changed here and not saved yet
@@ -60,7 +63,8 @@ function applyLanes(raw) {
 }
 
 export async function initBoard(c) {
-  ctx = c;
+  // Redraws wait while you type a reply or in a card's to-dos (work-ui.js draws again once you pause).
+  ctx = { ...c, renderBoardIfShown: () => { if (!WK.typing() && !editing()) c.renderBoardIfShown(); } };
   try {
     const got = await chrome.storage.local.get([GROUPS_KEY, META_KEY, W.WATCH_KEY, W.EVERY_KEY]);
     entries = forgetOld(got[GROUPS_KEY] || {});
@@ -69,7 +73,10 @@ export async function initBoard(c) {
     lastEvery = W.cleanEvery(got[W.EVERY_KEY]);
     access = await AI.hasPageAccess().catch(() => false);
   } catch (e) { console.error('Board storage failed to load', e); }
-  await AG.initAgents({ ...c, openCard: id => { if (openId !== id) toggleRow(id); } }).catch(e => console.error('Agents failed to start', e));
+  const openCard = id => { if (openId !== id) toggleRow(id); };
+  await AG.initAgents({ ...ctx, openCard }).catch(e => console.error('Agents failed to start', e));
+  await GD.initGuide(ctx).catch(e => console.error('The agent guide failed to load', e));
+  await WK.initWork({ ...ctx, openCard, rowsNow: () => rows, openRunCard }).catch(e => console.error('Work items failed to start', e));
   // Watchers that asked the AI (removed) are dropped (redrawn on the change).
   W.migrateWatchers().catch(e => console.error('Watchers failed to migrate', e));
   const away = awayFor(meta.lastActive);
@@ -83,13 +90,17 @@ export async function initBoard(c) {
     if (ch[W.EVERY_KEY]) lastEvery = W.cleanEvery(ch[W.EVERY_KEY].newValue);
     if ((ch[GROUPS_KEY] || ch[W.WATCH_KEY]) && !editing()) ctx.renderBoardIfShown();
   });
+  // A click on the empty board closes the open card.
+  document.addEventListener('click', e => {
+    if (openId != null && e.target.isConnected && e.target.closest('.pane.is-board') && !e.target.closest('.b-detail, .b-row, button, a, input, select')) toggleRow(openId);
+  });
   chrome.permissions?.onAdded?.addListener(() => { AI.hasPageAccess().then(a => { access = a; }); });
   // Ages and "last check 1 min ago" move with time.
   setInterval(() => { if (!editing()) ctx.renderBoardIfShown(); }, 30 * 1000);
   noteActivity();
 }
 
-const editing = () => !!document.activeElement?.closest?.('.b-detail textarea, .w-sheet, .ag-reply, .ag-sheet');
+const editing = () => !!document.activeElement?.closest?.('.w-sheet, .ag-reply, .ag-sheet');
 const entryOf = name => entries[name] || {};
 function setEntry(name, e) { entries[name] = e; dirty.add(name); saveSoon(); }
 function saveSoon() {
@@ -138,7 +149,12 @@ const urlOf = t => t.url || t.pendingUrl || '';
 function buildRows() {
   const now = Date.now();
   const out = [];
-  for (const g of ctx.model().groups) {
+  const groups = ctx.model().groups;
+  for (const g of groups) {
+    // A renamed task stays in its stage.
+    const was = lastNames.get(g.id);
+    if (was && was !== g.name && entries[was] && !isPlaced(entryOf(g.name)) && !groups.some(x => x.name === was)) setEntry(g.name, { ...entries[was] });
+    lastNames.set(g.id, g.name);
     const e = entryOf(g.name);
     if (!e.since) setEntry(g.name, { ...e, since: now, seen: now });
     else if (now - (e.seen || 0) > 60 * 60 * 1000) setEntry(g.name, { ...e, seen: now });
@@ -153,13 +169,15 @@ export function boardCounts() {
     tasks: rows.filter(r => r.stage !== 'done').length,
     watched: new Set(watchers.filter(w => w.state === 'on').map(w => w.group)).size,
     agents: AG.workingCount(),
+    check: rows.reduce((n, r) => n + WK.toCheckOf(r), 0),
   };
 }
 export function countsHtml() {
-  const { tasks, watched, agents } = boardCounts();
+  const { tasks, watched, agents, check } = boardCounts();
   const parts = [`${tasks} ${tasks === 1 ? 'task' : 'tasks'}`];
   if (watched) parts.push(`${watched} watched`);
   if (agents) parts.push(`${agents} ${agents === 1 ? 'agent' : 'agents'} working`);
+  if (check) parts.push(`${check} to check`);
   return parts.join(' · ');
 }
 
@@ -225,34 +243,32 @@ function rowTabs(r) {
 }
 
 export function renderBoard({ columns = false } = {}) {
+  WK.keepFocus();
   const ICON = ctx.ICON, esc = ctx.esc;
   const now = Date.now();
   if (openId != null && !rows.some(r => r.g.id === openId)) openId = null;
   let h = `<div class="board${columns ? ' cols' : ''}" id="board" style="--lanes:${LANES.length}">`;
   h += backStrip();
+  h += WK.teamStrip();
   LANES.forEach((lane, li) => {
     const list = sortRows(rows.filter(r => r.stage === lane));
     const s = STAGE[lane];
     h += `<section class="b-lane" data-lane="${lane}" data-who="${s.who}" data-lane-drop="${lane}" aria-label="${esc(s.label)}">
-      <div class="b-lane-head"><span class="b-lane-num" aria-hidden="true">${li + 1}</span><span class="b-lane-name">${esc(s.label)}</span><span class="n" title="${list.length} ${list.length === 1 ? 'task' : 'tasks'}">${list.length}</span><span class="why">${s.who === 'agent' ? 'agent works' : 'you work'}</span></div>`;
-    if (!list.length) h += `<div class="b-empty">Nothing in ${esc(s.label)}.</div>`;
+      <div class="b-lane-head" title="${s.who === 'agent' ? 'An agent works in this stage' : 'You work in this stage'}"><span class="b-lane-dot" aria-hidden="true"></span><span class="b-lane-name">${esc(s.label)}</span><span class="n" title="${list.length} ${list.length === 1 ? 'task' : 'tasks'}">${list.length || ''}</span></div>`;
     for (const r of list) {
       const running = r.watchers.filter(w => w.state === 'on').length;
       const btns = rowButtons(r.stage, { watching: running > 0 });
       const open = openId === r.g.id;
-      // An open card shows its agents' results, so they count as seen (the border stops being green).
-      if (open) AG.markSeen(r.name);
       const cs = cardState(r.watchers, AG.runsOf(r.name));
-      h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}${cs ? ` cs-${cs}` : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${open}" title="Click for its stage, agents and watchers. Drag it to any stage.">
+      h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}${cs ? ` cs-${cs}` : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${open}" aria-label="${esc(r.name)}">
         <div class="b-main">
-          <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span>${r.placed ? '' : '<span class="b-manual" title="Tab Desk put it in the first stage. Drag it to the right stage.">new</span>'}<span class="b-age" title="In ${esc(s.label)} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
+          <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span><span class="b-age" title="In ${esc(s.label)} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
           ${watchChips(r)}
-          ${AG.rowChip(r.name)}
+          ${WK.cardLine(r)}
         </div>
         <span class="b-btns">${AG.delegateButton({ compact: true })}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${running}</span>` : ''}</button>`).join('')}</span>
-        ${open ? '' : rowTabs(r)}
+        ${rowTabs(r)}
       </div>`;
-      if (openId === r.g.id) h += detail(r);
     }
     h += '</section>';
   });
@@ -260,16 +276,26 @@ export function renderBoard({ columns = false } = {}) {
   h += `<div class="b-done" data-lane-drop="done">${done.length ? `<span class="b-done-head">${done.length} done</span>` : '<span class="b-done-head">Done · drag a task here when it’s finished</span>'}
     ${done.map(r => `<div class="b-done-row" data-bgid="${r.g.id}" draggable="true"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span><button class="link" data-act="b-move" data-to="${LANES.at(-1)}" type="button" title="Move it back to ${esc(LANE_LABEL[LANES.at(-1)])}. Or drag it to any stage.">Not done</button><button class="link" data-act="b-save-close" type="button" title="Save this group as a workspace and close its tabs">Save &amp; close</button></div>`).join('')}
   </div>`;
-  return h + '</div>';
+  h += '</div>';
+  const open = openId != null && rows.find(r => r.g.id === openId);
+  if (open) { AG.markSeen(open.name); h += detail(open); keepScroll(); }
+  shownId = openId;
+  return h;
 }
 
+const CLOSE = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+let shownId = null; // the card the side panel showed at the last draw, so only a newly opened one slides in
+/** A redraw keeps the open card where you scrolled it. */
+function keepScroll() {
+  const top = shownId === openId ? document.querySelector('.b-detail')?.scrollTop || 0 : 0;
+  if (top) queueMicrotask(() => { const n = document.querySelector('.b-detail'); if (n) n.scrollTop = top; });
+}
 
-/** The task's card: its stage, its agents, every tab to jump to with its watchers. */
+/** The task's card, in a panel at the side of the board: its stage, its to-dos, every tab to jump to with its watchers. */
 function detail(r) {
   const esc = ctx.esc;
   const s = STAGE[r.stage];
   const now = Date.now();
-  const stageLine = r.stage === 'done' ? 'Done.' : `In <b>${esc(s.label)}</b> for ${ageLabel(now - r.since)}.`;
   // Tabs in tab strip order, as in Chrome: switching to one doesn't move it. Click one to switch to it.
   const tabs = [...r.g.tabs].sort((a, b) => (a.windowId - b.windowId) || (a.index - b.index));
   // A watcher watches one tab, so it shows on that tab's row: what it looks for, how it's going, and
@@ -282,11 +308,12 @@ function detail(r) {
   const tabLi = t => {
     const url = urlOf(t);
     let host = ''; try { host = new URL(url).hostname.replace(/^www\./, ''); } catch {}
+    const about = GD.aboutTab(url);
     const mine = r.watchers.filter(w => W.watchesTab(w, t));
     const running = mine.filter(w => w.state === 'on').length;
     const badges = ctx.PRUI ? ctx.PRUI.tabBadgesHtml(t, { compact: ctx.PANEL }) : '';
     return `<li class="b-tabrow${mine.length ? ' watched' : ''}${t.active ? ' active' : ''}" data-tid="${t.id}"><div class="b-tabhead"><button class="b-tab" data-act="b-tab" data-tid="${t.id}" type="button" title="Switch to this tab\n${esc(url)}">
-      ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t" title="${esc(ctx.titleOf(t))}\n${esc(url)}">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span></span>
+      ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t" title="${esc(ctx.titleOf(t))}\n${esc(url)}">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span>${about ? `<span class="b-about">${esc(about)}</span>` : ''}</span>
       ${t.active ? '<span class="live" title="The visible tab in its window"></span>' : ''}</button>
       ${badges ? `<span class="b-tmarks">${badges}</span>` : ''}
       ${`<button class="b-tabwatch${running ? ' on' : ''}" data-act="b-watch" data-tid="${t.id}" type="button" title="Pick a part of this tab to watch, and get a notification when it changes${running ? ` (${running} running)` : ''}" aria-label="Watch ${esc(ctx.titleOf(t))}">${ctx.ICON.eye || ''}<span>Watch</span></button>`}</div>
@@ -294,18 +321,18 @@ function detail(r) {
   };
   // Watchers whose tab was closed or moved to another group: shown once, so they can be dismissed.
   const lost = r.watchers.filter(w => !r.g.tabs.some(t => W.watchesTab(w, t)));
-  return `<div class="b-detail" data-bgid="${r.g.id}" data-lane="${r.stage}">
-    <div class="b-place"><label class="b-label" for="bplace-${r.g.id}">Stage</label>
-      <select id="bplace-${r.g.id}" data-bplace="${r.g.id}">${[...LANES, 'done'].map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
-      <span class="b-saved">${stageLine} Pick a stage here, or drag the row to any stage.</span></div>
-    ${AG.cardSection(r.name)}
-    <div><div class="b-label">${r.g.tabs.length} ${r.g.tabs.length === 1 ? 'tab' : 'tabs'}</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}</div>
+  const color = r.stage === 'done' ? 'green' : LANE_COLOR[r.stage];
+  return `<aside class="b-detail${shownId === r.g.id ? '' : ' enter'}" data-bgid="${r.g.id}" data-lane="${r.stage}" aria-label="${esc(r.name)}">
+    <header class="b-dhead"><h2><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span></h2>
+      <button class="icon-btn" data-act="b-close" type="button" title="Close (Esc)" aria-label="Close">${CLOSE}</button>
+      <div class="b-place" style="--lc:var(--g-${esc(color)})"><select id="bplace-${r.g.id}" data-bplace="${r.g.id}" aria-label="Stage">${[...LANES, 'done'].map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
+        ${r.stage === 'done' ? '' : `<span class="b-saved">In ${esc(s.label)} for ${ageLabel(now - r.since)}</span>`}</div></header>
+    ${WK.cardWork(r)}
+    ${AG.cardSection(r.name, WK.toldRuns(r))}
+    <div><div class="b-label">Tabs</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}</div>
     ${lost.length ? `<div><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}
-    <div class="b-moves">
-      <button class="btn sm ghost" data-act="ag-delegate" type="button" title="Hand a task on this group to an agent">${AG.botIcon()}Delegate</button>
-      <span class="grow"></span>
-      <button class="btn sm ghost" data-act="b-tabs" type="button" title="Open the group page">${ctx.ICON.go}Group page</button></div>
-  </div>`;
+    <footer class="b-dfoot">${WK.folderLine(r)}<button class="link" data-act="b-tabs" type="button">Open group page</button></footer>
+  </aside>`;
 }
 
 function backStrip() {
@@ -333,7 +360,7 @@ export function setLane(id, to, label = '') {
   if (!kind) return;
   const text = label || (kind === 'back' ? `Sent back to ${LANE_LABEL[to]}` : `Moved to ${LANE_LABEL[to]}`);
   setEntry(r.name, recordMove(prev, to, text, Date.now()));
-  openId = null;
+  if (to === 'done') openId = null;
   ctx.renderMain();
   ctx.toast(`${kind === 'back' ? 'Sent' : 'Moved'} ${ctx.esc(r.name)} ${kind === 'back' ? 'back ' : ''}to ${ctx.esc(LANE_LABEL[to])}`, async () => { setEntry(r.name, prev); ctx.renderMain(); });
 }
@@ -413,7 +440,7 @@ export function openRunCard(runId) {
   if (!r) return false;
   AG.unfold(runId);
   if (openId !== r.g.id) toggleRow(r.g.id); else ctx.renderBoardIfShown();
-  requestAnimationFrame(() => document.querySelector(`.ag-run[data-run="${runId}"]`)?.scrollIntoView({ block: 'center' }));
+  requestAnimationFrame(() => document.querySelector(`.ag-run[data-run="${runId}"]`)?.scrollIntoView({ block: 'nearest' }));
   return true;
 }
 
@@ -584,6 +611,7 @@ function openWatch(r, w = null, { tabId = null } = {}) {
 export function handleBoardAction(a, el, e) {
   const id = +(el.closest('[data-bgid]')?.dataset.bgid ?? NaN);
   const r = rowOf(id);
+  if (a.startsWith('wk-')) { if (r) selId = id; return WK.handleWorkAction(a, el, e, r); }
   if (a.startsWith('ag-')) { if (r) selId = id; return AG.handleAgentAction(a, el, e, r); }
   switch (a) {
     case 'b-btn': e.stopPropagation(); return runButton(r, +el.dataset.bi || 0), true;
@@ -598,6 +626,7 @@ export function handleBoardAction(a, el, e) {
       return quickWatch(r, r.g.tabs.find(t => t.id === +el.dataset.tid)), true;
     }
     case 'b-wstop': { const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.stopWatcher(wid).then(() => ctx.toast('Stopped watching.')); return true; }
+    case 'b-close': if (openId != null) toggleRow(openId); return true;
     case 'b-open': e.stopPropagation(); if (openId !== id) toggleRow(id); return true;
     case 'b-tab': { e.stopPropagation(); const t = r?.g.tabs.find(x => x.id === +el.dataset.tid); if (t) { selId = id; go(r, t); } return true; }
     case 'b-alltabs': e.stopPropagation(); allTabsOpen.has(id) ? allTabsOpen.delete(id) : allTabsOpen.add(id); ctx.renderMain(); return true;

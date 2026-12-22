@@ -11,6 +11,7 @@ import { UNTITLED } from './lib/model.js';
 import { ALARM as AGENT_ALARM, refreshRuns, runOfNotification, listRuns, loadAgents, ensureAlarm as ensureAgentAlarm } from './lib/agent-runs.js';
 import { LIVE as AGENT_LIVE, AGENTS_KEY } from './lib/agents.js';
 import { delegateFromMenu, menuItems } from './lib/quick-run.js';
+import { pump, groupRenamed, PUMP_KEYS } from './lib/work-run.js';
 import { updateBadge, openNextNeedsYou, BADGE_KEYS } from './lib/badge.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
@@ -159,7 +160,7 @@ chrome.tabs.onActivated.addListener(info => { collapseOtherGroups(info).catch(e 
 
 chrome.alarms.onAlarm.addListener(async alarm => {
   // Agents (lib/agent-runs.js): ask the helper how the working runs are going; notify when one settles.
-  if (alarm.name === AGENT_ALARM) { refreshRuns().catch(e => console.error('Agent check failed', e)); return; }
+  if (alarm.name === AGENT_ALARM) { await refreshRuns().catch(e => console.error('Agent check failed', e)); await runPump(); return; }
   const id = idOfAlarm(alarm.name);
   if (!id) return;
   await runCheck(id).catch(e => console.error('Watch check failed', e));
@@ -186,6 +187,13 @@ chrome.notifications.onButtonClicked.addListener((id, index) => {
   }
   chrome.notifications.clear(id);
 });
+
+// Work items (lib/work-run.js): this page alone starts the to-dos that wait, whenever a to-do, a run or an agent changes.
+const runPump = () => pump().catch(e => console.error('The to-do queue failed', e));
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && PUMP_KEYS.some(k => ch[k])) runPump(); });
+chrome.tabGroups.onUpdated.addListener(g => { groupRenamed(g).catch(e => console.error('Renaming a work item failed', e)).then(runPump); });
+chrome.tabGroups.onCreated.addListener(runPump);
+runPump();
 
 // Toolbar badge: cards that need you. Set at startup and whenever stored watchers or agent runs change,
 // so answering an agent or opening a changed card lowers it without reloading the extension.
