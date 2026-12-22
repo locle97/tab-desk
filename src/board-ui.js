@@ -25,6 +25,7 @@ import { readerFor, pagesLikePattern } from './lib/reading.js';
 import { watchRuleFor, cleanPick } from './lib/ai-core.js';
 import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
+import * as GD from './guide-ui.js';
 
 const GROUPS_KEY = 'boardGroups';
 const META_KEY = 'boardMeta';
@@ -74,6 +75,7 @@ export async function initBoard(c) {
   } catch (e) { console.error('Board storage failed to load', e); }
   const openCard = id => { if (openId !== id) toggleRow(id); };
   await AG.initAgents({ ...ctx, openCard }).catch(e => console.error('Agents failed to start', e));
+  await GD.initGuide(ctx).catch(e => console.error('The agent guide failed to load', e));
   await WK.initWork({ ...ctx, openCard, rowsNow: () => rows, openRunCard }).catch(e => console.error('Work items failed to start', e));
   // Watchers that asked the AI (removed) are dropped (redrawn on the change).
   W.migrateWatchers().catch(e => console.error('Watchers failed to migrate', e));
@@ -306,11 +308,12 @@ function detail(r) {
   const tabLi = t => {
     const url = urlOf(t);
     let host = ''; try { host = new URL(url).hostname.replace(/^www\./, ''); } catch {}
+    const about = GD.aboutTab(url);
     const mine = r.watchers.filter(w => W.watchesTab(w, t));
     const running = mine.filter(w => w.state === 'on').length;
     const badges = ctx.PRUI ? ctx.PRUI.tabBadgesHtml(t, { compact: ctx.PANEL }) : '';
     return `<li class="b-tabrow${mine.length ? ' watched' : ''}${t.active ? ' active' : ''}" data-tid="${t.id}"><div class="b-tabhead"><button class="b-tab" data-act="b-tab" data-tid="${t.id}" type="button" title="Switch to this tab\n${esc(url)}">
-      ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t" title="${esc(ctx.titleOf(t))}\n${esc(url)}">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span></span>
+      ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t" title="${esc(ctx.titleOf(t))}\n${esc(url)}">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span>${about ? `<span class="b-about">${esc(about)}</span>` : ''}</span>
       ${t.active ? '<span class="live" title="The visible tab in its window"></span>' : ''}</button>
       ${badges ? `<span class="b-tmarks">${badges}</span>` : ''}
       ${`<button class="b-tabwatch${running ? ' on' : ''}" data-act="b-watch" data-tid="${t.id}" type="button" title="Pick a part of this tab to watch, and get a notification when it changes${running ? ` (${running} running)` : ''}" aria-label="Watch ${esc(ctx.titleOf(t))}">${ctx.ICON.eye || ''}<span>Watch</span></button>`}</div>

@@ -174,6 +174,47 @@ try {
   await page.waitForSelector('.wk-todo.st-check:has-text("Please ask me")', { timeout: 30000 });
   step('a question turns the border orange and is answered on the to-do');
 
+  /* The guide: your instructions, what tabs are for, a project's context and memory reach the agent; what it learns comes back. */
+  await page.click('.b-dfoot [data-act=wk-guide]');
+  await page.waitForSelector('#setPanel-guide:not([hidden])');
+  assert.equal(await page.inputValue('#gdProject'), repo, 'opened on the card’s project');
+  await page.fill('#gdAll', 'A “story” is a Jira ticket. Write commit messages in English.');
+  await page.click('#gdOpen');
+  assert.deepEqual(await page.$$eval('.gd-tab [data-f=pattern]', ns => ns.map(n => n.value)), ['github.com']);
+  await page.fill('.gd-tab [data-f=about]', 'Code review: read the PR with gh');
+  await page.click('#gdAdd');
+  await page.fill('.gd-tab:last-child [data-f=pattern]', 'grafana.acme.dev');
+  await page.fill('.gd-tab:last-child [data-f=about]', 'Production metrics, only look');
+  await page.fill('#gdContext', 'Payments API. Staging is deployed from the develop branch.');
+  await page.fill('#gdFact', 'The e2e suite needs Node 22.');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.gd-mem li');
+  await shot('guide');
+  await page.click('.gd-preview summary');
+  await page.waitForFunction(() => /A “story” is a Jira ticket[\s\S]*grafana\.acme\.dev: Production metrics[\s\S]*develop branch[\s\S]*needs Node 22[\s\S]*# Your instructions/.test(document.querySelector('#gdPreview').textContent));
+  await page.click('[data-m=ok]');
+  await page.waitForSelector('.b-detail .b-about:has-text("Code review")');
+  await add('Please learn how to test, see https://grafana.acme.dev/d/1. @Investigator');
+  await page.waitForSelector('.wk-todo.st-check:has-text("Please learn")', { timeout: 30000 });
+  const learner = await page.evaluate(() => chrome.storage.local.get('agentRuns').then(r => r.agentRuns.find(x => /Please learn/.test(x.task)).id));
+  const sys = readFileSync(join(agentsDir, learner, 'system.txt'), 'utf8'), task = readFileSync(join(agentsDir, learner, 'prompt.txt'), 'utf8');
+  assert.match(sys, /story” is a Jira ticket[\s\S]*develop branch[\s\S]*- The e2e suite needs Node 22/);
+  assert.match(task, /acme\/payments: https:\/\/github\.com\/acme\/payments\/pull\/139.*What it’s for: Code review/);
+  assert.match(task, /A link in the task: https:\/\/grafana\.acme\.dev\/d\/1\. What it’s for: Production metrics/);
+  await until('the memory', () => chrome.storage.local.get('agentMemory').then(r => Object.values(r.agentMemory)[0].length === 2));
+  await page.click('.wk-todo:has-text("Please learn") [data-act=wk-open]');
+  await page.waitForSelector('.ag-out:has-text("Remembered for next time"):has-text("Start Docker")');
+  await shot('learned');
+  await page.click('.b-dfoot [data-act=wk-guide]');
+  await page.waitForFunction(() => document.querySelectorAll('.gd-mem li').length === 2);
+  assert.deepEqual(await page.$$eval('.gd-mem li', ns => ns.map(n => `${n.querySelector('input').value}|${n.querySelector('span').textContent}`)), ['Start Docker before npm test, or 12 tests fail.|Investigator', 'The e2e suite needs Node 22.|You'], 'a secret isn’t kept');
+  await shot('guide-memory');
+  await page.click('.gd-mem li:last-child button');
+  await page.click('[data-m=ok]');
+  await until('the forgotten note to go', () => chrome.storage.local.get('agentMemory').then(r => Object.values(r.agentMemory)[0].length === 1));
+  await page.click('.wk-todo:has-text("Please learn") [data-act=wk-remove]');
+  step('the agent guide reaches the agent: instructions, what tabs are for, context and memory; it adds what it learns, and you can forget it');
+
   /* Stop, edit, remove; a rename keeps everything. */
   await add('sleep @Investigator');
   await page.click('.wk-todo.st-run:has-text("sleep") [data-act=wk-open]');

@@ -7,6 +7,7 @@ import {
   AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, LEVELS, LEVEL_SHORT, MODELS, MINUTES, MAX_AGENTS, MAX_TASK, MAX_INSTRUCTIONS, COLORS, DEFAULT_AGENTS,
   STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, finishOf, groupChipText, groupChipShort, folderBusy, MAX_RUNNING,
 } from './lib/agents.js';
+import { factsOf } from './lib/guide.js';
 import { CLAUDE_EFFORTS } from './lib/ai-core.js';
 import { contextOfTabs, addRunTodo } from './lib/work-run.js';
 import * as AI from './lib/ai.js';
@@ -116,6 +117,7 @@ function runHtml(r, open, { fold = false, inTodo = false } = {}) {
     const now = live && !thinking && i === steps.length - 1 && s.kind !== 'say' && s.kind !== 'you';
     return `<li class="k-${esc(s.kind)}${s.failed ? ' failed' : ''}${now ? ' now' : ''}"><span class="i" aria-hidden="true">${STEP_ICON[s.kind] || '·'}</span><span class="t" title="${esc(s.text)}">${esc(s.text)}${s.denied ? ' <em>(not allowed)</em>' : s.failed ? ' <em>(failed)</em>' : ''}</span><span class="at">${s.at ? ago(s.at) : ''}</span></li>`;
   };
+  const learned = LIVE.has(r.status) ? [] : factsOf(r.result);
   const body = finishOf(r.result).summary.replace(/\n?\**NEEDS YOU:?\**:?.*$/is, '').trim();
   let outcome = '';
   if (r.status === 'needs_you' && inTodo) outcome = body ? `<div class="ag-out"><span class="b-label">What it said before</span><div class="ag-text">${esc(body)}</div></div>` : '';
@@ -135,7 +137,7 @@ function runHtml(r, open, { fold = false, inTodo = false } = {}) {
     <div class="ag-task"><span class="b-label">Task</span><p>${esc(r.task)}</p></div>`}
     ${r.note ? `<p class="ag-note">${esc(r.note)}</p>` : ''}
     ${steps.length ? `<ol class="ag-steps" aria-label="What the agent did">${steps.map(stepLi).join('')}${thinking ? `<li class="now"><span class="i" aria-hidden="true"><span class="ai-spin"></span></span><span class="t">${esc(r.now || 'Thinking…')}</span><span class="at">now</span></li>` : ''}</ol>` : live ? '<p class="ag-note"><span class="ai-spin" aria-hidden="true"></span> Starting Claude Code…</p>' : ''}
-    ${outcome}${files}
+    ${outcome}${learned.length ? `<div class="ag-out"><span class="b-label">Remembered for next time</span>${learned.map(f => `<p>${esc(f)}</p>`).join('')}</div>` : ''}${files}
     ${live || inTodo ? '' : `<div class="ag-reply"><input type="text" id="agReply-${esc(r.id)}" maxlength="${MAX_TASK}" placeholder="${r.status === 'needs_you' ? `Answer ${esc(r.name)}…` : r.status === 'done' ? `Ask ${esc(r.name)} for more…` : `Tell ${esc(r.name)} how to continue…`}" aria-label="Reply to ${esc(r.name)}"><button class="btn sm${r.status === 'needs_you' ? ' primary' : ''}" data-act="ag-reply" type="button">${r.status === 'needs_you' ? 'Send' : 'Continue'}</button></div>`}
     <div class="ag-foot">
       ${r.prUrl ? '<button class="btn sm ghost" data-act="ag-pr" type="button">Open PR</button>' : ''}

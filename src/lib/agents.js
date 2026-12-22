@@ -9,6 +9,7 @@
 //   agentFolders: { 'owner/name': folder }  the folder you last used for a GitHub repo
 
 import { CLAUDE_EFFORTS } from './ai-core.js';
+import { withoutFacts } from './guide.js';
 
 export const AGENTS_KEY = 'agents';
 export const RUNS_KEY = 'agentRuns';
@@ -102,14 +103,14 @@ const lineOf = name => new RegExp(`^[ \\t>*_-]*${name}:?[*_]*:?[ \\t]*(.+)$`, 'i
 const NOTE_RE = lineOf('NOTE FOR THE TEAM'), NOT_DONE_RE = lineOf('NOT DONE');
 /** What a finished run's last message says: { summary, note (for teammates), notDone (why it isn't finished, or '') }. */
 export function finishOf(text) {
-  const t = String(text || '');
+  const t = withoutFacts(text);
   const pick = re => (re.exec(t)?.[1] || '').replace(/[*_]+$/, '').trim();
   const summary = t.replace(NOTE_RE, '').replace(NOT_DONE_RE, '').replace(/\n{3,}/g, '\n\n').trim();
   return { summary, note: pick(NOTE_RE) || summary.replace(/\s+/g, ' ').slice(0, 400), notDone: pick(NOT_DONE_RE) };
 }
 
-/** The agent's instructions, as appended to Claude Code's own system prompt. The helper adds where it works. */
-export function buildSystem(agent, { team = false } = {}) {
+/** The agent's instructions, as appended to Claude Code's own system prompt. guide: what every agent reads (guide.js guideText). The helper adds where it works. */
+export function buildSystem(agent, { team = false, guide = '' } = {}) {
   const rules = {
     read: 'You may read files and run commands that only read (gh, git log, git diff and the like). You can’t edit files or push: report what you find.',
     edit: 'You may edit files, run commands (tests, builds) and commit. You can’t push: leave your commits for the person.',
@@ -117,6 +118,7 @@ export function buildSystem(agent, { team = false } = {}) {
   }[agent.level] || '';
   return [
     `You are “${agent.name}”, an agent the person started from Tab Desk (their Chrome extension) to do one task on their computer. They aren’t watching: work on your own until the task is done, then stop.`,
+    ...(guide ? [guide] : []),
     '',
     '# Your instructions',
     agent.instructions || 'Do the task you are given, carefully and completely.',
@@ -133,14 +135,16 @@ export function buildSystem(agent, { team = false } = {}) {
 
 /**
  * What the agent gets from the task's tabs, as lines for the prompt. Addresses and facts, not page text:
- * the agent reads them itself. items: [{ kind: 'pr'|'run'|'tab'|'summary', … }].
+ * the agent reads them itself. items: [{ kind: 'pr'|'run'|'tab'|'link'|'summary', about (what you said the page is for), … }].
  */
 export function contextLines(items) {
   const out = [];
+  const add = (it, line) => out.push(`- ${line}${it.about ? `. What it’s for: ${it.about}` : ''}`);
   for (const it of items || []) {
-    if (it.kind === 'pr') out.push(`- Pull request #${it.number} in ${it.repo}: ${it.url}${it.head ? ` (branch ${it.head}${it.base ? ` into ${it.base}` : ''})` : ''}${it.title ? `, “${it.title}”` : ''}`);
-    else if (it.kind === 'run') out.push(`- GitHub Actions ${it.run ? `run ${it.run}` : `workflow ${it.file}${it.branch ? ` on ${it.branch}` : ''}`} in ${it.repo}: ${it.url}`);
-    else if (it.kind === 'tab') out.push(`- A tab: ${it.title ? `“${it.title}” ` : ''}${it.url}`);
+    if (it.kind === 'pr') add(it, `Pull request #${it.number} in ${it.repo}: ${it.url}${it.head ? ` (branch ${it.head}${it.base ? ` into ${it.base}` : ''})` : ''}${it.title ? `, “${it.title}”` : ''}`);
+    else if (it.kind === 'run') add(it, `GitHub Actions ${it.run ? `run ${it.run}` : `workflow ${it.file}${it.branch ? ` on ${it.branch}` : ''}`} in ${it.repo}: ${it.url}`);
+    else if (it.kind === 'tab') add(it, `A tab: ${it.title ? `“${it.title}” ` : ''}${it.url}`);
+    else if (it.kind === 'link') add(it, `A link in the task: ${it.url}`);
     else if (it.kind === 'summary') out.push(`- Tab Desk’s summary of “${it.title}”: ${it.summary}`);
   }
   return out;
@@ -242,7 +246,7 @@ export function notification(run) {
   const notDone = run.status === 'done' ? finishOf(run.result).notDone : '';
   if (notDone) return { title: `${run.name} couldn’t finish${where}`.slice(0, 120), message: notDone.slice(0, 300) };
   const title = { done: `${run.name} finished${where}`, needs_you: `${run.name} needs you${where}`, failed: `${run.name} failed${where}`, stopped: `${run.name} stopped${where}` }[run.status] || `${run.name}${where}`;
-  const first = s => String(s || '').replace(/\n?NEEDS YOU:.*$/is, '').replace(/\s+/g, ' ').trim();
+  const first = s => withoutFacts(s).replace(/\n?NEEDS YOU:.*$/is, '').replace(/\s+/g, ' ').trim();
   const message = run.status === 'needs_you' ? run.question : run.status === 'done' ? first(run.result) : run.error || first(run.result);
   return { title: title.slice(0, 120), message: String(message || '').slice(0, 300) };
 }

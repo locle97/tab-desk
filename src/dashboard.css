@@ -1273,3 +1273,20 @@ body.panel .b-detail { width: 100%; border-left: 0; padding: 14px 14px 18px; }
 .board.cols .b-tabrow.mini { gap: 2px; }
 .board.cols .b-tmarks .prb-p { padding: 0 4px; }
 .board.cols .b-tmarks .prb .sq, .board.cols .b-tmarks .prb .cm span, .board.cols .b-more-row .prb .num { display: none; }
+/* ---------- Settings › Agent guide (guide-ui.js) ---------- */
+.gd-tabs { display: grid; gap: 6px; }
+.gd-tab { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.4fr) 28px; gap: 6px; align-items: center; }
+.gd-tab input, .gd-mem input, .gd-add input { width: 100%; min-width: 0; font: inherit; font-size: 13px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
+.gd-project { max-width: 320px; }
+.gd-mem { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 260px; overflow-y: auto; }
+.gd-mem li { display: grid; grid-template-columns: minmax(0, 1fr) auto 28px; gap: 8px; align-items: center; }
+.gd-mem input { border-color: transparent; background: var(--surface-2); }
+.gd-mem span { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.gd-none { margin: 0; }
+.gd-add { display: flex; gap: 8px; margin-top: 4px; }
+.gd-preview { margin-top: 18px; }
+.gd-preview summary { font-size: 13px; color: var(--muted); cursor: pointer; }
+.gd-preview pre { max-height: 320px; overflow: auto; margin: 8px 0 0; padding: 12px; border-radius: 9px; background: var(--surface-2); font-family: var(--font-mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wk-guide { flex: none; margin-left: auto; font-size: 12.5px; }
+.b-about { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 560px) { .gd-tab { grid-template-columns: minmax(0, 1fr) 28px; } .gd-tab [data-f="about"] { grid-column: 1; grid-row: 2; } }

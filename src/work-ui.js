@@ -87,7 +87,7 @@ export function teamStrip() {
     const word = `${TEAM_WORD[state]}${count > 1 ? ` ×${count}` : ''}`;
     const tip = state === 'ready' ? `${a.name}: ready` : `${a.name}: ${word}. Click to see the work.`;
     return `<button class="wk-agent st-${state}" data-act="wk-agent" data-agent="${esc(a.id)}" type="button" title="${esc(tip)}" aria-label="${esc(tip)}">${avatar(a)}${state === 'ready' ? '' : `<span class="n">${esc(a.name)}</span><span class="s">${esc(word)}</span>`}</button>`;
-  }).join('')}${ready ? `<span class="wk-ready">${ready} ready</span>` : ''}</section>`;
+  }).join('')}${ready ? `<span class="wk-ready">${ready} ready</span>` : ''}<button class="link wk-guide" data-act="wk-guide" type="button" title="What every agent reads: your instructions, what your tabs are for, project context and memory">Agent guide</button></section>`;
 }
 const avatar = a => AG.avatar(a);
 const agentOf = t => AG.agentList().find(a => a.id === t.agentId) || { name: t.agentName, color: 'grey' };
@@ -159,7 +159,7 @@ const hands = text => !!parseTodo(text, AG.agentList()).agent;
 /** Where agents work, at the foot of the card. */
 export function folderLine(r) {
   const folder = itemOf(r)?.folder;
-  return folder && !needFolder.has(r.g.id) ? `<span class="wk-folder" title="${ctx.esc(folder)}">Agents work in <b>${ctx.esc(folder.split(/[\\/]/).filter(Boolean).at(-1) || folder)}</b> <button class="link" data-act="wk-refolder" type="button">Change</button></span>` : '';
+  return folder && !needFolder.has(r.g.id) ? `<span class="wk-folder" title="${ctx.esc(folder)}">Agents work in <b>${ctx.esc(folder.split(/[\\/]/).filter(Boolean).at(-1) || folder)}</b> <button class="link" data-act="wk-refolder" type="button">Change</button> <button class="link" data-act="wk-guide" type="button" title="This project’s context and memory">Context</button></span>` : '';
 }
 
 /** One to-do: a line you can read at a glance. What you must do is on it; everything else shows when you click it. */
@@ -323,6 +323,7 @@ function addTodo(r, text, agent, ok, undo = () => {}) {
 
 /** data-act="wk-…" clicks (and Enter in a field). r: the board row. Returns true when handled. */
 export function handleWorkAction(a, el, e, r) {
+  if (a === 'wk-guide') { ctx.openSettings({ tab: 'guide', project: r ? itemOf(r)?.folder : '' }); return true; }
   if (a === 'wk-agent') {
     const mine = AG.allRuns().filter(x => x.agentId === el.dataset.agent);
     const x = mine.find(y => y.status === 'needs_you') || mine.find(y => LIVE.has(y.status));

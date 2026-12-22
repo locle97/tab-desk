@@ -58,6 +58,6 @@ process.stdin.on('end', async () => {
   if (/sleep/.test(input)) await new Promise(r => setTimeout(r, 60000));
   if (/crash/.test(input)) process.exit(3);
   if (/fail/.test(input)) { await out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 529 overloaded', num_turns: 2, total_cost_usd: 0.01, api_error_status: 529 }); process.exit(1); }
-  const result = /\bask\b/.test(input) ? 'I fixed the test, but the e2e run needs a key.\n\nNEEDS YOU: Where should STRIPE_TEST_KEY come from?' : `Done. Wrote notes.txt for: ${input.trim().split('\n')[0]}`;
+  const result = /\blearn\b/.test(input) ? 'The tests run with Docker up.\n\nREMEMBER: Start Docker before npm test, or 12 tests fail.\nREMEMBER: api_key: abc123' : /\bask\b/.test(input) ? 'I fixed the test, but the e2e run needs a key.\n\nNEEDS YOU: Where should STRIPE_TEST_KEY come from?' : `Done. Wrote notes.txt for: ${input.trim().split('\n')[0]}`;
   await out({ type: 'result', subtype: 'success', is_error: false, result, num_turns: 4, total_cost_usd: args.includes('--resume') ? 0.24 : 0.12 });
 });

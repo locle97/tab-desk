@@ -6,6 +6,8 @@ import {
 } from './work.js';
 import { AGENTS_KEY, RUNS_KEY, FOLDERS_KEY } from './agents.js';
 import { startRun, listRuns, loadAgents, loadFolders, renameRuns } from './agent-runs.js';
+import { explainItems } from './guide.js';
+import { loadGuide } from './guide-store.js';
 import { taskForTab } from './quick-delegate.js';
 import { prsOfTabs, prKey } from './pr.js';
 import { runsOfTabs } from './run.js';
@@ -133,7 +135,7 @@ async function startTodo({ itemId, todoId }) {
     const stage = LANE_LABEL[stageOf(got.boardGroups?.[item.name] || {})] || '';
     const branch = c.prs[0]?.head || '';
     const run = await startRun({
-      agent, group: item.name, groupId: Number.isFinite(groupId) ? groupId : null, task: todo.text || text, prompt: teamTask({ item, todo, text, stage, items }), todoId, itemId, folder,
+      agent, group: item.name, groupId: Number.isFinite(groupId) ? groupId : null, task: todo.text || text, prompt: teamTask({ item, todo, text, stage, items: explainItems(await loadGuide(), items, text) }), todoId, itemId, folder,
       branch: /^(main|master)$/.test(branch) ? '' : branch, repo, prUrl: c.prs[0]?.url || '',
     });
     await patchById(itemId, todoId, { state: 'working', runId: run.id, folder });

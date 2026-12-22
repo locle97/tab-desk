@@ -9,7 +9,11 @@ import {
   AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, cleanAgents, folderBusy, buildSystem, buildTask, newRunId, mergeState, trimRuns, notification,
 } from './agents.js';
 
+import { loadGuide, loadMemory, learnFrom } from './guide-store.js';
+import { explainItems, guideText, projectKey } from './guide.js';
+
 export const ALARM = 'agents';
+const HELPER_ROOM = 38000; // the helper takes 40,000 characters of instructions and task together
 
 export async function loadAgents() { return cleanAgents((await chrome.storage.local.get(AGENTS_KEY))[AGENTS_KEY]); }
 export async function saveAgents(list) { const out = cleanAgents(list); await chrome.storage.local.set({ [AGENTS_KEY]: out }); return out; }
@@ -58,9 +62,13 @@ export async function startRun(o) {
   const a = o.agent;
   const effort = o.effort || a.effort || settings.claudeCodeEffort || 'medium';
   const id = newRunId();
+  const [guide, memory] = await Promise.all([loadGuide(), loadMemory()]);
+  const task = o.prompt || buildTask(o.task, { group: o.group, items: explainItems(guide, o.items, o.task) });
+  // Memory gets what the rest leaves free, so a long guide never keeps an agent from starting.
+  const system = room => buildSystem(a, { team: !!o.prompt, guide: guideText(guide, { folder: o.folder, memory: memory[projectKey(o.folder)] || [], room }) });
   const reply = await ask({ type: 'agent-start', run: {
     id, folder: o.folder, model: o.model || a.model, effort, level: a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
-    system: buildSystem(a, { team: !!o.prompt }), task: o.prompt || buildTask(o.task, { group: o.group, items: o.items }), minutes: a.minutes, usd: a.usd, name: a.name,
+    system: system(HELPER_ROOM - system(0).length - task.length), task, minutes: a.minutes, usd: a.usd, name: a.name,
   } }, 240000);
   const rec = mergeState({
     id, agentId: a.id, name: a.name, color: a.color, level: a.level, group: o.group, groupId: o.groupId ?? null, task: String(o.task).trim(), folder: o.folder,
@@ -107,6 +115,7 @@ export async function refreshRuns({ ids = [], notify = true } = {}) {
     if (LIVE.has(r.status) && !LIVE.has(next.status)) { next.seen = false; settled.push(next); }
     return next;
   }));
+  for (const r of settled) await learnFrom(r).catch(e => console.warn('Couldn’t keep what the agent learned', e));
   if (notify) for (const r of settled) await notifyRun(r);
   if (!out.some(r => LIVE.has(r.status))) await chrome.alarms.clear(ALARM).catch(() => {});
   return out;
