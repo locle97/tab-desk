@@ -137,9 +137,9 @@ try {
   assert.equal(await page.locator(`${brow('Rate limiter')} .prb:not(.run)`).count(), 2, 'each tab on the PR carries its badge');
   assert.equal(await page.locator(`${brow('Incident 4821')} .prb`).count(), 0, 'no PR, no badge');
   assert.equal(await page.locator(`${brow('Invoice export')} .prb .ci`).count(), 0, 'a merged PR drops CI');
-  assert.equal(await page.locator(`${brow('Platform upgrade')} .b-tabrow`).count(), 3, 'five tabs: the three most recent show');
+  assert.equal(await page.locator(`${brow('Platform upgrade')} .b-tabrow`).count(), 3, 'five tabs: the first three in tab-strip order show');
   assert.match(await page.textContent(`${brow('Platform upgrade')} .b-more`), /\+ 2 more tabs/);
-  assert.equal(await page.locator(`${brow('Platform upgrade')} .b-more-row .prb:not(.run)`).count(), 2, 'the hidden tabs’ badges show on the “more” line');
+  assert.equal(await page.locator(`${brow('Platform upgrade')} .b-more-row .prb:not(.run)`).count(), 1, 'the hidden PR tab’s badge shows on the “more” line');
   assert.equal(await page.locator(`${brow('Platform upgrade')} .prb:not(.run)`).count(), 4);
   assert.match(await page.getAttribute(`${brow('Checkout redesign')} .prb:has(.num:text("#142"))`, 'title'), /CI: 2 of 9 checks failed[\s\S]*Sonar: 3 new issues · quality gate passed[\s\S]*4 unresolved comments: mai-t \(3\), copilot/);
   // Actions: a run tab gets that run's badge, a workflow page its latest run's.

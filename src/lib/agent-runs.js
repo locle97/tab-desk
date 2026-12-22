@@ -17,14 +17,15 @@ export async function listRuns() { return (await chrome.storage.local.get(RUNS_K
 export async function loadFolders() { return (await chrome.storage.local.get(FOLDERS_KEY))[FOLDERS_KEY] || {}; }
 
 let chain = Promise.resolve();
-/** Read-modify-write of the run list, one at a time in this context. */
+/** Read-modify-write of the run list, one at a time across the pages and the background page (both start and follow runs). */
 function edit(fn) {
-  const run = chain.then(async () => {
+  const step = async () => {
     const list = await listRuns();
     const out = trimRuns(await fn(list));
     await chrome.storage.local.set({ [RUNS_KEY]: out });
     return out;
-  });
+  };
+  const run = chain.then(() => (globalThis.navigator?.locks ? navigator.locks.request('tabdesk-runs', step) : step()));
   chain = run.catch(() => {});
   return run;
 }
@@ -46,6 +47,7 @@ export async function checkFolder(folder) { return ask({ type: 'agent-folder', f
 
 /**
  * Start a run. A task can have several at once (up to MAX_RUNNING in all). o: { agent, group, groupId, task, items, folder, model, effort, branch (the PR's), repo, prUrl }.
+ * For a work item's to-do (work-run.js): prompt (the whole prompt; task stays the short words the card shows), todoId and itemId.
  * It works right in the folder; agents already working there are named in its instructions.
  * Returns the stored run. Throws AgentError with a plain message.
  */
@@ -58,11 +60,11 @@ export async function startRun(o) {
   const id = newRunId();
   const reply = await ask({ type: 'agent-start', run: {
     id, folder: o.folder, model: o.model || a.model, effort, level: a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
-    system: buildSystem(a), task: buildTask(o.task, { group: o.group, items: o.items }), minutes: a.minutes, usd: a.usd, name: a.name,
+    system: buildSystem(a, { team: !!o.prompt }), task: o.prompt || buildTask(o.task, { group: o.group, items: o.items }), minutes: a.minutes, usd: a.usd, name: a.name,
   } }, 240000);
   const rec = mergeState({
     id, agentId: a.id, name: a.name, color: a.color, level: a.level, group: o.group, groupId: o.groupId ?? null, task: String(o.task).trim(), folder: o.folder,
-    model: o.model || a.model, effort, minutes: a.minutes, usd: a.usd, prUrl: o.prUrl || '', created: Date.now(), seen: false,
+    model: o.model || a.model, effort, minutes: a.minutes, usd: a.usd, prUrl: o.prUrl || '', ...(o.todoId ? { todoId: o.todoId, itemId: o.itemId || '' } : {}), created: Date.now(), seen: false,
   }, reply.run);
   await edit(list => [rec, ...list.filter(r => r.id !== id)]);
   if (o.repo && o.folder) {
@@ -132,5 +134,8 @@ export async function dismissRun(id) {
   await edit(list => list.filter(r => r.id !== id));
   return res;
 }
+
+/** A task was renamed: its runs follow (those of the work item, or all of that name when it had none). */
+export const renameRuns = (from, to) => edit(list => list.map(r => (r.group === from ? { ...r, group: to } : r)));
 
 export const markSeen = id => edit(list => list.map(r => (r.id === id ? { ...r, seen: true } : r)));

@@ -113,7 +113,7 @@ try {
   await page.click('#settingsBtn');
   await page.click('[role=tab][data-tab=agents]');
   await page.waitForSelector('.ag-edit:has-text("CI fixer")');
-  assert.equal(await page.locator('.ag-edit').count(), 4, 'four starter agents');
+  assert.equal(await page.locator('.ag-edit').count(), 6, 'six starter agents');
   await page.click('.ag-edit:has-text("CI fixer") summary');
   await page.fill('.ag-edit:has-text("CI fixer") [data-f=folder]', repo);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-agents.png') });
@@ -244,7 +244,7 @@ try {
   // In Tab Desk: right-click a tab on the card › an agent.
   await page.click('.b-tabrow:has-text("Run 88231") .b-tab', { button: 'right' });
   await page.waitForSelector('.ag-menu');
-  assert.deepEqual(await page.locator('.ag-menu [data-agent] .n').allTextContents(), ['CI fixer', 'Review answerer', 'PR babysitter', 'Investigator']);
+  assert.deepEqual(await page.locator('.ag-menu [data-agent] .n').allTextContents(), ['CI fixer', 'Review answerer', 'PR babysitter', 'Investigator', 'Deployer', 'Reproducer']);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'tab-menu.png') });
   await page.click('.ag-menu [data-agent=investigator]');
   await page.waitForFunction(() => /Investigator started on Incident 4821/.test(document.querySelector('.toast')?.textContent || ''));

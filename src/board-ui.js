@@ -24,6 +24,7 @@ import { pickElement } from './lib/picker.js';
 import { readerFor, pagesLikePattern } from './lib/reading.js';
 import { watchRuleFor, cleanPick } from './lib/ai-core.js';
 import * as AG from './agents-ui.js';
+import * as WK from './work-ui.js';
 
 const GROUPS_KEY = 'boardGroups';
 const META_KEY = 'boardMeta';
@@ -38,6 +39,7 @@ let rows = [];               // last drawn rows: { g, name, stage, lead, since, 
 let openId = null;           // group id whose resume card is open
 let selId = null;            // keyboard selection
 let back = null;             // { away, since, current } while the welcome-back strip shows
+const lastNames = new Map();  // group id → the name it had at the last draw
 const allTabsOpen = new Set(); // group ids whose closed row lists every tab, not just the first ones
 let saveTimer = null;
 const dirty = new Set();      // names changed here and not saved yet
@@ -60,7 +62,8 @@ function applyLanes(raw) {
 }
 
 export async function initBoard(c) {
-  ctx = c;
+  // Redraws wait while you type a reply or in a card's to-dos (work-ui.js draws again once you pause).
+  ctx = { ...c, renderBoardIfShown: () => { if (!WK.typing() && !editing()) c.renderBoardIfShown(); } };
   try {
     const got = await chrome.storage.local.get([GROUPS_KEY, META_KEY, W.WATCH_KEY, W.EVERY_KEY]);
     entries = forgetOld(got[GROUPS_KEY] || {});
@@ -69,7 +72,9 @@ export async function initBoard(c) {
     lastEvery = W.cleanEvery(got[W.EVERY_KEY]);
     access = await AI.hasPageAccess().catch(() => false);
   } catch (e) { console.error('Board storage failed to load', e); }
-  await AG.initAgents({ ...c, openCard: id => { if (openId !== id) toggleRow(id); } }).catch(e => console.error('Agents failed to start', e));
+  const openCard = id => { if (openId !== id) toggleRow(id); };
+  await AG.initAgents({ ...ctx, openCard }).catch(e => console.error('Agents failed to start', e));
+  await WK.initWork({ ...ctx, openCard, rowsNow: () => rows, openRunCard }).catch(e => console.error('Work items failed to start', e));
   // Watchers that asked the AI (removed) are dropped (redrawn on the change).
   W.migrateWatchers().catch(e => console.error('Watchers failed to migrate', e));
   const away = awayFor(meta.lastActive);
@@ -89,7 +94,7 @@ export async function initBoard(c) {
   noteActivity();
 }
 
-const editing = () => !!document.activeElement?.closest?.('.b-detail textarea, .w-sheet, .ag-reply, .ag-sheet');
+const editing = () => !!document.activeElement?.closest?.('.w-sheet, .ag-reply, .ag-sheet');
 const entryOf = name => entries[name] || {};
 function setEntry(name, e) { entries[name] = e; dirty.add(name); saveSoon(); }
 function saveSoon() {
@@ -138,7 +143,12 @@ const urlOf = t => t.url || t.pendingUrl || '';
 function buildRows() {
   const now = Date.now();
   const out = [];
-  for (const g of ctx.model().groups) {
+  const groups = ctx.model().groups;
+  for (const g of groups) {
+    // A renamed task stays in its stage.
+    const was = lastNames.get(g.id);
+    if (was && was !== g.name && entries[was] && !isPlaced(entryOf(g.name)) && !groups.some(x => x.name === was)) setEntry(g.name, { ...entries[was] });
+    lastNames.set(g.id, g.name);
     const e = entryOf(g.name);
     if (!e.since) setEntry(g.name, { ...e, since: now, seen: now });
     else if (now - (e.seen || 0) > 60 * 60 * 1000) setEntry(g.name, { ...e, seen: now });
@@ -153,13 +163,15 @@ export function boardCounts() {
     tasks: rows.filter(r => r.stage !== 'done').length,
     watched: new Set(watchers.filter(w => w.state === 'on').map(w => w.group)).size,
     agents: AG.workingCount(),
+    check: rows.reduce((n, r) => n + WK.toCheckOf(r), 0),
   };
 }
 export function countsHtml() {
-  const { tasks, watched, agents } = boardCounts();
+  const { tasks, watched, agents, check } = boardCounts();
   const parts = [`${tasks} ${tasks === 1 ? 'task' : 'tasks'}`];
   if (watched) parts.push(`${watched} watched`);
   if (agents) parts.push(`${agents} ${agents === 1 ? 'agent' : 'agents'} working`);
+  if (check) parts.push(`${check} to check`);
   return parts.join(' · ');
 }
 
@@ -225,11 +237,13 @@ function rowTabs(r) {
 }
 
 export function renderBoard({ columns = false } = {}) {
+  WK.keepFocus();
   const ICON = ctx.ICON, esc = ctx.esc;
   const now = Date.now();
   if (openId != null && !rows.some(r => r.g.id === openId)) openId = null;
   let h = `<div class="board${columns ? ' cols' : ''}" id="board" style="--lanes:${LANES.length}">`;
   h += backStrip();
+  h += WK.teamStrip();
   LANES.forEach((lane, li) => {
     const list = sortRows(rows.filter(r => r.stage === lane));
     const s = STAGE[lane];
@@ -250,7 +264,7 @@ export function renderBoard({ columns = false } = {}) {
           ${AG.rowChip(r.name)}
         </div>
         <span class="b-btns">${AG.delegateButton({ compact: true })}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${running}</span>` : ''}</button>`).join('')}</span>
-        ${open ? '' : rowTabs(r)}
+        ${open ? '' : WK.rowTodos(r) + rowTabs(r)}
       </div>`;
       if (openId === r.g.id) h += detail(r);
     }
@@ -298,6 +312,7 @@ function detail(r) {
     <div class="b-place"><label class="b-label" for="bplace-${r.g.id}">Stage</label>
       <select id="bplace-${r.g.id}" data-bplace="${r.g.id}">${[...LANES, 'done'].map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
       <span class="b-saved">${stageLine} Pick a stage here, or drag the row to any stage.</span></div>
+    ${WK.cardWork(r)}
     ${AG.cardSection(r.name)}
     <div><div class="b-label">${r.g.tabs.length} ${r.g.tabs.length === 1 ? 'tab' : 'tabs'}</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}</div>
     ${lost.length ? `<div><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}
@@ -584,6 +599,7 @@ function openWatch(r, w = null, { tabId = null } = {}) {
 export function handleBoardAction(a, el, e) {
   const id = +(el.closest('[data-bgid]')?.dataset.bgid ?? NaN);
   const r = rowOf(id);
+  if (a.startsWith('wk-')) { if (r) selId = id; return WK.handleWorkAction(a, el, e, r); }
   if (a.startsWith('ag-')) { if (r) selId = id; return AG.handleAgentAction(a, el, e, r); }
   switch (a) {
     case 'b-btn': e.stopPropagation(); return runButton(r, +el.dataset.bi || 0), true;

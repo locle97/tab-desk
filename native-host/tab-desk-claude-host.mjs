@@ -32,7 +32,7 @@ import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.5.0';
+export const VERSION = '1.6.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -422,7 +422,7 @@ export function permissionArgs(level) {
     return ['--permission-mode', 'dontAsk', '--allowedTools', ['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch', 'TodoWrite', ...READ_CMDS.map(c => `Bash(${c})`)].join(','),
       '--disallowedTools', 'Edit,Write,NotebookEdit'];
   }
-  const always = ['gh pr merge *', 'gh repo delete *', 'gh release *', 'git push --force *', 'git push -f *', 'git push * --force*', 'git push * -f', 'git push * +*',
+  const always = ['gh pr merge *', 'gh api */merge*', 'gh api *mergePullRequest*', 'gh repo delete *', 'gh release *', 'git push --force *', 'git push -f *', 'git push * --force*', 'git push * -f', 'git push * +*',
     'git push * main', 'git push * master', 'git push * HEAD:main', 'git push * HEAD:master', 'git push * *:main', 'git push * *:master', 'rm -rf /*', 'rm -rf ~*'];
   const deny = level === 'push' ? always : [...always, 'git push *', 'git push', 'gh pr close *'];
   return ['--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Grep,Glob,Edit,Write,NotebookEdit,WebFetch,WebSearch,TodoWrite,Task,Bash',
@@ -519,7 +519,9 @@ export function foldEvent(st, ev, now = Date.now()) {
     return s;
   }
   if (ev.type === 'result' || ('result' in ev && 'num_turns' in ev && 'session_id' in ev)) {
-    s.costUsd = Math.max(0, +ev.total_cost_usd || 0) + (st.costBefore || 0);
+    // Claude Code's total for a resumed session includes what came before (2.1.277 on); older versions count the reply alone.
+    const cost = Math.max(0, +ev.total_cost_usd || 0), before = st.costBefore || 0;
+    s.costUsd = cost >= before ? cost : cost + before;
     s.turns = (+ev.num_turns || 0) + (st.turnsBefore || 0);
     const text = String(ev.result ?? s.lastText ?? '').slice(0, MAX_RESULT);
     s.result = text;

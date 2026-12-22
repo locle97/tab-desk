@@ -1041,6 +1041,7 @@ body.panel .card-prs { padding: 8px 12px 0; }
 button.ag-head { width: 100%; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 button.ag-head:hover { background: color-mix(in srgb, var(--ac) 12%, var(--surface)); }
 .ag-run.folded .ag-head { flex-wrap: nowrap; }
+.ag-run.folded .ag-who { flex: none; }
 .ag-fold-task { flex: 1 1 40%; min-width: 0; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ag-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .ag-presets .chip { font: inherit; font-size: 12.5px; padding: 4px 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
@@ -1147,6 +1148,77 @@ button.ag-head:hover { background: color-mix(in srgb, var(--ac) 12%, var(--surfa
 /* Card border = its state: blue watching, purple an agent working, green a watch or agent finished (until you look). */
 .b-row.cs-watch { --cs: var(--g-blue); }
 .b-row.cs-agent { --cs: var(--g-purple); }
+/* An agent waits on your answer. */
+.b-row.cs-ask { --cs: var(--g-orange); }
 .b-row.cs-done { --cs: var(--g-green); }
 .b-row[class*=" cs-"], .b-row[class*=" cs-"]:hover, .b-row[class*=" cs-"].sel, .b-row[class*=" cs-"][aria-expanded="true"] { border-color: var(--cs); box-shadow: inset 3px 0 0 var(--cs); }
 .board.cols .b-row[class*=" cs-"] { box-shadow: 0 0 0 1px var(--cs), inset 3px 0 0 var(--cs); }
+
+/* ---------- work items: the team strip, a card's goal and to-dos (work-ui.js) ---------- */
+.wk-team { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 4px; }
+.wk-team .b-label { margin: 0 4px 0 0; }
+.wk-agent { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; color: var(--ink); padding: 3px 10px 3px 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); cursor: pointer; white-space: nowrap; }
+.wk-agent:hover { background: var(--surface-2); }
+.wk-agent .s { color: var(--muted); }
+.wk-agent.st-working .s { color: var(--g-purple); font-weight: 600; }
+.wk-agent.st-ask { border-color: var(--g-orange); }
+.wk-agent.st-ask .s { color: var(--g-orange); font-weight: 600; }
+body.panel .wk-team { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.wk-av { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: #fff; font-size: 10px; font-weight: 700; }
+.wk-row { grid-column: 1 / -1; margin: 0 0 0 4px; font-size: 12px; min-width: 0; }
+.wk-row ul { list-style: none; margin: 3px 0 0; padding: 0; display: grid; gap: 2px; }
+.wk-row li { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--muted); }
+.wk-row li .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wk-row li .who { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
+.wk-row .more { padding-left: 14px; color: var(--faint); }
+.wk-row .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--faint); }
+.wk-row .st-run .dot { border-color: var(--g-purple); background: var(--g-purple); }
+.wk-row .st-check .dot { border-color: var(--g-green); background: var(--g-green); }
+.wk-row .st-ask .dot { border-color: var(--g-orange); background: var(--g-orange); }
+.wk-row .st-fail .dot { border-color: var(--g-red); background: var(--g-red); }
+.wk-row .st-ask .t, .wk-row .st-check .t, .wk-row .st-run .t { color: var(--ink); }
+.wk-prog { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.wk-bar { flex: 1; height: 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.wk-bar i { display: block; height: 100%; border-radius: 4px; background: var(--g-green); }
+.wk { display: grid; gap: 14px; min-width: 0; }
+.wk input[type="text"], .wk textarea, .wk select { font: inherit; font-size: 13px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); min-width: 0; }
+.wk-goal { display: block; width: 100%; resize: none; field-sizing: content; min-height: 32px; max-height: 160px; }
+.wk-line { display: flex; gap: 8px; align-items: center; }
+.wk-line input { flex: 1; }
+.board.cols .wk-add .wk-line, body.panel .wk-add .wk-line { flex-wrap: wrap; }
+.board.cols .wk-add .wk-line input, body.panel .wk-add .wk-line input { flex: 1 0 100%; }
+.board.cols .wk-add .wk-line select, body.panel .wk-add .wk-line select { flex: 1; }
+.wk-list { list-style: none; margin: 0 0 10px; padding: 0; display: grid; }
+.wk-todo { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); min-width: 0; }
+.wk-todo:first-child { border-top: 0; padding-top: 2px; }
+.wk-todo > .wk-add { flex: 1; }
+.wk-box { flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-top: 1px; padding: 0; border: 1.5px solid var(--faint); border-radius: 5px; background: var(--surface); color: #fff; font-size: 12px; line-height: 1; cursor: pointer; }
+.wk-box:disabled { border-color: transparent; cursor: default; }
+.wk-box[aria-checked="true"] { border-color: var(--g-green); background: var(--g-green); }
+.wk-body { flex: 1; min-width: 0; font-size: 13px; }
+.wk-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; overflow-wrap: anywhere; }
+.wk-todo.st-done .wk-text .t { color: var(--muted); text-decoration: line-through; }
+.wk-who { color: color-mix(in srgb, var(--ac) 75%, var(--ink)); font-weight: 600; font-size: 12px; }
+.wk-after { font-size: 11px; color: var(--faint); }
+.wk-state { margin-top: 2px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-wait .wk-state { white-space: normal; }
+.st-run .wk-state { color: var(--g-purple); }
+.st-check .wk-state { color: var(--g-green); font-weight: 600; }
+.st-ask .wk-state { color: var(--g-orange); font-weight: 600; }
+.st-fail .wk-state { color: var(--danger); font-weight: 600; }
+.wk-said { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); white-space: pre-line; overflow-wrap: anywhere; }
+.st-ask .wk-said { color: var(--ink); }
+.wk-body .wk-line { margin-top: 6px; }
+.wk-acts { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; font-size: 12px; }
+.wk-acts .link { font-size: 12px; }
+.wk-acts .wk-ok { font-weight: 600; }
+.wk-add { position: relative; }
+.wk-ask-folder { display: grid; gap: 6px; margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--g-orange); border-radius: 8px; font-size: 13px; }
+.wk-folder { margin: 8px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.wk-notes { font-size: 12.5px; }
+.wk-notes summary { cursor: pointer; color: var(--muted); }
+.wk-notes ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.wk-pick { position: absolute; z-index: 30; left: 0; top: calc(100% + 4px); width: min(320px, 100%); max-height: 260px; overflow-y: auto; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
+.wk-pick button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 7px; background: none; color: var(--ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.wk-pick button[aria-selected="true"], .wk-pick button:hover { background: var(--surface-2); }
+.wk-pick .m { margin-left: auto; font-size: 11.5px; color: var(--muted); white-space: nowrap; }

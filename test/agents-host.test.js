@@ -34,6 +34,7 @@ test('permission levels: read can’t edit or push, edit can’t push, push can�
   assert.match(deny, /git push --force/);
   assert.match(deny, /git push \* main/);
   assert.match(deny, /gh pr merge/);
+  assert.match(deny, /gh api \*\/merge\*/, 'nor merge through the API');
 });
 
 test('agentArgs: a new session gets its id and name, a reply resumes it; effort and budget pass through', () => {
@@ -71,6 +72,7 @@ test('foldEvent and settle: a stream becomes steps, files, a result and a status
   assert.equal(s.denied, 1);
   s = foldEvent(s, { type: 'result', is_error: false, subtype: 'success', result: 'All good.', num_turns: 3, total_cost_usd: 0.5, session_id: 'S2' });
   assert.equal(s.costUsd, 0.5);
+  assert.equal(foldEvent({ ...s, costBefore: 0.5 }, { type: 'result', result: 'x', num_turns: 1, total_cost_usd: 0.2, session_id: 'S2' }).costUsd, 0.7, 'an older Claude Code counts the reply alone');
   assert.deepEqual(settle(s), { status: 'done', error: '', question: '' });
   assert.deepEqual(settle({ ...s, result: 'Hmm.\nNEEDS YOU: Which key?' }), { status: 'needs_you', error: '', question: 'Which key?' });
   assert.equal(settle({ ...s, final: { subtype: 'error_max_budget_usd' } }).status, 'failed');
@@ -162,7 +164,7 @@ test('a run works right in the folder, is told the PR branch, reports steps, can
   assert.equal(rp.ok, true, rp.message);
   const st2 = await until('run0001', s => s.status === 'done');
   assert.ok(st2.steps.some(x => x.kind === 'you' && x.text === 'Skip the e2e run'));
-  assert.ok(Math.abs(st2.costUsd - 0.24) < 1e-9, 'cost adds up across replies');
+  assert.ok(Math.abs(st2.costUsd - 0.24) < 1e-9, 'Claude Code’s total for a resumed session already has the first turn: not counted twice');
   const second = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_LOG, 'utf8').trim().split('\n')[1]);
   assert.equal(second.args[second.args.indexOf('--resume') + 1], st.sessionId);
 

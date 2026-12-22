@@ -5,11 +5,10 @@
 import * as AR from './lib/agent-runs.js';
 import {
   AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, LEVELS, LEVEL_SHORT, MODELS, MINUTES, MAX_AGENTS, MAX_TASK, MAX_INSTRUCTIONS, COLORS, DEFAULT_AGENTS,
-  STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, groupChipText, folderBusy, MAX_RUNNING,
+  STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, finishOf, groupChipText, folderBusy, MAX_RUNNING,
 } from './lib/agents.js';
 import { CLAUDE_EFFORTS } from './lib/ai-core.js';
-import { prsOfTabs, prKey } from './lib/pr.js';
-import { runsOfTabs } from './lib/run.js';
+import { contextOfTabs, addRunTodo } from './lib/work-run.js';
 import * as AI from './lib/ai.js';
 import { PRESETS, presetById, agentFor, presetOfAgent, taskForTab } from './lib/quick-delegate.js';
 import { delegateTabTo, ensureGroup } from './lib/quick-run.js';
@@ -66,6 +65,7 @@ export function markSeen(name) {
 }
 export const workingCount = () => runs.filter(r => LIVE.has(r.status)).length;
 export const allRuns = () => runs;
+export const folderMap = () => folders;
 export const agentList = () => agents;
 
 /* ---------- on the board ---------- */
@@ -90,8 +90,10 @@ export function delegateButton({ compact = false } = {}) {
 export function cardSection(name) {
   const list = runsOf(name);
   if (!list.length) return '';
-  if (list.length === 1) return runHtml(list[0], true);
-  return `<div class="ag-runs"><div class="b-label">${list.length} agent runs${list.some(r => LIVE.has(r.status)) ? ` · ${list.filter(r => LIVE.has(r.status)).length} working` : ''}</div>${list.map((r, i) => runHtml(r, toggled.has(r.id) ? toggled.get(r.id) : (LIVE.has(r.status) || r.status === 'needs_you' || i === 0), true)).join('')}</div>`;
+  // A to-do's run is told (and answered) on the to-do; its steps stay folded until you ask for them.
+  const wants = r => (toggled.has(r.id) ? toggled.get(r.id) : r.todoId ? false : null);
+  if (list.length === 1) return list[0].todoId ? runHtml(list[0], wants(list[0]), true) : runHtml(list[0], true);
+  return `<div class="ag-runs"><div class="b-label">${list.length} agent runs${list.some(r => LIVE.has(r.status)) ? ` · ${list.filter(r => LIVE.has(r.status)).length} working` : ''}</div>${list.map((r, i) => runHtml(r, wants(r) ?? (LIVE.has(r.status) || r.status === 'needs_you' || i === 0), true)).join('')}</div>`;
 }
 
 /** One run: who, how it's going, the task, its steps, the result or question, and what you can do. */
@@ -105,9 +107,10 @@ function runHtml(r, open, fold = false) {
     const now = live && !thinking && i === steps.length - 1 && s.kind !== 'say' && s.kind !== 'you';
     return `<li class="k-${esc(s.kind)}${s.failed ? ' failed' : ''}${now ? ' now' : ''}"><span class="i" aria-hidden="true">${STEP_ICON[s.kind] || '·'}</span><span class="t" title="${esc(s.text)}">${esc(s.text)}${s.denied ? ' <em>(not allowed)</em>' : s.failed ? ' <em>(failed)</em>' : ''}</span><span class="at">${s.at ? ago(s.at) : ''}</span></li>`;
   };
-  const body = String(r.result || '').replace(/\n?\**NEEDS YOU:?\**:?.*$/is, '').trim();
+  const body = finishOf(r.result).summary.replace(/\n?\**NEEDS YOU:?\**:?.*$/is, '').trim();
   let outcome = '';
   if (r.status === 'needs_you') outcome = `<div class="ag-out ask"><span class="b-label">Question</span><p>${esc(r.question)}</p>${body ? `<details><summary>What it said before</summary><div class="ag-text">${esc(body)}</div></details>` : ''}</div>`;
+  else if (r.status === 'done' && finishOf(r.result).notDone) outcome = `<div class="ag-out bad"><span class="b-label">Not done</span><p>${esc(finishOf(r.result).notDone)}</p>${body ? `<div class="ag-text">${esc(body)}</div>` : ''}</div>`;
   else if (r.status === 'done') outcome = `<div class="ag-out ok"><span class="b-label">Result</span><div class="ag-text">${esc(body || 'Finished without a summary.')}</div></div>`;
   else if (r.status === 'failed' || r.status === 'stopped') outcome = `<div class="ag-out bad"><span class="b-label">${r.status === 'failed' ? 'Failed' : 'Stopped'}</span><p>${esc(r.error || 'It ended early.')}</p>${body ? `<div class="ag-text">${esc(body)}</div>` : ''}</div>`;
   const files = (r.files || []).length ? `<div class="ag-files">${r.files.slice(0, 12).map(f => `<code>${esc(f)}</code>`).join('')}${r.files.length > 12 ? `<span class="b-dim">+${r.files.length - 12} more</span>` : ''}</div>` : '';
@@ -204,6 +207,7 @@ export function openTabMenu(tabId, x, y, { openSheet }) {
       const tab = await chrome.tabs.get(tabId);
       const res = await delegateTabTo(tab, b.dataset.agent);
       if (res.sheet) { openSheet(tabId, b.dataset.agent); return; }
+      if (res.queued) { ctx.toast(`${esc(res.queued)} is waiting its turn on ${esc(res.group.name)}: ${MAX_RUNNING} agents are already working. It starts by itself.`); return; }
       ctx.toast(`${esc(res.run.name)} started on ${esc(res.group.name)}${res.group.made ? ', a new group for this tab' : ''}. You’ll get a notification when it’s done or needs you.`);
     } catch (err) { ctx.toast(`${esc(name)} couldn’t start: ${esc(err?.message || String(err))}`); }
   });
@@ -215,14 +219,7 @@ export function openTabMenu(tabId, x, y, { openSheet }) {
 async function contextOf(r) {
   const tabs = r.g.tabs;
   const cache = (await chrome.storage.local.get('prBadges').catch(() => ({}))).prBadges || {};
-  const prs = prsOfTabs(tabs).map(p => {
-    const d = cache[prKey(p.repo, p.number)]?.data || {};
-    return { kind: 'pr', repo: p.repo, number: p.number, url: p.url, head: d.head || '', base: d.base || '', title: d.title || '', tabIds: p.tabIds };
-  });
-  const runsOf = runsOfTabs(tabs).map(p => ({ kind: 'run', repo: p.repo, run: p.run || '', file: p.file || '', branch: p.branch || '', url: p.url, tabIds: p.tabIds }));
-  const used = new Set([...prs, ...runsOf].flatMap(x => x.tabIds));
-  const others = tabs.filter(t => !used.has(t.id) && /^https?:/.test(t.url || t.pendingUrl || '')).map(t => ({ kind: 'tab', title: ctx.titleOf(t), url: t.url || t.pendingUrl, tabIds: [t.id] }));
-  return { prs, runs: runsOf, others };
+  return contextOfTabs(tabs, cache, ctx.titleOf);
 }
 
 /** The Delegate sheet for the task holding tab `tabId`. Returns false when no task holds it. */
@@ -241,7 +238,7 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
     return;
   }
   const live = runs.filter(x => LIVE.has(x.status));
-  if (live.length >= MAX_RUNNING) { ctx.toast(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`); return; }
+  if (live.length >= MAX_RUNNING) { ctx.toast(`${MAX_RUNNING} agents are already working. Add a to-do on the card instead: it starts when one finishes.`); return; }
   const here = live.filter(x => x.group === r.name);
   const c = await contextOf(r);
   const repo = c.prs[0]?.repo || c.runs[0]?.repo || '';
@@ -358,6 +355,7 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
       try {
         const run = await AR.startRun({ agent: pick, group: r.name, groupId: r.g.id, task, items: chosen, folder, model: $b('#agModel').value, effort: $b('#agEffort').value,
           branch: pr?.head || '', repo, prUrl: pr?.url || '' });
+        await addRunTodo({ id: r.g.id, name: r.name }, run, task).catch(e => console.warn('No to-do for the run', e));
         ctx.closeModal();
         ctx.openCard?.(r.g.id);
         ctx.toast(`${esc(run.name)} is working on ${esc(r.name)}${here.length ? `, alongside ${here.length === 1 ? esc(here[0].name) : `${here.length} other agents`}` : ''}. You’ll get a notification when it’s done or needs you.`);

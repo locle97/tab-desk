@@ -104,6 +104,7 @@ test('cardState: green for unseen results, then purple for working agents, then 
   assert.equal(cardState([{ state: 'met' }], [{ status: 'running' }]), 'done');
   assert.equal(cardState([{ state: 'met', seen: true }], [{ status: 'done', seen: true }]), '');
   assert.equal(cardState([{ state: 'failed' }], [{ status: 'failed' }]), '');
+  assert.equal(cardState([{ state: 'met' }], [{ status: 'needs_you' }, { status: 'done' }]), 'ask', 'a question comes first');
 });
 
 test('needsYouCount: 0 for no cards or nothing pending', () => {

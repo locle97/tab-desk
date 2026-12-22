@@ -6,7 +6,9 @@
 // folder known yet, the Delegate sheet opens with that agent picked instead.
 
 import * as AI from './ai.js';
-import { startRun, loadAgents, loadFolders } from './agent-runs.js';
+import { startRun, loadAgents, loadFolders, listRuns } from './agent-runs.js';
+import { LIVE, MAX_RUNNING } from './agents.js';
+import { addRunTodo, addTodo } from './work-run.js';
 import { pageOf, itemOf, tabItem, taskForTab, groupTitleFor } from './quick-delegate.js';
 import { prKey, summarizePr } from './pr.js';
 import { summarizeRun } from './run.js';
@@ -50,6 +52,7 @@ export const ensureGroup = tab => groupOf(tab, pageOf(tab.url || tab.pendingUrl)
 
 /**
  * Start `agentId` on the tab with no task written. Returns { run, group, folder, branch } once it started,
+ * { queued: agent name, group } when every slot is taken (it starts by itself later),
  * or { sheet: view } when the Delegate sheet must ask (no folder known, or the agent is gone): view is a
  * dashboard hash. Throws with a plain message. Call it inside the click: it asks Chrome for the helper first.
  */
@@ -65,10 +68,18 @@ export async function delegateTabTo(tab, agentId) {
   if (!agent || !folder) return { sheet: `delegate=${tab.id}${agent ? `:${agent.id}` : ''}` };
   if (!(await native)) throw new Error('Chrome didn’t allow talking to the Claude Code helper. Set it up in Tab Desk › Settings › General › Cloud › Claude Code.');
   const branch = page?.kind === 'pr' ? details.head : page?.kind === 'run' ? details.branch : '';
+  const task = taskForTab(agent, { url, title: tab.title });
+  const busy = (await listRuns()).filter(r => LIVE.has(r.status)).length >= MAX_RUNNING;
+  if (busy) {
+    // It waits its turn as a to-do on the card.
+    await addTodo({ id: g.id, name: g.name }, { text: task, agent, folder });
+    return { queued: agent.name, group: g, folder, branch };
+  }
   const run = await startRun({
-    agent, group: g.name, groupId: g.id, task: taskForTab(agent, { url, title: tab.title }), items: [page ? itemOf(page, details) : tabItem({ url, title: tab.title })], folder,
+    agent, group: g.name, groupId: g.id, task, items: [page ? itemOf(page, details) : tabItem({ url, title: tab.title })], folder,
     branch: branch && !MAIN.test(branch) ? branch : '', repo: page?.repo || '', prUrl: page?.kind === 'pr' ? page.url : '',
   });
+  await addRunTodo({ id: g.id, name: g.name }, run).catch(e => console.warn('No to-do for the run', e));
   return { run, group: g, folder, branch };
 }
 
@@ -81,6 +92,7 @@ export async function delegateFromMenu(which, tab, h) {
   }
   const res = await delegateTabTo(tab, which.slice(6));
   if (res.sheet) return h.openDashboard({ view: res.sheet, windowId: tab.windowId });
+  if (res.queued) return h.note(`${res.queued} is waiting its turn`, `${MAX_RUNNING} agents are already working. It starts by itself on ${res.group.name} when one finishes.`);
   const { run, group: g, folder, branch } = res;
   chrome.notifications.create(`agent:${run.id}:start`, {
     type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), priority: 0,

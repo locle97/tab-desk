@@ -8,6 +8,7 @@
     "test": "node --test test/*.test.js",
     "smoke": "node scripts/smoke.mjs",
     "smoke:agents": "node scripts/smoke-agents.mjs",
+    "smoke:work": "node scripts/smoke-work.mjs",
     "smoke:pr": "node scripts/smoke-pr.mjs",
     "smoke:pr-live": "node scripts/smoke-pr-live.mjs"
   }

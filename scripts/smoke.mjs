@@ -36,7 +36,7 @@ const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 't
   headless: true,
   channel: 'chromium',
   args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`],
-  viewport: { width: 1280, height: 820 },
+  viewport: { width: 1280, height: 940 },
 });
 const errors = [];
 let sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
@@ -104,7 +104,7 @@ try {
   await page.click(`${brow('Incident 4821')} .b-main`);
   await page.waitForSelector('.b-detail [data-bplace]');
   assert.equal(await page.locator(`${brow('Incident 4821')} .b-tablist.mini`).count(), 0, 'the open card lists the tabs; the row doesn’t repeat them');
-  assert.equal(await page.locator('.b-detail textarea').count(), 0, 'no note field');
+  assert.equal(await page.locator('.b-detail textarea:not(.wk-goal)').count(), 0, 'no note field');
   assert.doesNotMatch(await page.textContent('.b-detail'), /Your note|Next when|Check now|Ready for/i);
   assert.match(await page.textContent('.b-detail .b-saved'), /^In Plan for .+\./);
   await page.selectOption('.b-detail [data-bplace]', 'review');
@@ -596,7 +596,7 @@ try {
   // Dashboard columns: 3 on a large main area, 2 on medium, 1 on small.
   const cols = () => page.evaluate(() => getComputedStyle(document.querySelector('.cards')).gridTemplateColumns.split(' ').length);
   for (const [w, n] of [[1600, 3], [1100, 2], [600, 1]]) {
-    await page.setViewportSize({ width: w, height: 820 });
+    await page.setViewportSize({ width: w, height: 940 });
     let got = 0;
     for (let k = 0; k < 30 && got !== n; k++) { got = await cols(); if (got !== n) await page.waitForTimeout(100); }
     assert.equal(got, n, `${w}px wide should show ${n} columns`);
@@ -613,7 +613,7 @@ try {
     });
     assert.deepEqual(holes, [], `${w}px: cards pack under the card above`);
   }
-  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.setViewportSize({ width: 1280, height: 940 });
   step('dashboard shows 3, 2 or 1 columns depending on width');
 
   // Side panel: the toolbar icon opens it; it shows the dashboard alone and opens the full page.
