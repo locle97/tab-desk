@@ -154,7 +154,7 @@ try {
   await page.waitForSelector('.b-detail .b-tablist');
   assert.equal(await page.locator('.b-detail .prds, .b-detail .prd').count(), 0, 'no Pull request section in the card');
   assert.equal(await page.locator('.b-detail .b-tabrow .prb:not(.run)').count(), 2, 'the card’s tabs carry their badges');
-  if (SHOTS) { await page.locator('.b-detail').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'pr-board-card.png') }); }
+  if (SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: join(SHOTS, 'pr-board-card.png') }); }
   await page.click(`${brow('Checkout redesign')} .b-name`);
   await page.waitForSelector('.b-detail', { state: 'detached' });
   step('the opened card lists its tabs with their badges, with no Pull request section');
@@ -171,7 +171,8 @@ try {
   const checksTab = await page.evaluate(async () => (await chrome.tabs.query({ url: 'https://github.com/acme/api/pull/147/checks' })).length);
   assert.equal(checksTab, 1, 'an open tab on the checks page is switched to, not opened twice');
   await page.bringToFront();
-  await page.click(`${brow('Rate limiter')} .prb:not(.run) .cm`);
+  assert.equal(await page.isVisible(`${brow('Rate limiter')} .prb:not(.run) .cm`), false, 'no unresolved comments: a card doesn’t say so');
+  await page.locator(`${brow('Rate limiter')} .prb:not(.run) .cm`).first().dispatchEvent('click');
   await page.waitForFunction(async () => (await chrome.tabs.query({ url: 'https://github.com/acme/api/pull/147/files' })).length === 1);
   const filesTab = await page.evaluate(async () => { const [t] = await chrome.tabs.query({ url: 'https://github.com/acme/api/pull/147/files' }); const g = await chrome.tabGroups.get(t.groupId); return g.title; });
   assert.equal(filesTab, 'Rate limiter', 'a new PR page opens in the PR’s group');

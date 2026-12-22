@@ -58,11 +58,11 @@ const patchById = (itemId, todoId, p) => edit(items => (items[itemId] ? { ...ite
 export const setFolder = (group, folder) => updateItem(group, i => ({ ...i, folder: String(folder).trim().slice(0, 500), todos: i.todos.map(t => (t.state === 'queued' ? { ...t, folder: String(folder).trim() } : t)) }));
 
 /** Add a to-do. o: { text, agent (null: yours), start: 'now'|'after'|'later', folder }. Throws with a plain message when the list is full. */
-export async function addTodo(group, { text = '', agent = null, start = 'now', folder = '' }) {
+export async function addTodo(group, { text = '', agent = null, start = 'now', after = start === 'after', folder = '' }) {
   let full = false;
   const item = await updateItem(group, i => {
     if (i.todos.length >= MAX_TODOS) { full = true; return null; }
-    return { ...i, todos: [...i.todos, newTodo({ text, agentId: agent?.id, agentName: agent?.name, folder, after: start === 'after', state: agent && start !== 'later' ? 'queued' : 'open' })] };
+    return { ...i, todos: [...i.todos, newTodo({ text, agentId: agent?.id, agentName: agent?.name, folder, after, state: agent && start !== 'later' ? 'queued' : 'open' })] };
   });
   if (full) throw new Error(`A card holds up to ${MAX_TODOS} to-dos. Remove one first.`);
   return item;

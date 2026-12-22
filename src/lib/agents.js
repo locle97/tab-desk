@@ -179,13 +179,20 @@ export function runsOfGroup(runs, group) {
     .sort((a, b) => (RANK[a.status] ?? 5) - (RANK[b.status] ?? 5) || (b.created || 0) - (a.created || 0));
 }
 
-/** Words for a task's row chip when it has several runs: "CI fixer needs you · +2 (1 working)". */
+/** One line for a card with several runs: what waits for you first, then "2 agents working", else the latest. */
 export function groupChipText(list) {
   if (!list?.length) return '';
-  const head = chipText(list[0]);
-  if (list.length === 1) return head;
-  const working = list.slice(1).filter(r => LIVE.has(r.status)).length;
-  return `${head} · +${list.length - 1}${working ? ` (${working} working)` : ''}`;
+  const working = list.filter(r => LIVE.has(r.status)).length;
+  return LIVE.has(list[0].status) && working > 1 ? `${working} agents working` : chipText(list[0]);
+}
+
+/** The same in a word or two, for a narrow card beside the agent's avatar. */
+export function groupChipShort(list) {
+  if (!list?.length) return '';
+  const working = list.filter(r => LIVE.has(r.status)).length;
+  const head = list[0];
+  if (LIVE.has(head.status)) return working > 1 ? `${working} agents working` : `${head.name}`;
+  return { needs_you: 'Needs you', done: 'Done', failed: 'Failed', limit: 'Hit its limit', stopped: 'Stopped' }[head.status] || STATUS_LABEL[head.status] || '';
 }
 
 /** The working runs (of any task) in this folder now. Agents share one checkout there, so the sheet says so and each is told. */

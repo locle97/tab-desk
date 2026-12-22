@@ -83,9 +83,9 @@ test('a task can have several runs: needs-you first, then working, then the rest
   assert.deepEqual(runsOfGroup(runs, 'T').map(r => r.id), ['c', 'd', 'b', 'a']);
   assert.deepEqual(runsOfGroup(runs, 'None'), []);
   const list = runsOfGroup(runs, 'T');
-  assert.equal(groupChipText(list), 'C needs you · +3 (2 working)');
+  assert.equal(groupChipText(list), 'C needs you', 'what waits for you comes first');
   assert.equal(groupChipText(list.slice(3)), 'A done');
-  assert.equal(groupChipText([list[0], list[3]]), 'C needs you · +1');
+  assert.equal(groupChipText(list.slice(1)), '2 agents working');
   assert.equal(groupChipText([]), '');
 });
 

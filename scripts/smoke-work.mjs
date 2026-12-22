@@ -83,11 +83,11 @@ try {
   const items = () => page.evaluate(() => chrome.storage.local.get('workItems').then(r => Object.values(r.workItems || {})));
   // waitForFunction takes a promise for a yes, so storage is asked from here.
   const until = async (what, fn, ms = 45000) => { for (const end = Date.now() + ms; ; await page.waitForTimeout(200)) { if (await page.evaluate(fn)) return; if (Date.now() > end) throw new Error(`Timed out: ${what}\n${JSON.stringify((await items()).map(i => i.todos.map(t => [t.text, t.agentName, t.state, t.error])))}`); } };
-  const shot = name => (SHOTS ? page.screenshot({ path: join(SHOTS, `${name}.png`) }) : null);
+  const shot = name => (SHOTS ? page.waitForTimeout(300).then(() => page.screenshot({ path: join(SHOTS, `${name}.png`) })) : null);
   const add = async text => { await page.fill('.wk [data-wk=add]', ''); await page.locator('.wk [data-wk=add]').pressSequentially(text, { delay: 5 }); await page.keyboard.press('Enter'); };
   await row('Webhook retries').waitFor();
   assert.equal(await page.locator('.wk-team .wk-agent').count(), 6);
-  assert.match(await page.textContent('.wk-team'), /CI fixer\s*Ready/);
+  assert.match(await page.textContent('.wk-team'), /6 ready/);
   step('the team strip shows every agent, ready');
 
   await row('Webhook retries').locator('.b-name').click();
@@ -112,10 +112,10 @@ try {
   await page.waitForSelector('.wk-todo.st-run');
   step('with no folder known, the card asks once, then starts');
 
-  await page.selectOption('[data-wkstart]', 'after');
-  await add('Watch it until it can merge @PR babysitter');
+  await page.locator('.wk [data-wk=add]').pressSequentially('Watch it until it can merge @PR babysitter');
+  await page.check('[data-wkafter]');
+  await page.click('.wk [data-act=wk-add]');
   await page.waitForSelector('.wk-todo.st-wait:has-text("Waiting for CI fixer")');
-  await page.selectOption('[data-wkstart]', 'now');
   await add('Tell Dana about the change');
   await page.waitForFunction(() => document.querySelectorAll('.wk-todo').length === 3);
   await shot('card-working');
@@ -123,7 +123,8 @@ try {
   /* A second card at the same time, in the same folder: it takes its turn. */
   await row('Saved cards').locator('.b-name').click();
   await page.waitForFunction(() => document.querySelector('.wk') && !document.querySelector('.wk-todo'));
-  await add('@Reproducer');
+  await shot('empty-card');
+  await page.click('.wk-quick [data-agent=reproducer]');
   await page.waitForSelector('.wk-ask-folder');
   await page.fill('.wk [data-wk=folder]', repo);
   await page.keyboard.press('Enter');
@@ -132,6 +133,7 @@ try {
   await page.waitForSelector('.wk-todo.st-run:has-text("Why was this built")');
   await page.waitForSelector('.wk-agent.st-working:has-text("Investigator")');
   await shot('two-cards');
+  if (SHOTS) { await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.waitForSelector('.b-detail', { state: 'detached' }); await shot('board'); await row('Saved cards').locator('.b-name').click(); }
   step('two cards at once: a reader starts right away, an editor in the same folder waits and says for whom');
 
   await until('every agent to finish', () => chrome.storage.local.get('workItems').then(r => Object.values(r.workItems).flatMap(i => i.todos).filter(t => t.agentId).every(t => t.state === 'done')));
@@ -146,15 +148,16 @@ try {
 
   assert.equal(all.find(i => i.name === 'Webhook retries').todos[2].state, 'open', 'yours is still yours');
   await page.waitForFunction(() => /4 to check/.test(document.querySelector('.dash-count').textContent));
-  assert.match(await row('Webhook retries').locator('.wk-prog').textContent(), /2\/3/);
+  assert.match(await row('Webhook retries').locator('.wk-count').textContent(), /2\/3/);
   await row('Webhook retries').locator('.b-name').click();
   await shot('to-check');
   await page.locator('.wk-todo:has-text("Get the checks green") [data-act=wk-ok]').click();
   await page.locator('.wk-todo:has-text("Tell Dana") [data-act=wk-tick]').click();
   await page.waitForFunction(() => document.querySelectorAll('.wk-todo.st-done').length === 2);
-  await page.locator('.wk-todo:has-text("Watch it until") [data-act=wk-see]').click();
-  await page.waitForSelector('.ag-run:not(.folded) .ag-steps');
-  step('done to-dos wait for your check; Looks right, your own tick and See the work');
+  await page.locator('.wk-todo:has-text("Watch it until") [data-act=wk-open]').click();
+  await page.waitForSelector('.wk-todo:has-text("Watch it until") .ag-run .ag-steps');
+  await shot('todo-open');
+  step('done to-dos wait for your check; Looks right, your own tick, and a click opens the work');
 
   /* A question: orange border, answered on the to-do. */
   await add('Please ask me something @Investigator');
@@ -162,6 +165,10 @@ try {
   assert.equal(await page.locator('.b-row.cs-ask').count(), 1);
   assert.match(await page.textContent('.wk-todo.st-ask .wk-said'), /STRIPE_TEST_KEY/);
   await shot('question');
+  if (SHOTS) {
+    await page.emulateMedia({ colorScheme: 'dark' }); await shot('question-dark'); await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize({ width: 1720, height: 1000 }); await shot('wide'); await page.setViewportSize({ width: 1280, height: 1000 });
+  }
   await page.fill('.wk-todo.st-ask [data-wk=reply]', 'Use the one in 1Password');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.wk-todo.st-check:has-text("Please ask me")', { timeout: 30000 });
@@ -169,13 +176,14 @@ try {
 
   /* Stop, edit, remove; a rename keeps everything. */
   await add('sleep @Investigator');
-  await page.waitForSelector('.wk-todo.st-run:has-text("sleep") [data-act=wk-stop]');
+  await page.click('.wk-todo.st-run:has-text("sleep") [data-act=wk-open]');
   await page.click('.wk-todo.st-run [data-act=wk-stop]');
   await page.waitForSelector('.wk-todo.st-fail:has-text("sleep")', { timeout: 20000 });
   await page.click('.wk-todo.st-fail [data-act=wk-edit]');
   await page.fill('[data-wk=edit]', 'Write the changelog');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.wk-todo.st-mine:has-text("Write the changelog")');
+  if (!(await page.isVisible('.wk-todo.st-mine [data-act=wk-remove]'))) await page.click('.wk-todo.st-mine [data-act=wk-open]');
   await page.click('.wk-todo.st-mine [data-act=wk-remove]');
   await page.waitForFunction(() => !/Write the changelog/.test(document.querySelector('.wk-list').textContent));
   await page.evaluate(() => chrome.tabGroups.query({ title: 'Webhook retries' }).then(([g]) => chrome.tabGroups.update(g.id, { title: 'Webhooks v2' })));

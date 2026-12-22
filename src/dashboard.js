@@ -502,7 +502,7 @@ function dashBar() {
   if (PANEL) return panelBar();
   const total = model.groups.length;
   const facts = `${plural(total, 'group')} · ${plural(model.tabCount, 'tab')}${model.windowCount > 1 ? ` · ${plural(model.windowCount, 'window')}` : ''}`;
-  const left = boardMode() ? `<span class="dash-count">${B.countsHtml()} <span class="b-facts">· ${facts}</span></span>` : `<span class="dash-count">${facts}</span>`;
+  const left = boardMode() ? `<span class="dash-count" title="${facts}">${B.countsHtml()}</span>` : `<span class="dash-count">${facts}</span>`;
   return `<div class="dash-bar">
     <h1 class="sr-only">Dashboard</h1>
     <div class="dash-chips">${left}</div>
@@ -820,7 +820,7 @@ document.addEventListener('keydown', e => {
     if (!$('#modal').hidden) return closeModal();
   }
   if (!mod && !e.altKey && !e.shiftKey && view.kind === 'dashboard' && boardMode() && $('#pal').hidden && $('#modal').hidden && !menuEl
-    && !e.target.closest?.('input, textarea, select, [contenteditable]') && (!e.target.closest?.('button') || e.target.closest('.b-row') || e.key !== 'Enter' && e.key !== ' ')) {
+    && (!e.target.closest?.('input, textarea, select, [contenteditable]') || (e.key === 'Escape' && !e.defaultPrevented && e.target.closest('.b-detail'))) && (!e.target.closest?.('button') || e.target.closest('.b-row') || e.key !== 'Enter' && e.key !== ' ')) {
     if (B.boardKey(e)) { e.preventDefault(); return; }
   }
   if (e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
