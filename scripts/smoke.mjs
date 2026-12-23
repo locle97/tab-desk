@@ -324,6 +324,37 @@ try {
   await page.keyboard.press('Escape');
   step('columns layout and keyboard (J, Space, Esc)');
 
+  // Stacked: the stages one under another, for a vertical screen. Its own icon, remembered.
+  await page.setViewportSize({ width: 1080, height: 1920 });
+  await page.click('[data-act=view][data-v=stack]');
+  await page.waitForSelector('.board:not(.cols)');
+  const pressed = () => page.$$eval('.dash-tools [data-act=view]', bs => bs.filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.dataset.v));
+  assert.deepEqual(await pressed(), ['stack']);
+  const stacked = () => page.$$eval('.b-lane', ls => ls.map(l => l.getBoundingClientRect()).every((r, i, a) => !i || (r.left === a[0].left && r.top >= a[i - 1].bottom)));
+  assert.equal(await stacked(), true, 'each stage sits under the one before it');
+  assert.equal(await page.evaluate(() => document.querySelector('#main').scrollWidth <= document.querySelector('#main').clientWidth), true, 'no sideways scroll when stacked');
+  await page.reload();
+  await page.waitForSelector('.board:not(.cols) .b-row');
+  assert.deepEqual(await pressed(), ['stack'], 'the stacked layout is remembered');
+  const [from, moved] = await page.$eval('.b-row', n => [n.closest('.b-lane').dataset.lane, n.dataset.bgid]);
+  const to = from === 'ship' ? 'plan' : 'ship';
+  await page.waitForTimeout(400);
+  await page.dragAndDrop(`.b-row[data-bgid="${moved}"] .b-name`, `.b-lane[data-lane=${to}]`);
+  await page.waitForSelector(`.b-lane[data-lane=${to}] .b-row[data-bgid="${moved}"]`);
+  await page.click('.toast button');
+  await page.waitForSelector(`.b-lane[data-lane=${from}] .b-row[data-bgid="${moved}"]`);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-stacked.png') });
+  await page.locator('.b-row .b-name').first().click();
+  await page.waitForSelector('.b-detail');
+  await page.waitForTimeout(300);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-stacked-card.png') });
+  await page.keyboard.press('Escape');
+  await page.click('[data-act=view][data-v=board]');
+  await page.waitForSelector('.board.cols');
+  assert.deepEqual(await pressed(), ['board']);
+  await page.setViewportSize({ width: 1280, height: 940 });
+  step('stacked layout: its own icon, stages one under another, drag between them, remembered');
+
   // Settings › Stages: load a preset, add a stage, save.
   await page.click('[data-act=view][data-v=board]');
   await page.click('#settingsBtn');
@@ -625,7 +656,7 @@ try {
   await panel.goto(`chrome-extension://${extId}/panel.html`);
   await panel.waitForSelector('.card[data-card]');
   assert.equal(await panel.isVisible('.side'), false, 'the panel has no group sidebar');
-  assert.equal(await panel.isVisible('[data-act=view][data-v=columns]'), false, 'no layout switch for columns');
+  assert.equal(await panel.locator('.dash-tools [data-act=view]').count(), 2, 'only board and cards: no switch between columns and stacked');
   assert.equal(await panel.isVisible('[data-act=view][data-v=list]'), false, 'no grid/list toggle in the panel');
   assert.equal(await panel.evaluate(() => getComputedStyle(document.querySelector('.cards')).gridTemplateColumns.split(' ').length), 1);
   assert.equal(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'no sideways scroll');
@@ -644,8 +675,12 @@ try {
   if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'side-panel-card.png') });
   await panel.click('.b-detail [data-act=b-close]');
   await panel.waitForSelector('.b-detail', { state: 'detached' });
+  // The full page's stacked layout, chosen while the panel is open, survives a save from the panel.
+  const stackSaved = () => panel.evaluate(() => JSON.parse(localStorage.getItem('tabdesk.dashboard')).stack);
+  await panel.evaluate(() => { const k = 'tabdesk.dashboard'; localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k)), stack: true })); });
   await panel.click('[data-act=view][data-v=grid]');
   await panel.waitForSelector('.card[data-card]');
+  assert.equal(await stackSaved(), true);
   step('side panel switches between the board and cards');
 
   // Drag a tab in the panel: the full page follows from Chrome's tab events.
