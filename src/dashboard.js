@@ -408,7 +408,8 @@ function renderMain() {
 const DASH_KEY = 'tabdesk.dashboard';
 const SORTS = { recent: 'Recently used', manual: 'Tab strip order' };
 const dash = (() => {
-  const d = { sort: 'manual', view: 'board' };
+  // stack: the full page's board shows its stages one under another instead of side by side.
+  const d = { sort: 'manual', view: 'board', stack: false };
   try {
     Object.assign(d, JSON.parse(localStorage.getItem(DASH_KEY)) || {});
     localStorage.removeItem('tabdesk.urgentFirst'); // replaced by the sort menu
@@ -418,15 +419,22 @@ const dash = (() => {
   if (!d.board) { d.view = 'board'; d.board = 1; }
   // 'columns' was a choice of its own before the board always showed its stages as columns.
   if (!['board', 'grid', 'list'].includes(d.view)) d.view = 'board';
+  d.stack = d.stack === true;
   delete d.doneOpen;
   return d;
 })();
-function saveDash() { try { localStorage.setItem(DASH_KEY, JSON.stringify(dash)); } catch {} }
+function saveDash() {
+  try {
+    // The side panel shares these settings but always stacks: keep what the full page chose.
+    if (PANEL) dash.stack = (JSON.parse(localStorage.getItem(DASH_KEY)) || {}).stack === true;
+    localStorage.setItem(DASH_KEY, JSON.stringify(dash));
+  } catch {}
+}
 const CARD_TABS = { grid: 3, list: 6 }; // tabs on a collapsed card before "+ N more"
 /** The board (a list of lanes, or lanes side by side on the full page) instead of group cards. */
 const boardMode = () => dash.view === 'board';
-/** The stages are columns, side by side; the side panel is too narrow, so it stacks them. */
-const boardColumns = () => boardMode() && !PANEL;
+/** The stages are columns, side by side, or stacked (for a tall screen). The side panel is too narrow, so it always stacks them. */
+const boardColumns = () => boardMode() && !PANEL && !dash.stack;
 function renderBoardIfShown() { if (view.kind === 'dashboard' && boardMode() && !drag && !renaming) renderMain(); }
 
 const sortMode = () => dash.sort;
@@ -486,12 +494,13 @@ function inboxRow() {
   </section>`;
 }
 
-/** Board / Cards. */
+/** Board (on the full page: columns or stacked) / Cards. */
 function layoutSeg() {
   const b = (v, icon, label, pressed) => `<button class="icon-btn" data-act="view" data-v="${v}" type="button" aria-pressed="${pressed}" title="${label}" aria-label="${label}">${icon}</button>`;
   const cards = !boardMode();
   return `<span class="seg" role="group" aria-label="Layout">
-    ${b('board', PANEL ? ICON.lanes : ICON.kanban, PANEL ? 'Board: your stages, one under another' : 'Board: your stages as columns', boardMode())}
+    ${PANEL ? '' : b('board', ICON.kanban, 'Board: your stages as columns', boardColumns())}
+    ${b(PANEL ? 'board' : 'stack', ICON.lanes, 'Board: your stages, one under another', boardMode() && !boardColumns())}
     ${b(PANEL ? 'grid' : (dash.view === 'list' ? 'list' : 'grid'), ICON.cols, 'Cards: every group with its tabs', cards)}
   </span>${cards && !PANEL ? `<span class="seg" role="group" aria-label="Card layout">
     <button class="icon-btn" data-act="view" data-v="grid" type="button" aria-pressed="${dash.view === 'grid'}" title="Cards in a grid" aria-label="Cards in a grid">${ICON.cols}</button>
@@ -786,7 +795,12 @@ function handleAction(act, row, e) {
     case 'group-more': e.stopPropagation(); return openMenu(act, m => groupMenu(m, g));
     case 'card-more': e.stopPropagation(); return openMenu(act, m => groupMenu(m, g, true));
     case 'sort': e.stopPropagation(); return sortMenu(act);
-    case 'view': dash.view = act.dataset.v; saveDash(); return renderMain();
+    case 'view': {
+      const v = act.dataset.v;
+      if (!PANEL && (v === 'board' || v === 'stack')) dash.stack = v === 'stack';
+      dash.view = v === 'stack' ? 'board' : v;
+      saveDash(); return renderMain();
+    }
     case 'search': return openPalette();
     case 'open-full': return openFullPage();
     case 'open-panel': return openSidePanel();
