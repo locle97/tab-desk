@@ -119,11 +119,9 @@ async function startTodo({ itemId, todoId }) {
   if (!item) return;
   const todo = item.todos.find(t => t.id === todoId);
   try {
-    const [agents, folders, links, got] = await Promise.all([loadAgents(), loadFolders(), loadLinks(), chrome.storage.local.get(['prBadges', 'boardGroups', LANES_KEY])]);
+    const [agents, folders, { groupId, tabs, stage }, got] = await Promise.all([loadAgents(), loadFolders(), placeOf(item), chrome.storage.local.get('prBadges')]);
     const agent = agents.find(a => a.id === todo.agentId);
     if (!agent) throw new Error(`${todo.agentName || 'The agent'} isn’t on your team any more. Mention another agent.`);
-    const groupId = +(Object.entries(links).find(([, id]) => id === itemId)?.[0] ?? NaN);
-    const tabs = Number.isFinite(groupId) ? await chrome.tabs.query({ groupId }).catch(() => []) : [];
     const c = contextOfTabs(tabs, got.prBadges || {});
     const items = [...c.prs, ...c.runs, ...c.others];
     const repo = repoOf(c);
@@ -131,11 +129,9 @@ async function startTodo({ itemId, todoId }) {
     if (!folder) throw new Error('Pick the folder it works in, then start it again.');
     const main = c.prs[0] || c.runs[0], lead = main || leadTab(tabs);
     const text = todo.text || (lead ? taskForTab(agent, lead) : 'Do what your instructions say for this work item. The person didn’t write a text for this to-do.');
-    setLanes(got[LANES_KEY]);
-    const stage = LANE_LABEL[stageOf(got.boardGroups?.[item.name] || {})] || '';
     const branch = c.prs[0]?.head || '';
     const run = await startRun({
-      agent, group: item.name, groupId: Number.isFinite(groupId) ? groupId : null, task: todo.text || text, prompt: teamTask({ item, todo, text, stage, items: explainItems(await loadGuide(), items, text) }), todoId, itemId, folder,
+      agent, group: item.name, groupId, task: todo.text || text, prompt: teamTask({ item, todo, text, stage, items: explainItems(await loadGuide(), items, text) }), todoId, itemId, folder,
       branch: /^(main|master)$/.test(branch) ? '' : branch, repo, prUrl: c.prs[0]?.url || '',
     });
     await patchById(itemId, todoId, { state: 'working', runId: run.id, folder });
@@ -143,6 +139,14 @@ async function startTodo({ itemId, todoId }) {
     console.warn('A to-do couldn’t start', e);
     await patchById(itemId, todoId, { state: 'failed', error: String(e?.message || e).slice(0, 400) });
   }
+}
+
+/** The open tab group of a work item: its id, tabs and stage. */
+export async function placeOf(item) {
+  const [links, got] = await Promise.all([loadLinks(), chrome.storage.local.get(['boardGroups', LANES_KEY])]);
+  const groupId = +(Object.entries(links).find(([, id]) => id === item.id)?.[0] ?? NaN);
+  setLanes(got[LANES_KEY]);
+  return { groupId: Number.isFinite(groupId) ? groupId : null, tabs: Number.isFinite(groupId) ? await chrome.tabs.query({ groupId }).catch(() => []) : [], stage: LANE_LABEL[stageOf(got.boardGroups?.[item.name] || {})] || '' };
 }
 
 /** Link the open groups to their items, so a rename finds the item again. */
@@ -156,6 +160,8 @@ async function linkOpenGroups() {
   });
 }
 
+/** Steps that run after the to-dos, one pump at a time (chat-run.js sends chat messages here). */
+export const pumpSteps = [];
 let pumping = null, again = false;
 /** Bring every item up to date with its runs, then start what can start. Background page only. */
 export function pump() {
@@ -172,6 +178,7 @@ export function pump() {
         return changed ? out : all;
       });
       await Promise.all(planQueue(items, runs, agents).map(startTodo));
+      for (const step of pumpSteps) await step();
     } while (again);
   })().finally(() => { pumping = null; });
   return pumping;

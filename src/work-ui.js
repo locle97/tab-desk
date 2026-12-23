@@ -8,6 +8,9 @@ import { DEFAULT_AGENTS, MAX_AGENTS, MAX_TASK, LIVE, LEVEL_SHORT, } from './lib/
 import * as AR from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
 import * as AG from './agents-ui.js';
+import { sessionFor } from './lib/chat.js';
+import { say } from './lib/chat-run.js';
+import { plain } from './lib/markdown.js';
 
 let ctx = null;
 let items = {};
@@ -43,8 +46,10 @@ export async function initWork(c) {
 }
 
 const groups = () => ctx.rowsNow().map(r => ({ id: r.g.id, name: r.name }));
-const itemOf = r => findItem(items, links, { id: r.g.id, name: r.name }, groups());
+export const allItems = () => items;
+export const itemOf = r => findItem(items, links, { id: r.g.id, name: r.name }, groups());
 const groupOf = r => ({ id: r.g.id, name: r.name });
+export const openTodos = r => (itemOf(r)?.todos || []).filter(t => t.state !== 'done' || (t.agentId && !t.checked)).length;
 export const toCheckOf = r => toCheck(itemOf(r)).length;
 
 /* ---------- typing: redraws wait, and what you typed survives them ---------- */
@@ -71,6 +76,12 @@ export function keepFocus() {
     if (n.dataset.wk === 'add' || n.dataset.wk === 'edit') picker(n);
   });
 }
+/** What you typed in a field and haven't sent. */
+export const draftOf = id => drafts.get(id) || '';
+export const setDraft = (id, v) => { if (v) drafts.set(id, v); else drafts.delete(id); lastInput = 0; };
+/** Fields another part of the card owns, by data-wk: { input(el), key(e, el) → handled }. */
+export const fields = {};
+export const folderOptions = id => `<datalist id="${id}">${[...new Set([...Object.values(AG.folderMap()), ...AG.agentList().map(a => a.folder)].filter(Boolean))].map(f => `<option value="${ctx.esc(f)}"></option>`).join('')}</datalist>`;
 const done = id => { drafts.delete(id); lastInput = 0; };
 
 /* ---------- the team strip ---------- */
@@ -121,7 +132,7 @@ export function cardLine(r) {
   const check = toCheck(item).length;
   const active = runs.some(x => LIVE.has(x.status) || x.status === 'needs_you');
   const say = active ? AG.rowChip(r.name)
-    : check ? `<button class="ag-chip st-done" data-act="b-open" type="button">${CHECK}<span>${check} to check</span></button>`
+    : check ? `<button class="ag-chip st-done" data-act="b-open" data-view="todos" type="button">${CHECK}<span>${check} to check</span></button>`
       : runs[0] && !seen.has(runs[0].id) ? AG.rowChip(r.name) : '';
   if (!say && !total) return '';
   return `<div class="wk-line1">${say}${total ? `<span class="wk-count" title="${n} of ${total} to-dos done">${n}/${total}</span>` : ''}</div>`;
@@ -145,10 +156,10 @@ export function cardWork(r) {
   const draft = drafts.get(add) || '';
   const last = todos.at(-1);
   return `<section class="wk" data-gid="${id}">
-    <div class="b-label">To-dos${total ? ` <span class="wk-of">${n} of ${total}</span>` : ''}</div>
+    <div class="b-label">To-dos${total ? ` <span class="wk-of">${n} of ${total} done</span>` : ''}</div>
     ${total ? `<ol class="wk-list">${todos.map(t => todoLi(item, t)).join('')}</ol>` : ''}
     ${needFolder.has(id) ? `<div class="wk-ask-folder"><label for="${fold}">Which folder on this computer should agents work in?</label><div class="wk-line"><input type="text" id="${fold}" data-wk="folder" list="wkFolders" spellcheck="false" placeholder="~/code/app" value="${esc(drafts.get(fold) ?? item?.folder ?? '')}"><button class="btn sm primary" data-act="wk-folder" type="button">Use this folder</button></div>
-      <datalist id="wkFolders">${[...new Set([...Object.values(AG.folderMap()), ...AG.agentList().map(a => a.folder)].filter(Boolean))].map(f => `<option value="${esc(f)}"></option>`).join('')}</datalist></div>` : ''}
+      ${folderOptions('wkFolders')}</div>` : ''}
     <div class="wk-add${hands(draft) ? ' hands' : ''}"><div class="wk-line"><input type="text" id="${add}" data-wk="add" maxlength="${MAX_TEXT}" autocomplete="off" role="combobox" aria-expanded="false" aria-autocomplete="list" placeholder="${total ? 'Add a to-do, @ for an agent' : 'What’s next? Type @ to give it to an agent'}" aria-label="Add a to-do" value="${esc(draft)}"><button class="btn sm primary" data-act="wk-add" type="button">Add</button></div>
       ${last && last.state !== 'done' ? `<label class="wk-wait"><input type="checkbox" data-wkafter="${id}"${afters.has(id) ? ' checked' : ''}> Start after the one above is done</label>` : ''}</div>
     ${total ? '' : `<div class="wk-quick"><span>Or hand this card to</span>${AG.agentList().map(a => `<button type="button" data-act="wk-quick" data-agent="${esc(a.id)}" title="${esc(a.instructions.split(/(?<=[.!?])\s/)[0])}">${avatar(a)}${esc(a.name)}</button>`).join('')}</div>`}
@@ -191,9 +202,9 @@ function todoLi(item, t) {
   const said = ['ask', 'failed'].includes(t.state) ? t.error : t.state === 'done' && !t.checked && !open ? t.result : '';
   return `<li class="wk-todo st-${s.cls}${open ? ' open' : ''}" data-todo="${t.id}">
     <button class="wk-box" data-act="wk-tick" type="button" role="checkbox" aria-checked="${t.state === 'done'}" aria-label="${esc(`${label}: ${words(t)}`)}" title="${busy ? 'An agent is on it' : label}"${busy ? ' disabled' : ''}>${busy ? DOT : t.state === 'done' ? CHECK : ''}</button>
-    <div class="wk-body"><button class="wk-text" data-act="wk-open" type="button" aria-expanded="${open}"><span class="t">${esc(words(t))}</span>${t.agentId ? `<span class="wk-who" title="${esc(t.agentName)}">${avatar(agentOf(t))}<span>${esc(t.agentName)}</span></span>` : ''}</button>
+    <div class="wk-body"><button class="wk-text" data-act="wk-open" type="button" aria-expanded="${open}"><span class="t">${esc(words(t))}</span>${t.agentId ? `<span class="wk-who" title="${esc(t.agentName)}">${avatar(agentOf(t))}<span>${esc(t.agentName)}</span></span>` : ''}</button>${!t.agentId && t.state !== 'done' ? btn('chat', 'Ask an agent', 'link wk-chat', 'Talk about this to-do in the chat') : ''}
       ${s.label ? `<div class="wk-state">${esc(s.label)}</div>` : ''}
-      ${said ? `<p class="wk-said">${esc(said)}</p>` : ''}
+      ${said ? `<p class="wk-said">${esc(plain(said))}</p>` : ''}
       ${reply ? `<div class="wk-line"><input type="text" id="${key}" data-wk="reply" maxlength="${MAX_TASK}" placeholder="${t.state === 'ask' ? 'Your answer' : `Tell ${esc(t.agentName)} what’s left`}" aria-label="Reply to ${esc(t.agentName)}" value="${esc(drafts.get(key) ?? '')}">${btn('reply', 'Send', 'btn sm primary')}</div>` : main.length ? `<div class="wk-main">${main.join('')}</div>` : ''}
       ${open ? `${run ? AG.runInTodo(run) : ''}<div class="wk-acts">${more.join('')}${run ? `<span class="ag-meta">${esc(AG.metaOf(run))}</span>` : ''}</div>` : ''}</div></li>`;
 }
@@ -258,6 +269,7 @@ function onInput(e) {
   if (!el) return;
   lastInput = Date.now();
   drafts.set(el.id, el.value);
+  if (fields[el.dataset.wk]) { fields[el.dataset.wk].input(el); return; }
   if (el.dataset.wk === 'add') el.closest('.wk-add').classList.toggle('hands', hands(el.value));
   if (el.dataset.wk === 'add' || el.dataset.wk === 'edit') picker(el);
 }
@@ -270,6 +282,8 @@ function onLeave(e) {
 function onKey(e) {
   const el = fieldOf(e.target);
   if (!el || e.isComposing) return;
+  if (fields[el.dataset.wk]?.key(e, el)) { e.preventDefault(); e.stopPropagation(); return; }
+  if (fields[el.dataset.wk] && e.key === 'Enter') { e.stopPropagation(); return; }
   // The whole name is typed already: Enter adds the to-do.
   if (pick?.input === el && e.key === 'Enter' && !pick.list[pick.i].add && pick.list[pick.i].name.toLowerCase() === pick.query) closePicker();
   if (pick?.input === el) {
@@ -327,7 +341,7 @@ export function handleWorkAction(a, el, e, r) {
   if (a === 'wk-agent') {
     const mine = AG.allRuns().filter(x => x.agentId === el.dataset.agent);
     const x = mine.find(y => y.status === 'needs_you') || mine.find(y => LIVE.has(y.status));
-    if (!x || !ctx.openRunCard(x.id)) ctx.toast(x ? 'Its card isn’t open right now.' : `${ctx.esc(AG.agentList().find(y => y.id === el.dataset.agent)?.name || 'It')} is ready. Open a card and type @ in a to-do to hand it over.`);
+    if (!x || !ctx.openRunCard(x.id)) ctx.toast(x ? 'Its card isn’t open right now.' : `${ctx.esc(AG.agentList().find(y => y.id === el.dataset.agent)?.name || 'It')} is ready. Open a card and type @ in its chat.`);
     return true;
   }
   if (!r) return false;
@@ -366,6 +380,7 @@ export function handleWorkAction(a, el, e, r) {
   }
   if (!t) return false;
   switch (a) {
+    case 'wk-chat': ctx.openChat(r, words(t)); return true;
     case 'wk-tick': run(WR.tickTodo(g, tid, t.state !== 'done')); return true;
     case 'wk-start': run(startTodo(r, t, native())); return true;
     case 'wk-anyway': run(startTodo(r, t, native(), true)); return true;
@@ -403,7 +418,10 @@ export function handleWorkAction(a, el, e, r) {
       const ok = native();
       run((async () => {
         if (!(await ok)) throw new Error(NATIVE_NO);
-        await AR.replyRun(t.runId, text);
+        const agent = AG.agentList().find(x => x.id === t.agentId);
+        // Through the card's chat, so it shows there too; it may do what it could before.
+        if (agent && sessionFor(null, item, AG.allRuns(), agent.id)?.id === t.runId) await say(g, { text, agent, keep: true });
+        else await AR.replyRun(t.runId, text);
         done(input.id); replying.delete(tid);
         ctx.toast(`${ctx.esc(t.agentName)} is back at it.`);
       })());

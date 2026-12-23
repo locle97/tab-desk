@@ -104,9 +104,10 @@ try {
   await page.click(`${brow('Incident 4821')} .b-name`);
   await page.waitForSelector('.b-detail [data-bplace]');
   assert.equal(await page.locator(`${brow('Incident 4821')} .b-tablist.mini`).count(), 1, 'the card on the board stays as it was');
-  assert.equal(await page.locator('.b-detail textarea').count(), 0, 'no note field');
+  assert.equal(await page.locator('.b-detail textarea:not(.ch-field textarea)').count(), 0, 'no note field');
+  assert.equal(await page.getAttribute('.b-views [data-view=chat]', 'aria-selected'), 'true', 'a card opens on its chat');
   assert.doesNotMatch(await page.textContent('.b-detail'), /Your note|Next when|Check now|Ready for/i);
-  assert.match(await page.textContent('.b-detail .b-saved'), /^In Plan for .+/);
+  assert.equal(await page.inputValue('.b-detail [data-bplace]'), 'plan');
   await page.selectOption('.b-detail [data-bplace]', 'review');
   await page.waitForSelector(`.b-lane[data-lane=review] ${brow('Incident 4821')}`);
   await page.waitForTimeout(700);
@@ -136,6 +137,7 @@ try {
 
   // The opened card: its stage, the tabs to jump to, no history or move buttons.
   await page.click(`${brow('Incident 4821')} .b-name`);
+  await page.click('.b-views [data-view=tabs]');
   await page.waitForSelector('.b-detail .b-tablist');
   assert.ok(await page.$$eval('.b-detail .b-tab', ns => ns.length) >= 1);
   assert.equal(await page.$$eval('.b-detail [data-act=b-move], .b-detail .b-trail', ns => ns.length), 0);
@@ -155,6 +157,7 @@ try {
 
   // Watch is a quick action: the picker opens on the tab, you click the part, and it's watched.
   if (!(await page.isVisible('.b-detail'))) await page.click(`${brow('Incident 4821')} .b-name`);
+  await page.click('.b-views [data-view=tabs]');
   assert.equal(await page.locator('.b-detail .b-label:text-is("Watching")').count(), 0, 'no separate Watching section');
   // Headless Chromium can't answer the page access prompt: say yes for it.
   await page.evaluate(() => { window.__realReq = chrome.permissions.request; chrome.permissions.request = async () => true; });
@@ -233,6 +236,7 @@ try {
   // The next quick watch checks as often as you last picked.
   await page.click(`${brow('Incident 4821')} .b-name`);
   await page.waitForSelector('.b-detail');
+  await page.click('.b-views [data-view=tabs]');
   await quickWatch('/logs', async tp => { await pointAt(tp, 'h1'); await tp.mouse.down(); await tp.mouse.up(); });
   await page.waitForFunction(() => document.querySelectorAll('.b-detail .b-wlist li').length === 2);
   assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers.at(-1).every), 300, 'a new watcher starts from the 5 minutes you picked last');
@@ -321,6 +325,7 @@ try {
   await page.keyboard.press('j');
   await page.keyboard.press(' ');
   await page.waitForSelector('.b-detail');
+  await page.click('.b-views [data-view=tabs]');
   await page.keyboard.press('Escape');
   step('columns layout and keyboard (J, Space, Esc)');
 
@@ -346,6 +351,7 @@ try {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-stacked.png') });
   await page.locator('.b-row .b-name').first().click();
   await page.waitForSelector('.b-detail');
+  await page.click('.b-views [data-view=tabs]');
   await page.waitForTimeout(300);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-stacked-card.png') });
   await page.keyboard.press('Escape');
@@ -670,6 +676,7 @@ try {
   if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'side-panel-board.png') });
   await panel.locator('.b-row .b-name').first().click();
   await panel.waitForSelector('.b-detail');
+  await panel.click('.b-views [data-view=tabs]');
   await panel.waitForTimeout(300);
   assert.deepEqual(await panel.$eval('.b-detail', n => [Math.round(n.getBoundingClientRect().left), n.scrollWidth <= n.clientWidth]), [0, true], 'an open card fills the side panel');
   if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'side-panel-card.png') });

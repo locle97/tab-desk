@@ -14,6 +14,7 @@
 //            { id, type: 'gh', kind: 'workflow', repo, file: 'ci.yml', branch? }  (a workflow's latest run, read like a run)
 //            { id, type: 'agent-start', run }  (start an agent: a long Claude Code session with tools, in the background)
 //            { id, type: 'agent-status', ids }  { id, type: 'agent-reply', id, text }  { id, type: 'agent-stop', run }
+//            { id, type: 'agent-say', run, msg: { id, text, level } }  (a chat message: given to the agent while it works, or continues it)
 //            { id, type: 'agent-remove', run }  { id, type: 'agent-folder', folder }   (see "Agents" below)
 // Responses: { id, ok: true, version, claude: { path, version }, gh: { path, version } | null }  (ping)
 //            { id, ok: true, data }                                        (gh: what `gh … --json` printed, trimmed)
@@ -26,13 +27,13 @@
 // No dependencies beyond Node.js 18+.
 
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, rmSync, statSync, realpathSync, openSync, closeSync, appendFileSync, existsSync, renameSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, rmSync, statSync, realpathSync, openSync, closeSync, appendFileSync, existsSync, renameSync, readdirSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.6.0';
+export const VERSION = '1.7.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -350,6 +351,7 @@ export async function handle(msg) {
     else if (msg.type === 'agent-start') res = await agentStart(msg.run);
     else if (msg.type === 'agent-status') res = agentStatus(msg.ids);
     else if (msg.type === 'agent-reply') res = await agentReply(msg.run, msg.text);
+    else if (msg.type === 'agent-say') res = await agentSay(msg.run, msg.msg);
     else if (msg.type === 'agent-stop') res = agentStop(msg.run);
     else if (msg.type === 'agent-remove') res = await agentRemove(msg.run);
     else if (msg.type === 'agent-folder') res = await agentFolder(msg.folder);
@@ -370,7 +372,9 @@ export async function handle(msg) {
 // A run's folder, <helper folder>/agents/<id>/ (TABDESK_AGENTS_DIR overrides it):
 //   run.json     what was asked (folder, model, effort, level, limits, session id)
 //   system.txt   the agent's instructions, plus where it works (appended to Claude Code's own prompt)
-//   prompt.txt   the task; reply.txt the person's last reply
+//   prompt.txt   the task
+//   inbox/       messages the person sent since, one file each. The runner gives them to the working session
+//                (Claude Code reads one after its current step), or continues the session with them once it ended
 //   events.jsonl Claude Code's stream, as it printed it
 //   state.json   what Tab Desk shows (see agentState)
 //   stop         written by agent-stop, so the runner (or a later status) knows it was stopped on purpose
@@ -387,7 +391,9 @@ const RUN_ID_RE = /^[a-z0-9]{6,40}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_STEPS = 200;
 const MAX_TASK = 40000;
-const MAX_RESULT = 12000;
+const MAX_RESULT = 20000;
+const MAX_ANSWERS = 3; // finished answers kept with their whole text; Tab Desk copies them into the card's chat
+const ANSWER_STEPS = 40;
 export const NEEDS_YOU_RE = /^\s*\**NEEDS YOU:?\**:?\s*(.+)$/im;
 
 export const agentsDir = (env = process.env) => env.TABDESK_AGENTS_DIR || join(HERE, 'agents');
@@ -432,7 +438,7 @@ export function permissionArgs(level) {
 /** The `claude` arguments for a run (first start) or a reply (resume). */
 export function agentArgs({ model, effort, sessionId, resume = false, systemFile, budget = 0, name = '', level = 'edit' }) {
   if (!EFFORTS.includes(effort)) effort = DEFAULT_EFFORT;
-  const args = ['-p', '--model', model, '--effort', effort, '--output-format', 'stream-json', '--verbose',
+  const args = ['-p', '--model', model, '--effort', effort, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages',
     resume ? '--resume' : '--session-id', sessionId, '--append-system-prompt-file', systemFile, ...permissionArgs(level)];
   if (budget > 0) args.push('--max-budget-usd', String(Math.round(budget * 100) / 100));
   if (name && !resume) args.push('--name', String(name).replace(/[\r\n"]/g, ' ').slice(0, 80));
@@ -472,7 +478,7 @@ export function needsYouOf(text) { return (NEEDS_YOU_RE.exec(String(text || ''))
 /** A fresh state for a run. */
 export function agentState(run, patch = {}) {
   return { id: run.id, status: 'starting', sessionId: run.sessionId, cwd: run.cwd, folder: run.folder, worktree: run.worktree || '', branch: run.branch || '',
-    steps: [], now: '', files: [], result: '', question: '', error: '', costUsd: 0, turns: 0, denied: 0, startedAt: Date.now(), endedAt: 0, updatedAt: Date.now(), ...patch };
+    steps: [], now: '', files: [], result: '', question: '', error: '', costUsd: 0, turns: 0, denied: 0, level: run.level || '', answers: [], answered: 0, taken: [], turnAt: Date.now(), startedAt: Date.now(), endedAt: 0, updatedAt: Date.now(), ...patch };
 }
 
 /**
@@ -489,6 +495,8 @@ export function foldEvent(st, ev, now = Date.now()) {
     if (ev.session_id) s.sessionId = ev.session_id;
     if (ev.model) s.model = ev.model;
     s.status = 'running';
+    // A message that came in late starts another turn in the same process.
+    if (s.final) { s.final = undefined; s.lastText = ''; s.turnAt = now; }
     return s;
   }
   if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
@@ -522,13 +530,24 @@ export function foldEvent(st, ev, now = Date.now()) {
     // Claude Code's total for a resumed session includes what came before (2.1.277 on); older versions count the reply alone.
     const cost = Math.max(0, +ev.total_cost_usd || 0), before = st.costBefore || 0;
     s.costUsd = cost >= before ? cost : cost + before;
-    s.turns = (+ev.num_turns || 0) + (st.turnsBefore || 0);
+    s.turns = s.turnsBefore = (+ev.num_turns || 0) + (st.turnsBefore || 0);
     const text = String(ev.result ?? s.lastText ?? '').slice(0, MAX_RESULT);
     s.result = text;
+    addAnswer(s, text, now);
     s.final = { isError: !!ev.is_error, subtype: String(ev.subtype || ''), status: ev.api_error_status ?? null };
     return s;
   }
   return s;
+}
+
+/** Keep what the agent said at the end of a turn, whole, with the steps it took for it. */
+function addAnswer(s, text, now, error = '') {
+  const steps = (s.steps || []).filter(x => x.at >= (s.turnAt || 0) && x.kind !== 'you');
+  // The last thing it said is the answer itself.
+  if (steps.at(-1)?.kind === 'say' && cut1(text, 200) === steps.at(-1).text) steps.pop();
+  s.answered = (s.answered || 0) + 1;
+  s.answers = [...(s.answers || []), { n: s.answered, startedAt: s.turnAt || 0, at: now, text, error, count: steps.length, level: s.level || '',
+    steps: steps.slice(-ANSWER_STEPS).map(({ kind, text: t, failed, denied }) => ({ kind, text: t, ...(failed ? { failed } : {}), ...(denied ? { denied } : {}) })) }].slice(-MAX_ANSWERS);
 }
 
 /** How a finished run ended, from its final state: { status, error, question }. */
@@ -600,7 +619,10 @@ export async function agentFolder(folder) {
  */
 export function whereText({ cwd, prBranch = '', others = [], level }) {
   const lines = ['', '# Where you work', `You work right in the person's own folder, ${cwd} (not a copy). Don't discard changes you didn't make: no git reset --hard, git checkout -- <file>, git clean or git stash.`];
-  if (prBranch) {
+  if (level === 'read') {
+    lines.push('For now you may only look: reading and searching work, changing anything is refused. If the person wants a change, say what you would do; they can allow it in their next message.');
+    if (prBranch) lines.push(`The task is about the pull request branch ${prBranch}. The folder may be on another branch: read that one with gh pr diff, or git fetch origin ${prBranch} and git show origin/${prBranch}:<path>.`);
+  } else if (prBranch) {
     lines.push(`The task is about the pull request branch ${prBranch}. If the folder isn't on it, switch to it first (git fetch origin ${prBranch} && git checkout ${prBranch}), but only when git status shows no uncommitted changes; otherwise stop and ask.`);
     if (level === 'push') lines.push(`To update the pull request, commit on that branch and push with: git push origin HEAD:${prBranch}`);
   } else if (level === 'push') lines.push('To share your work, commit on a new branch and push it (git push -u origin <branch>), and say so in your summary. Don’t push to main or master.');
@@ -620,6 +642,20 @@ function spawnRunner(dir, { reply = false } = {}) {
     child.unref();
     return child.pid || 0;
   } finally { closeSync(out); }
+}
+
+/** Write a run's setup and its instructions (which say what it may do, so they change with its level). */
+function writeRun(dir, rec) {
+  writeJson(join(dir, 'run.json'), rec);
+  if (rec.system !== undefined) writeFileSync(join(dir, 'system.txt'), `${rec.system}\n${whereText(rec)}\n`, 'utf8');
+}
+
+/** Messages waiting in a run's inbox, oldest first, taken out of it. */
+function takeInbox(dir) {
+  const box = join(dir, 'inbox');
+  let names = [];
+  try { names = readdirSync(box).filter(f => f.endsWith('.json')).sort(); } catch {}
+  return names.map(f => { const m = readJson(join(box, f)); rmSync(join(box, f), { force: true }); return m; }).filter(m => m?.text);
 }
 
 /**
@@ -648,9 +684,8 @@ export async function agentStart(r) {
   const minutes = Math.min(24 * 60, Math.max(1, Math.round(+r.minutes || 60)));
   const usd = Math.min(1000, Math.max(0, +r.usd || 0));
   const effort = EFFORTS.includes(r.effort) ? r.effort : DEFAULT_EFFORT;
-  const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now() };
-  writeJson(join(dir, 'run.json'), rec);
-  writeFileSync(join(dir, 'system.txt'), `${String(r.system || '')}\n${whereText({ ...rec, others })}\n`, 'utf8');
+  const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now(), system: String(r.system || ''), others };
+  writeRun(dir, rec);
   writeFileSync(join(dir, 'prompt.txt'), task, 'utf8');
   const st = agentState(rec, { model });
   writeJson(join(dir, 'state.json'), st);
@@ -662,24 +697,49 @@ export async function agentStart(r) {
 
 /** Continue a run that isn't running, with the person's reply (claude --resume). */
 export async function agentReply(id, text) {
-  const t = String(text || '').trim();
-  if (!t) return { ok: false, code: 'bad-request', message: 'Write a reply first.' };
-  if (t.length > MAX_TASK) return { ok: false, code: 'bad-request', message: 'That reply is too long.' };
-  const st = readState(id);
+  const st = String(text || '').trim() && readState(id);
+  if (st && LIVE.has(st.status)) return { ok: false, code: 'busy', message: 'The agent is still working. Stop it first, or wait for it.' };
+  return agentSay(id, { text });
+}
+
+let said = 0;
+/**
+ * Something the person says to an agent. msg: { id, text, level }. A working agent gets it after its current
+ * step; otherwise its session continues with it. level: what it may do from now on (only when it isn't working).
+ * others: the agents working in the folder now.
+ */
+export async function agentSay(id, msg) {
+  const t = String(msg?.text || '').trim();
+  if (!t) return { ok: false, code: 'bad-request', message: 'Write a message first.' };
+  if (t.length > MAX_TASK) return { ok: false, code: 'bad-request', message: 'That message is too long.' };
+  let st = readState(id);
   if (!st) return { ok: false, code: 'gone', message: 'The helper no longer has this run.' };
-  if (LIVE.has(st.status)) return { ok: false, code: 'busy', message: 'The agent is still working. Stop it first, or wait for it.' };
   const dir = runDir(id);
   const rec = readJson(join(dir, 'run.json'));
   if (!rec || !UUID_RE.test(String(st.sessionId || rec.sessionId))) return { ok: false, code: 'gone', message: 'This run can’t be continued.' };
   if (!isDir(rec.cwd)) return { ok: false, code: 'folder', message: `Its folder ${rec.cwd} is gone, so it can’t continue.` };
-  writeFileSync(join(dir, 'reply.txt'), t, 'utf8');
+  const level = AGENT_LEVELS.includes(msg.level) ? msg.level : rec.level;
+  if (LIVE.has(st.status) && level !== rec.level) return { ok: false, code: 'busy', message: 'What an agent may do can only change between two answers. Wait for this one.' };
+  const file = join(dir, 'inbox', `${Date.now()}-${String(said++).padStart(4, '0')}-${process.pid}.json`);
+  mkdirSync(join(dir, 'inbox'), { recursive: true });
+  writeJson(file, { id: String(msg.id || '').slice(0, 60), text: t });
+  // The runner takes it within a moment. When the run ends right now instead, its session is continued below.
+  for (const end = Date.now() + 3000; LIVE.has(st.status) && existsSync(file) && Date.now() < end;) { await new Promise(r => setTimeout(r, 100)); st = readState(id) || st; }
+  if (LIVE.has(st.status) || !existsSync(file)) return { ok: true, run: readState(id) || st, joined: true };
+  // One start at a time: a second message sent this very moment is in the inbox, so the first one's start takes it along.
+  const lock = join(dir, 'continue.lock');
+  try { if (Date.now() - statSync(lock).mtimeMs > 10000) rmSync(lock, { recursive: true, force: true }); } catch {}
+  try { mkdirSync(lock); } catch { return { ok: true, run: st, joined: true }; }
   try { rmSync(join(dir, 'stop'), { force: true }); } catch {}
-  const next = { ...st, status: 'starting', now: '', error: '', question: '', final: undefined, endedAt: 0, updatedAt: Date.now(), costBefore: st.costUsd || 0, turnsBefore: st.turns || 0,
-    steps: [...(st.steps || []), { at: Date.now(), kind: 'you', text: cut1(t, 200) }].slice(-MAX_STEPS) };
+  writeRun(dir, { ...rec, level, others: Array.isArray(msg.others) ? msg.others.map(String) : rec.others });
+  const now = Date.now();
+  const next = { ...st, status: 'starting', now: '', error: '', question: '', final: undefined, level, endedAt: 0, updatedAt: now, turnAt: now, costBefore: st.costUsd || 0, turnsBefore: st.turns || 0,
+    steps: [...(st.steps || []), { at: now, kind: 'you', text: cut1(t, 200) }].slice(-MAX_STEPS) };
   writeJson(join(dir, 'state.json'), next);
   const pid = spawnRunner(dir, { reply: true });
   const out = { ...next, pid };
   writeJson(join(dir, 'state.json'), out);
+  rmSync(lock, { recursive: true, force: true });
   return { ok: true, run: out };
 }
 
@@ -714,22 +774,22 @@ export async function agentRemove(id) {
     if (w.code !== 0) kept = rec.worktree;
   }
   try {
-    if (kept) { for (const f of ['run.json', 'system.txt', 'prompt.txt', 'reply.txt', 'events.jsonl', 'state.json', 'stop', 'runner.log']) rmSync(join(dir, f), { force: true }); }
+    if (kept) { for (const f of ['run.json', 'system.txt', 'prompt.txt', 'events.jsonl', 'state.json', 'stop', 'runner.log']) rmSync(join(dir, f), { force: true }); }
     else rmSync(dir, { recursive: true, force: true });
   } catch {}
   return { ok: true, kept, branch: rec?.branch || '' };
 }
 
-/** Start claude for the runner, streaming. Same Windows shim handling as run(). */
-function spawnStreaming(cmd, args, { cwd, input }) {
+/** Start claude for the runner, streaming both ways. Same Windows shim handling as run(). */
+function spawnStreaming(cmd, args, { cwd }) {
   const shell = WIN && /\.(cmd|bat)$/i.test(cmd);
   const child = shell
     ? spawn(winQuote(cmd), args.map(winQuote), { cwd, env: childEnv(), shell: true, windowsHide: true })
     : spawn(cmd, args, { cwd, env: childEnv(), windowsHide: true, detached: !WIN });
   child.stdin.on('error', () => {});
-  child.stdin.end(input);
   return child;
 }
+const userLine = text => `${JSON.stringify({ type: 'user', message: { role: 'user', content: text } })}\n`;
 function killTree(child, sig = 'SIGTERM') {
   if (!child?.pid) return;
   try { if (!WIN) process.kill(-child.pid, sig); else child.kill(sig); } catch { try { child.kill(sig); } catch {} }
@@ -752,14 +812,7 @@ export async function runAgent(dir, { reply = false } = {}) {
   save(true);
   const claude = findClaude();
   if (!claude) { st = { ...st, status: 'failed', error: NO_CLI.message, endedAt: Date.now(), pid: 0 }; save(true); return; }
-  const input = readFileSync(join(dir, reply ? 'reply.txt' : 'prompt.txt'), 'utf8');
-  const args = agentArgs({ model: rec.model, effort: rec.effort, sessionId: st.sessionId || rec.sessionId, resume: reply, systemFile: join(dir, 'system.txt'), budget: rec.usd, name: `Tab Desk · ${rec.name}`, level: rec.level });
-  let child;
-  try { child = spawnStreaming(claude, args, { cwd: rec.cwd, input }); } catch (e) {
-    st = { ...st, status: 'failed', error: `${NO_CLI.message} (${e.code || e.message})`, endedAt: Date.now(), pid: 0 }; save(true); return;
-  }
-  st = { ...st, claudePid: child.pid || 0 };
-  let stopped = '';
+  let child = null, stopped = '', code = 0, err = '';
   const stop = why => {
     if (stopped) return;
     stopped = why;
@@ -769,35 +822,73 @@ export async function runAgent(dir, { reply = false } = {}) {
   };
   process.on('SIGTERM', () => stop('Stopped by you.'));
   process.on('SIGINT', () => stop('Stopped by you.'));
-  const limit = setTimeout(() => stop(`It reached its ${rec.minutes} min limit and was stopped.`), rec.minutes * 60000);
-  limit.unref();
-  // A stop request written while we were starting.
-  const poll = setInterval(() => { if (existsSync(join(dir, 'stop'))) stop('Stopped by you.'); }, 2000);
-  poll.unref();
-  let buf = '', err = '';
   const events = join(dir, 'events.jsonl');
-  child.stdout.on('data', d => {
-    const text = String(d);
-    try { appendFileSync(events, text); } catch {}
-    buf += text;
-    let nl;
-    while ((nl = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (!line) continue;
-      let ev = null;
-      try { ev = JSON.parse(line); } catch { continue; }
+  const taken = ids => { st = { ...st, taken: [...(st.taken || []), ...ids.filter(Boolean)].slice(-50) }; };
+
+  /** One claude process: the first messages, then whatever comes in while it works. Ends once it has answered. */
+  const session = async (first, resume) => {
+    err = '';
+    const args = agentArgs({ model: rec.model, effort: rec.effort, sessionId: st.sessionId || rec.sessionId, resume, systemFile: join(dir, 'system.txt'), budget: rec.usd, name: `Tab Desk · ${rec.name}`, level: rec.level });
+    child = spawnStreaming(claude, args, { cwd: rec.cwd });
+    st = { ...st, claudePid: child.pid || 0 };
+    const waiting = []; // messages it was given and hasn't read yet, in order
+    let open = true;
+    const give = m => { waiting.push(m.id); child.stdin.write(userLine(m.text)); };
+    give({ id: '', text: first });
+    if (stopped) killTree(child);
+    const limit = setTimeout(() => stop(`It reached its ${rec.minutes} min limit and was stopped.`), rec.minutes * 60000);
+    limit.unref();
+    // A stop request written while we were starting, and messages sent meanwhile.
+    const poll = setInterval(() => {
+      if (existsSync(join(dir, 'stop'))) stop('Stopped by you.');
+      else if (open && !stopped) takeInbox(dir).forEach(give);
+    }, 300);
+    const onEvent = ev => {
+      // Claude Code repeats each of our messages at the moment it reads it.
+      if (ev.type === 'user' && typeof ev.message?.content === 'string' && waiting.length) { taken([waiting.shift()]); st = { ...st, updatedAt: Date.now() }; save(true); }
       st = foldEvent(st, ev);
-      save();
-    }
-  });
-  child.stderr.on('data', d => { if (err.length < 64 * 1024) err += d; });
-  const code = await new Promise(res => { child.on('close', c => res(c)); child.on('error', e => { err += String(e.message || e); res(-1); }); });
-  if (buf.trim()) { try { st = foldEvent(st, JSON.parse(buf.trim())); } catch {} }
-  clearTimeout(limit); clearInterval(poll); clearTimeout(pendingWrite);
-  if (!stopped && existsSync(join(dir, 'stop'))) stopped = 'Stopped by you.';
+      // It answered. Close its input: it still reads what it was given, then ends. Later messages continue the session.
+      if (ev.type === 'result' && open) { open = false; child.stdin.end(); }
+      save(ev.type === 'result');
+    };
+    let buf = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', text => {
+      try { appendFileSync(events, text); } catch {}
+      buf += text;
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let ev = null;
+        try { ev = JSON.parse(line); } catch { continue; }
+        onEvent(ev);
+      }
+    });
+    child.stderr.on('data', d => { if (err.length < 64 * 1024) err += d; });
+    code = await new Promise(res => { child.on('close', c => res(c)); child.on('error', e => { err += String(e.message || e); res(-1); }); });
+    if (buf.trim()) { try { onEvent(JSON.parse(buf.trim())); } catch {} }
+    clearTimeout(limit); clearInterval(poll);
+    taken(waiting);
+  };
+
+  const inbox = () => takeInbox(dir);
+  let next = reply ? inbox() : [{ id: '', text: readFileSync(join(dir, 'prompt.txt'), 'utf8') }];
+  for (let resume = reply; next.length; resume = true) {
+    taken(next.map(m => m.id));
+    try { await session(next.map(m => m.text).join('\n\n'), resume); } catch (e) { code = -1; err += ` ${e.message || e}`; }
+    if (!stopped && existsSync(join(dir, 'stop'))) stopped = 'Stopped by you.';
+    // Messages that came in too late for that process: go on with them.
+    next = !stopped && st.final && !st.final.isError ? inbox() : [];
+    if (next.length) st = { ...st, status: 'starting', final: undefined, lastText: '', turnAt: Date.now(), costBefore: st.costUsd || 0 };
+  }
+  clearTimeout(pendingWrite);
   const end = settle(st, { stopped, code, stderr: err });
   st = { ...st, ...end, now: '', endedAt: Date.now(), updatedAt: Date.now(), pid: 0, claudePid: 0 };
+  // A turn that never got to its answer, or whose answer is an error, says why in the chat too.
+  if (!st.final) addAnswer(st, st.lastText || '', Date.now(), end.error);
+  else if (end.status === 'failed') st.answers = st.answers.map((a, i, l) => (i === l.length - 1 ? { ...a, text: st.final.isError ? '' : a.text, error: end.error } : a));
   delete st.lastText;
   save(true);
 }

@@ -85,12 +85,13 @@ try {
   const until = async (what, fn, ms = 45000) => { for (const end = Date.now() + ms; ; await page.waitForTimeout(200)) { if (await page.evaluate(fn)) return; if (Date.now() > end) throw new Error(`Timed out: ${what}\n${JSON.stringify((await items()).map(i => i.todos.map(t => [t.text, t.agentName, t.state, t.error])))}`); } };
   const shot = name => (SHOTS ? page.waitForTimeout(300).then(() => page.screenshot({ path: join(SHOTS, `${name}.png`) })) : null);
   const add = async text => { await page.fill('.wk [data-wk=add]', ''); await page.locator('.wk [data-wk=add]').pressSequentially(text, { delay: 5 }); await page.keyboard.press('Enter'); };
+  const open = async name => { await row(name).locator('.b-name').click(); await page.click('.b-views [data-view=todos]'); };
   await row('Webhook retries').waitFor();
-  assert.equal(await page.locator('.wk-team .wk-agent').count(), 6);
-  assert.match(await page.textContent('.wk-team'), /6 ready/);
+  assert.equal(await page.locator('.wk-team .wk-agent').count(), 7);
+  assert.match(await page.textContent('.wk-team'), /7 ready/);
   step('the team strip shows every agent, ready');
 
-  await row('Webhook retries').locator('.b-name').click();
+  await open('Webhook retries');
   await page.locator('.wk [data-wk=add]').pressSequentially('Get the checks green @ci', { delay: 20 });
   await page.waitForSelector('.wk-pick');
   assert.match(await page.textContent('.wk-pick [aria-selected=true]'), /CI fixer/);
@@ -121,7 +122,7 @@ try {
   await shot('card-working');
 
   /* A second card at the same time, in the same folder: it takes its turn. */
-  await row('Saved cards').locator('.b-name').click();
+  await open('Saved cards');
   await page.waitForFunction(() => document.querySelector('.wk') && !document.querySelector('.wk-todo'));
   await shot('empty-card');
   await page.click('.wk-quick [data-agent=reproducer]');
@@ -133,7 +134,7 @@ try {
   await page.waitForSelector('.wk-todo.st-run:has-text("Why was this built")');
   await page.waitForSelector('.wk-agent.st-working:has-text("Investigator")');
   await shot('two-cards');
-  if (SHOTS) { await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.waitForSelector('.b-detail', { state: 'detached' }); await shot('board'); await row('Saved cards').locator('.b-name').click(); }
+  if (SHOTS) { await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.waitForSelector('.b-detail', { state: 'detached' }); await shot('board'); await open('Saved cards'); }
   step('two cards at once: a reader starts right away, an editor in the same folder waits and says for whom');
 
   await until('every agent to finish', () => chrome.storage.local.get('workItems').then(r => Object.values(r.workItems).flatMap(i => i.todos).filter(t => t.agentId).every(t => t.state === 'done')));
@@ -149,7 +150,7 @@ try {
   assert.equal(all.find(i => i.name === 'Webhook retries').todos[2].state, 'open', 'yours is still yours');
   await page.waitForFunction(() => /4 to check/.test(document.querySelector('.dash-count').textContent));
   assert.match(await row('Webhook retries').locator('.wk-count').textContent(), /2\/3/);
-  await row('Webhook retries').locator('.b-name').click();
+  await open('Webhook retries');
   await shot('to-check');
   await page.locator('.wk-todo:has-text("Get the checks green") [data-act=wk-ok]').click();
   await page.locator('.wk-todo:has-text("Tell Dana") [data-act=wk-tick]').click();
@@ -201,15 +202,17 @@ try {
   await page.waitForSelector('.gd-mem li');
   await shot('guide');
   await page.click('.gd-preview summary');
-  await page.waitForFunction(() => /A “story” is a Jira ticket[\s\S]*grafana\.acme\.dev: Production metrics[\s\S]*develop branch[\s\S]*needs Node 22[\s\S]*# Your job: CI fixer/.test(document.querySelector('#gdPreview').textContent));
-  assert.deepEqual(await page.$$eval('.gd-part header b', ns => ns.map(n => n.textContent)), ['Instructions for every agent', 'What your tabs are for', 'What agents should know about payments', 'What agents remember', 'CI fixer’s own instructions']);
+  await page.waitForFunction(() => /A “story” is a Jira ticket[\s\S]*grafana\.acme\.dev: Production metrics[\s\S]*develop branch[\s\S]*needs Node 22[\s\S]*# Your job: Assistant/.test(document.querySelector('#gdPreview').textContent));
+  assert.deepEqual(await page.$$eval('.gd-part header b', ns => ns.map(n => n.textContent)), ['Instructions for every agent', 'What your tabs are for', 'What agents should know about payments', 'What agents remember', 'Assistant’s own instructions']);
   await page.selectOption('#gdAs', { label: 'Investigator' });
   await page.waitForSelector('.gd-part:has-text("without changing anything")');
   await page.locator('.gd-part').first().scrollIntoViewIfNeeded();
   await page.locator('.gd-preview').evaluate(n => n.scrollIntoView());
   await shot('guide-preview');
   await page.click('[data-m=ok]');
+  await page.click('.b-views [data-view=tabs]');
   await page.waitForSelector('.b-detail .b-about:has-text("Code review")');
+  await page.click('.b-views [data-view=todos]');
   await add('Please learn how to test, see https://grafana.acme.dev/d/1. @Investigator');
   await page.waitForSelector('.wk-todo.st-check:has-text("Please learn")', { timeout: 30000 });
   const learner = await page.evaluate(() => chrome.storage.local.get('agentRuns').then(r => r.agentRuns.find(x => /Please learn/.test(x.task)).id));

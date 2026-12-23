@@ -7,7 +7,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   permissionArgs, agentArgs, stepOfTool, foldEvent, settle, needsYouOf, agentState, repoOfRemote, expandFolder, whereText,
-  agentStart, agentStatus, agentReply, agentStop, agentRemove, agentFolder, handle,
+  agentStart, agentStatus, agentReply, agentSay, agentStop, agentRemove, agentFolder, handle,
 } from '../native-host/tab-desk-claude-host.mjs';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude-agent.mjs');
@@ -39,7 +39,7 @@ test('permission levels: read can’t edit or push, edit can’t push, push can�
 
 test('agentArgs: a new session gets its id and name, a reply resumes it; effort and budget pass through', () => {
   const a = agentArgs({ model: 'sonnet', effort: 'high', sessionId: 'S', systemFile: '/tmp/s.txt', budget: 3, name: 'Tab Desk · CI fixer', level: 'push' });
-  assert.deepEqual(a.slice(0, 9), ['-p', '--model', 'sonnet', '--effort', 'high', '--output-format', 'stream-json', '--verbose', '--session-id']);
+  assert.deepEqual(a.slice(0, 9), ['-p', '--model', 'sonnet', '--effort', 'high', '--input-format', 'stream-json', '--output-format', 'stream-json']);
   assert.ok(a.includes('--append-system-prompt-file'));
   assert.equal(a[a.indexOf('--max-budget-usd') + 1], '3');
   assert.equal(a[a.indexOf('--name') + 1], 'Tab Desk · CI fixer');
@@ -173,6 +173,48 @@ test('a run works right in the folder, is told the PR branch, reports steps, can
   assert.equal(rm.kept, '');
   assert.ok(existsSync(join(repo, 'notes.txt')));
   assert.equal(agentStatus(['run0001']).runs.run0001, null);
+});
+
+test('a chat: a message while it works joins its turn, a later one continues it, and what it may do can change between answers', async () => {
+  const { root, repo } = makeRepo();
+  process.env.TABDESK_AGENTS_DIR = join(root, 'agents');
+  process.env.TABDESK_CLAUDE = fakeClaude();
+  process.env.FAKE_CLAUDE_LOG = join(root, 'claude.log');
+  assert.equal((await agentStart({ id: 'chat0001', folder: repo, level: 'read', branch: 'fix/retry', system: 'Be brief.', task: 'slow look', minutes: 5 })).ok, true);
+  await until('chat0001', s => s.steps.length >= 4);
+  assert.equal((await agentSay('chat0001', { id: 'm2', text: 'x', level: 'edit' })).code, 'busy', 'not in the middle of an answer');
+  const joined = await agentSay('chat0001', { id: 'm2', text: 'look at the tests too', level: 'read' });
+  assert.equal(joined.joined, true);
+  let st = await until('chat0001', s => s.status === 'done');
+  assert.deepEqual(st.taken, ['m2']);
+  assert.equal(st.answered, 1, 'one answer to both');
+  assert.match(st.answers[0].text, /slow look\s+Also read: look at the tests too/);
+  assert.ok(st.answers[0].count >= 9 && st.answers[0].steps.length === st.answers[0].count);
+  assert.equal(st.answers[0].level, 'read');
+  const sys = () => readFileSync(join(root, 'agents', 'chat0001', 'system.txt'), 'utf8');
+  assert.match(sys(), /^Be brief\.[\s\S]*you may only look[\s\S]*git show origin\/fix\/retry/);
+
+  assert.equal((await agentSay('chat0001', { id: 'm3', text: 'why?', level: 'push' })).ok, true);
+  st = await until('chat0001', s => s.status === 'done' && s.answered === 2);
+  assert.match(st.answers[1].text, /\| SAVE10 \+ SHIP5 \|/, 'the whole answer, line breaks and all');
+  assert.equal(st.answers[1].level, 'push');
+  assert.doesNotMatch(sys(), /only look/);
+  assert.match(sys(), /git push origin HEAD:fix\/retry/);
+  const calls = readFileSync(process.env.FAKE_CLAUDE_LOG, 'utf8').trim().split('\n').map(l => JSON.parse(l).args);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0][calls[0].indexOf('--permission-mode') + 1], 'dontAsk');
+  assert.equal(calls[1][calls[1].indexOf('--permission-mode') + 1], 'acceptEdits');
+
+  // Two at once on an idle run: nothing is lost, whichever turn takes them.
+  await Promise.all([agentSay('chat0001', { id: 'm4', text: 'slow one' }), agentSay('chat0001', { id: 'm5', text: 'and two' })]);
+  st = await until('chat0001', s => s.status === 'done' && s.taken.includes('m4') && s.taken.includes('m5'));
+  assert.match(readFileSync(join(root, 'agents', 'chat0001', 'events.jsonl'), 'utf8'), /slow one[\s\S]*and two/);
+
+  // A failure is an answer too.
+  await agentSay('chat0001', { id: 'm6', text: 'fail now' });
+  st = await until('chat0001', s => s.status === 'failed');
+  assert.equal(st.answers.at(-1).text, '');
+  assert.match(st.answers.at(-1).error, /busy|overloaded/i);
 });
 
 test('a run can be stopped, a failed run says why, and bad requests are refused', async () => {

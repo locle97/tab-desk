@@ -151,6 +151,7 @@ try {
 
   // The opened card lists every tab with its badge, and no separate Pull request section.
   await page.click(`${brow('Checkout redesign')} .b-name`);
+  await page.click('.b-views [data-view=tabs]');
   await page.waitForSelector('.b-detail .b-tablist');
   assert.equal(await page.locator('.b-detail .prds, .b-detail .prd').count(), 0, 'no Pull request section in the card');
   assert.equal(await page.locator('.b-detail .b-tabrow .prb:not(.run)').count(), 2, 'the card’s tabs carry their badges');

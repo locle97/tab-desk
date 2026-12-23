@@ -10,6 +10,7 @@
 
 import { CLAUDE_EFFORTS } from './ai-core.js';
 import { withoutFacts } from './guide.js';
+import { plain } from './markdown.js';
 
 export const AGENTS_KEY = 'agents';
 export const RUNS_KEY = 'agentRuns';
@@ -19,9 +20,10 @@ export const MAX_RUNS = 40;
 export const MAX_RUNNING = 5;
 export const MAX_INSTRUCTIONS = 4000;
 export const MAX_TASK = 8000;
+export const MAX_MESSAGE = 8000;
 export const MODELS = ['sonnet', 'opus', 'haiku'];
 export const MODEL_RE = /^[A-Za-z0-9._:\[\]-]{1,80}$/;
-export const COLORS = ['purple', 'cyan', 'green', 'orange', 'blue', 'pink', 'red', 'yellow'];
+export const COLORS = ['ink', 'purple', 'cyan', 'green', 'orange', 'blue', 'pink', 'red', 'yellow'];
 export const LIVE = new Set(['starting', 'running']);
 export const SETTLED = ['done', 'needs_you', 'failed', 'stopped'];
 export const LEVELS = {
@@ -33,6 +35,8 @@ export const LEVEL_SHORT = { read: 'read only', edit: 'edit and run, no push', p
 export const MINUTES = [15, 30, 45, 60, 120, 240];
 
 export const DEFAULT_AGENTS = [
+  { id: 'assistant', name: 'Assistant', model: 'sonnet', level: 'push', minutes: 60, usd: 5, color: 'ink',
+    instructions: 'You help with whatever the card is about: answer questions, look into problems, compare options, and do the work when asked. Read the pull requests, runs, tickets and code yourself before you answer. Say what you checked, with links and file names, and how sure you are. When a question can be read in two ways, say how you read it and answer that.' },
   { id: 'ci-fixer', name: 'CI fixer', model: 'sonnet', level: 'push', minutes: 45, usd: 3, color: 'purple',
     instructions: 'You fix failing CI on a pull request. Read the failed run with `gh run view <id> --log-failed`, reproduce the failure locally, make the smallest fix, and run the related tests. Then commit with a clear message and push to the pull request’s branch. If the failure is flaky or not caused by the pull request, don’t change code: say so and stop.' },
   { id: 'review-answerer', name: 'Review answerer', model: 'sonnet', level: 'push', minutes: 45, usd: 3, color: 'cyan',
@@ -90,7 +94,7 @@ const NOTE_RE = lineOf('NOTE FOR THE TEAM'), NOT_DONE_RE = lineOf('NOT DONE');
 export function finishOf(text) {
   const t = withoutFacts(text);
   const pick = re => (re.exec(t)?.[1] || '').replace(/[*_]+$/, '').trim();
-  const summary = t.replace(NOTE_RE, '').replace(NOT_DONE_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+  const summary = t.replace(/^\s*ASK NEXT:.*$/gim, '').replace(NOTE_RE, '').replace(NOT_DONE_RE, '').replace(/\n{3,}/g, '\n\n').trim();
   return { summary, note: pick(NOTE_RE) || summary.replace(/\s+/g, ' ').slice(0, 400), notDone: pick(NOT_DONE_RE) };
 }
 
@@ -123,9 +127,10 @@ export const newRunId = (now = Date.now()) => `${now.toString(36)}${Math.random(
 /** The fields of a helper state kept on a run in storage (steps capped, so storage stays small). */
 export function mergeState(run, st) {
   if (!st) return run;
-  const pick = ['status', 'sessionId', 'cwd', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note'];
+  const pick = ['status', 'sessionId', 'cwd', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
   const out = { ...run };
   for (const k of pick) if (st[k] !== undefined) out[k] = st[k];
+  if (!st.level) out.level = run.level; // an older helper doesn't say
   if (Array.isArray(st.steps)) out.steps = st.steps.slice(-80).map(s => ({ at: s.at, kind: s.kind, text: String(s.text || '').slice(0, 200), ...(s.failed ? { failed: true } : {}), ...(s.denied ? { denied: true } : {}) }));
   return out;
 }
@@ -157,7 +162,7 @@ export function groupChipShort(list) {
   const working = list.filter(r => LIVE.has(r.status)).length;
   const head = list[0];
   if (LIVE.has(head.status)) return working > 1 ? `${working} agents working` : `${head.name}`;
-  return { needs_you: 'Needs you', done: 'Done', failed: 'Failed', limit: 'Hit its limit', stopped: 'Stopped' }[head.status] || STATUS_LABEL[head.status] || '';
+  return { needs_you: 'Needs you', done: head.talk ? 'Answered' : 'Done', failed: 'Failed', limit: 'Hit its limit', stopped: 'Stopped' }[head.status] || STATUS_LABEL[head.status] || '';
 }
 
 /** The working runs (of any task) in this folder now. Agents share one checkout there, so the sheet says so and each is told. */
@@ -198,7 +203,7 @@ export function chipText(run) {
     const now = String(run.now || '').replace(/^Running /, 'running ').replace(/^Edited /, 'editing ').replace(/^Read /, 'reading ').replace(/^Thinking…$/, 'thinking');
     return now ? `${n} · ${now.length > 40 ? `${now.slice(0, 38).trim()}…` : now}` : `${n} · working`;
   }
-  return { done: `${n} done`, needs_you: `${n} needs you`, failed: `${n} failed`, stopped: `${n} stopped` }[run.status] || n;
+  return { done: run.talk ? `${n} answered` : `${n} done`, needs_you: `${n} needs you`, failed: `${n} failed`, stopped: `${n} stopped` }[run.status] || n;
 }
 
 /** A notification's title and message for a run that settled. */
@@ -206,8 +211,8 @@ export function notification(run) {
   const where = run.group ? ` · ${run.group}` : '';
   const notDone = run.status === 'done' ? finishOf(run.result).notDone : '';
   if (notDone) return { title: `${run.name} couldn’t finish${where}`.slice(0, 120), message: notDone.slice(0, 300) };
-  const title = { done: `${run.name} finished${where}`, needs_you: `${run.name} needs you${where}`, failed: `${run.name} failed${where}`, stopped: `${run.name} stopped${where}` }[run.status] || `${run.name}${where}`;
-  const first = s => withoutFacts(s).replace(/\n?NEEDS YOU:.*$/is, '').replace(/\s+/g, ' ').trim();
-  const message = run.status === 'needs_you' ? run.question : run.status === 'done' ? first(run.result) : run.error || first(run.result);
+  const title = { done: `${run.name} ${run.talk ? 'answered' : 'finished'}${where}`, needs_you: `${run.name} needs you${where}`, failed: `${run.name} failed${where}`, stopped: `${run.name} stopped${where}` }[run.status] || `${run.name}${where}`;
+  const first = s => plain(withoutFacts(s).replace(/\n?NEEDS YOU:.*$/is, '').replace(/^\s*ASK NEXT:.*$/gim, ''));
+  const message = run.status === 'needs_you' ? plain(run.question) : run.status === 'done' ? first(run.result) : run.error || first(run.result);
   return { title: title.slice(0, 120), message: String(message || '').slice(0, 300) };
 }

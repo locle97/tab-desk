@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// A fake `claude` for the agent tests: reads the prompt on stdin and prints a stream-json session like
-// `claude -p --output-format stream-json --verbose`. It writes notes.txt in its folder, and its arguments
+// A fake `claude` for the agent tests: reads stream-json messages on stdin and prints a stream-json session like
+// `claude -p --input-format stream-json --output-format stream-json --verbose --replay-user-messages`. Like the real one it
+// reads a message sent while it works after its current step, answers late ones in a turn of their own, and ends with its input. It writes notes.txt in its folder, and its arguments
 // to $FAKE_CLAUDE_LOG. The prompt picks what happens: "ask" ends with a NEEDS YOU question, "sleep" waits
-// a long time (to be stopped), "fail" ends with an error result, "crash" exits without a result.
+// a long time (to be stopped), "why" answers with Markdown, "slow" takes a few more steps, "fail" ends with an error result, "crash" exits without a result.
 import { writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -12,12 +13,71 @@ if (args[0] === '--version') { console.log('9.9.9 (Claude Code)'); process.exit(
 if (!args.includes('-p')) process.exit(0);
 if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ args, cwd: process.cwd() }) + '\n');
 const sid = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];
-let input = '';
-process.stdin.on('data', d => { input += d; });
-process.stdin.on('end', async () => {
-  const delay = +process.env.FAKE_CLAUDE_DELAY || 0;
-  const out = async o => { process.stdout.write(JSON.stringify({ session_id: sid, ...o }) + '\n'); if (delay) await new Promise(r => setTimeout(r, delay)); };
+const MARKDOWN = `## The second discount uses the wrong price
+
+The check fails because of a **real bug**, not a flaky test. The second code is taken from the *first* price instead of the discounted one, in \`cart/discounts.js\`.
+
+| Codes | Expected | Got |
+|---|---:|---:|
+| SAVE10 | 90.00 | 90.00 |
+| SAVE10 + SHIP5 | 81.00 | 80.00 |
+
+Here is the line, and what I would change:
+
+\`\`\`diff
+- total = price - price * code.rate;
++ total = total - total * code.rate;
+\`\`\`
+
+What I checked:
+
+1. The failed run, https://github.com/acme/payments/actions/runs/88231
+2. The pricing rules, which say:
+   - codes apply **one after the other**
+   - the total is rounded once
+3. The same test on my side, with \`npm test\`:
+
+\`\`\`js
+// two codes, applied in order
+test('codes stack', () => {
+  expect(total(100, ['SAVE10', 'SHIP5'])).toBe(81);
+});
+\`\`\`
+
+> Orders are charged correctly. Only the number in the cart is wrong.
+
+The change is in #139.
+
+ASK NEXT: Does it only happen with two codes?
+ASK NEXT: When did this start?`;
+const queue = [];
+let ended = false, wake = () => {}, buf = '';
+process.stdin.on('data', d => {
+  buf += d;
+  let nl;
+  while ((nl = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, nl); buf = buf.slice(nl + 1); if (l.trim()) queue.push(JSON.parse(l).message.content); }
+  wake();
+});
+process.stdin.on('end', () => { ended = true; wake(); });
+const delay = +process.env.FAKE_CLAUDE_DELAY || 0;
+const pause = ms => new Promise(r => setTimeout(r, ms));
+const out = async o => { process.stdout.write(JSON.stringify({ session_id: sid, ...o }) + '\n'); if (delay) await pause(delay); };
+let turns = 0;
+for (;;) {
+  while (!queue.length && !ended) await new Promise(r => { wake = r; });
+  if (!queue.length) break;
+  turns++;
+  await turn(queue.shift());
+}
+
+async function turn(input) {
+  // The words to act on: the task's first lines, not the notes and tabs after them.
+  const task = input.split('\n').slice(0, 3).filter(l => !l.startsWith('(')).join(' ');
+  // What came in while it worked, read between two steps.
+  const joined = [];
+  const read = async () => { while (queue.length) { const content = queue.shift(); joined.push(content); await out({ type: 'user', message: { role: 'user', content }, isReplay: true }); } };
   await out({ type: 'system', subtype: 'init', cwd: process.cwd(), model: 'claude-sonnet-5-5', tools: ['Read', 'Edit', 'Bash'] });
+  await out({ type: 'user', message: { role: 'user', content: input }, isReplay: true });
   // A realistic-looking session for screenshots (FAKE_CLAUDE_STORY=1).
   if (process.env.FAKE_CLAUDE_STORY) {
     const cwd = process.cwd();
@@ -55,9 +115,12 @@ process.stdin.on('end', async () => {
   await out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't2', content: 'ok' }] } });
   await out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't3', name: 'Bash', input: { command: 'git push origin main' } }] } });
   await out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't3', is_error: true, content: 'Permission to use Bash with command git push origin main has been denied.' }] } });
-  if (/sleep/.test(input)) await new Promise(r => setTimeout(r, 60000));
-  if (/crash/.test(input)) process.exit(3);
-  if (/fail/.test(input)) { await out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 529 overloaded', num_turns: 2, total_cost_usd: 0.01, api_error_status: 529 }); process.exit(1); }
-  const result = /\blearn\b/.test(input) ? 'The tests run with Docker up.\n\nREMEMBER: Start Docker before npm test, or 12 tests fail.\nREMEMBER: api_key: abc123' : /\bask\b/.test(input) ? 'I fixed the test, but the e2e run needs a key.\n\nNEEDS YOU: Where should STRIPE_TEST_KEY come from?' : `Done. Wrote notes.txt for: ${input.trim().split('\n')[0]}`;
-  await out({ type: 'result', subtype: 'success', is_error: false, result, num_turns: 4, total_cost_usd: args.includes('--resume') ? 0.24 : 0.12 });
-});
+  await read();
+  if (/slow/.test(task)) for (let i = 1; i <= 6; i++) { await out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `w${i}`, name: 'Bash', input: { command: `gh run view ${i}` } }] } }); await pause(300); await read(); }
+  if (/sleep/.test(task)) await pause(60000);
+  if (/crash/.test(task)) process.exit(3);
+  if (/fail/.test(task)) { await out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 529 overloaded', num_turns: 2, total_cost_usd: 0.01, api_error_status: 529 }); process.exit(1); }
+  const said = joined.length ? `\n\nAlso read: ${joined.join(' | ')}` : '';
+  const result = (/\bwhy\b/i.test(task) ? MARKDOWN : /\blearn\b/.test(task) ? 'The tests run with Docker up.\n\nREMEMBER: Start Docker before npm test, or 12 tests fail.\nREMEMBER: api_key: abc123' : /\bask\b/.test(task) ? 'I fixed the test, but the e2e run needs a key.\n\nNEEDS YOU: Where should STRIPE_TEST_KEY come from?' : `Done. Wrote notes.txt for: ${input.trim().split('\n')[0]}`) + said;
+  await out({ type: 'result', subtype: 'success', is_error: false, result, num_turns: 4, total_cost_usd: (args.includes('--resume') ? 0.12 : 0) + 0.12 * turns });
+}
