@@ -6,13 +6,14 @@
 
 import * as AI from './ai.js';
 import {
-  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, cleanAgents, folderBusy, buildTask, newRunId, mergeState, trimRuns, notification,
+  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, MAX_AGENTS, DEFAULT_AGENTS, cleanAgents, folderBusy, buildTask, newRunId, mergeState, trimRuns, notification,
 } from './agents.js';
 
 import { loadGuide, loadMemory, learnFrom } from './guide-store.js';
 import { explainItems, buildSystem, projectKey } from './guide.js';
 
 export const ALARM = 'agents';
+export const WATCHING_KEY = 'chatWatching'; // session storage: { at, runs } of the chat you have in front of you
 const HELPER_ROOM = 38000; // the helper takes 40,000 characters of instructions and task together
 
 export async function loadAgents() { return cleanAgents((await chrome.storage.local.get(AGENTS_KEY))[AGENTS_KEY]); }
@@ -52,6 +53,7 @@ export async function checkFolder(folder) { return ask({ type: 'agent-folder', f
 /**
  * Start a run. A task can have several at once (up to MAX_RUNNING in all). o: { agent, group, groupId, task, items, folder, model, effort, branch (the PR's), repo, prUrl }.
  * For a work item's to-do (work-run.js): prompt (the whole prompt; task stays the short words the card shows), todoId and itemId.
+ * For a chat (chat-run.js): prompt, itemId, level (what it may do this time) and chat: true.
  * It works right in the folder; agents already working there are named in its instructions.
  * Returns the stored run. Throws AgentError with a plain message.
  */
@@ -67,12 +69,12 @@ export async function startRun(o) {
   // Memory gets what the rest leaves free, so a long guide never keeps an agent from starting.
   const system = room => buildSystem(a, guide, { folder: o.folder, memory: memory[projectKey(o.folder)] || [], room });
   const reply = await ask({ type: 'agent-start', run: {
-    id, folder: o.folder, model: o.model || a.model, effort, level: a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
+    id, folder: o.folder, model: o.model || a.model, effort, level: o.level || a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
     system: system(HELPER_ROOM - system(0).length - task.length), task, minutes: a.minutes, usd: a.usd, name: a.name,
   } }, 240000);
   const rec = mergeState({
-    id, agentId: a.id, name: a.name, color: a.color, level: a.level, group: o.group, groupId: o.groupId ?? null, task: String(o.task).trim(), folder: o.folder,
-    model: o.model || a.model, effort, minutes: a.minutes, usd: a.usd, prUrl: o.prUrl || '', ...(o.todoId ? { todoId: o.todoId, itemId: o.itemId || '' } : {}), created: Date.now(), seen: false,
+    id, agentId: a.id, name: a.name, color: a.color, level: o.level || a.level, group: o.group, groupId: o.groupId ?? null, task: String(o.task).trim(), folder: o.folder,
+    model: o.model || a.model, effort, minutes: a.minutes, usd: a.usd, prUrl: o.prUrl || '', ...(o.todoId ? { todoId: o.todoId } : {}), ...(o.itemId ? { itemId: o.itemId } : {}), ...(o.chat ? { chat: true, talk: true } : {}), created: Date.now(), seen: false,
   }, reply.run);
   await edit(list => [rec, ...list.filter(r => r.id !== id)]);
   if (o.repo && o.folder) {
@@ -85,6 +87,9 @@ export async function startRun(o) {
 
 /** Notify once per settled run (the id names the run and when it ended, so two pages make one notification). */
 export async function notifyRun(run) {
+  // You're looking at its chat: the answer is in front of you.
+  const { [WATCHING_KEY]: w } = await chrome.storage.session.get(WATCHING_KEY).catch(() => ({}));
+  if (run.talk && w && w.runs?.includes(run.id) && Date.now() - w.at < 15000) return;
   const { title, message } = notification(run);
   try {
     await chrome.notifications.create(`agent:${run.id}:${run.endedAt || 0}`, {
@@ -134,6 +139,28 @@ export async function replyRun(id, text) {
   const reply = await ask({ type: 'agent-reply', run: id, text }, 60000);
   await edit(list => list.map(r => (r.id === id ? mergeState({ ...r, seen: false, question: '', error: '' }, reply.run) : r)));
   await ensureAlarm();
+}
+
+/**
+ * Say something to a run from the chat: a working agent reads it after its current step, otherwise its session continues.
+ * o: { msgId, text, level }. Returns { joined } when it joined the answer it's working on.
+ */
+export async function sayRun(id, { msgId = '', text, level = '' }) {
+  const list = await listRuns(), run = list.find(r => r.id === id);
+  const others = folderBusy(list, run?.folder).filter(r => r.id !== id).map(r => r.name);
+  const reply = await ask({ type: 'agent-say', run: id, msg: { id: msgId, text, level, others } }, 60000);
+  await edit(cur => cur.map(r => (r.id === id ? mergeState({ ...r, talk: true, seen: false, question: '', error: '' }, reply.run) : r)));
+  await ensureAlarm();
+  return { joined: !!reply.joined };
+}
+
+/** Agents saved before there was an Assistant get it once, first in the list. Deleting it later sticks. */
+export async function addAssistant() {
+  const got = await chrome.storage.local.get([AGENTS_KEY, 'assistantAdded']);
+  if (got.assistantAdded) return;
+  const list = got[AGENTS_KEY] && cleanAgents(got[AGENTS_KEY]);
+  if (list && !list.some(a => a.id === 'assistant' || a.name.toLowerCase() === 'assistant') && list.length < MAX_AGENTS) await saveAgents([DEFAULT_AGENTS[0], ...list]);
+  await chrome.storage.local.set({ assistantAdded: true });
 }
 
 /** Forget a run (Dismiss). An old run's worktree is removed unless it has uncommitted changes. Returns { kept, branch }. */

@@ -25,6 +25,7 @@ import { readerFor, pagesLikePattern } from './lib/reading.js';
 import { watchRuleFor, cleanPick } from './lib/ai-core.js';
 import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
+import * as CH from './chat-ui.js';
 import * as GD from './guide-ui.js';
 
 const GROUPS_KEY = 'boardGroups';
@@ -64,7 +65,7 @@ function applyLanes(raw) {
 
 export async function initBoard(c) {
   // Redraws wait while you type a reply or in a card's to-dos (work-ui.js draws again once you pause).
-  ctx = { ...c, renderBoardIfShown: () => { if (!WK.typing() && !editing()) c.renderBoardIfShown(); } };
+  ctx = { ...c, renderBoardIfShown: () => { if (!WK.typing() && !editing() && !CH.hold()) c.renderBoardIfShown(); } };
   try {
     const got = await chrome.storage.local.get([GROUPS_KEY, META_KEY, W.WATCH_KEY, W.EVERY_KEY]);
     entries = forgetOld(got[GROUPS_KEY] || {});
@@ -76,7 +77,8 @@ export async function initBoard(c) {
   const openCard = id => { if (openId !== id) toggleRow(id); };
   await AG.initAgents({ ...ctx, openCard }).catch(e => console.error('Agents failed to start', e));
   await GD.initGuide(ctx).catch(e => console.error('The agent guide failed to load', e));
-  await WK.initWork({ ...ctx, openCard, rowsNow: () => rows, openRunCard }).catch(e => console.error('Work items failed to start', e));
+  await WK.initWork({ ...ctx, openCard, rowsNow: () => rows, openRunCard, openChat }).catch(e => console.error('Work items failed to start', e));
+  await CH.initChat({ ...ctx, rowsNow: () => rows }).catch(e => console.error('Chats failed to start', e));
   // Watchers that asked the AI (removed) are dropped (redrawn on the change).
   W.migrateWatchers().catch(e => console.error('Watchers failed to migrate', e));
   const away = awayFor(meta.lastActive);
@@ -244,6 +246,7 @@ function rowTabs(r) {
 
 export function renderBoard({ columns = false } = {}) {
   WK.keepFocus();
+  CH.keepPlace(openId);
   const ICON = ctx.ICON, esc = ctx.esc;
   const now = Date.now();
   if (openId != null && !rows.some(r => r.g.id === openId)) openId = null;
@@ -284,11 +287,14 @@ export function renderBoard({ columns = false } = {}) {
 }
 
 const CLOSE = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const views = new Map(); // group id → the part of the open card you're on: 'chat', 'todos' or 'tabs'
+let full = false;         // the open card takes the whole page
+const GROW = '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg>';
 let shownId = null; // the card the side panel showed at the last draw, so only a newly opened one slides in
 /** A redraw keeps the open card where you scrolled it. */
 function keepScroll() {
-  const top = shownId === openId ? document.querySelector('.b-detail')?.scrollTop || 0 : 0;
-  if (top) queueMicrotask(() => { const n = document.querySelector('.b-detail'); if (n) n.scrollTop = top; });
+  const top = shownId === openId ? document.querySelector('.b-side')?.scrollTop || 0 : 0;
+  if (top) queueMicrotask(() => { const n = document.querySelector('.b-side'); if (n) n.scrollTop = top; });
 }
 
 /** The task's card, in a panel at the side of the board: its stage, its to-dos, every tab to jump to with its watchers. */
@@ -322,16 +328,21 @@ function detail(r) {
   // Watchers whose tab was closed or moved to another group: shown once, so they can be dismissed.
   const lost = r.watchers.filter(w => !r.g.tabs.some(t => W.watchesTab(w, t)));
   const color = r.stage === 'done' ? 'green' : LANE_COLOR[r.stage];
-  return `<aside class="b-detail${shownId === r.g.id ? '' : ' enter'}" data-bgid="${r.g.id}" data-lane="${r.stage}" aria-label="${esc(r.name)}">
+  const view = views.get(r.g.id) || 'chat';
+  const open = WK.openTodos(r), wide = full && !ctx.PANEL;
+  const seg = (key, label, n = 0) => `<button type="button" role="tab" data-act="b-view" data-view="${key}" aria-selected="${view === key}">${label}${n ? ` <span class="n">${n}</span>` : ''}</button>`;
+  return `<aside class="b-detail v-${view}${wide ? ' full' : ''}${shownId === r.g.id ? '' : ' enter'}" data-bgid="${r.g.id}" data-lane="${r.stage}" aria-label="${esc(r.name)}">
     <header class="b-dhead"><h2><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span></h2>
-      <button class="icon-btn" data-act="b-close" type="button" title="Close (Esc)" aria-label="Close">${CLOSE}</button>
-      <div class="b-place" style="--lc:var(--g-${esc(color)})"><select id="bplace-${r.g.id}" data-bplace="${r.g.id}" aria-label="Stage">${[...LANES, 'done'].map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select>
-        ${r.stage === 'done' ? '' : `<span class="b-saved">In ${esc(s.label)} for ${ageLabel(now - r.since)}</span>`}</div></header>
-    ${WK.cardWork(r)}
-    ${AG.cardSection(r.name, WK.toldRuns(r))}
-    <div><div class="b-label">Tabs</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}</div>
-    ${lost.length ? `<div><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}
-    <footer class="b-dfoot">${WK.folderLine(r)}<button class="link" data-act="b-tabs" type="button">Open group page</button></footer>
+      <div class="b-place" style="--lc:var(--g-${esc(color)})"><select id="bplace-${r.g.id}" data-bplace="${r.g.id}" aria-label="Stage"${r.stage === 'done' ? '' : ` title="In ${esc(s.label)} for ${ageLabel(now - r.since)}"`}>${[...LANES, 'done'].map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select></div>
+      <span class="grow"></span>
+      ${ctx.PANEL ? '' : wide ? `${CH.newChatLink(r)}<button class="link" data-act="b-full" type="button">Back to the board</button>` : `<button class="icon-btn" data-act="b-full" type="button" title="Open as a full page" aria-label="Open as a full page">${GROW}</button>`}
+      <button class="icon-btn" data-act="b-close" type="button" title="Close (Esc)" aria-label="Close">${CLOSE}</button></header>
+    <div class="b-views"><div role="tablist" aria-label="Parts of this card">${seg('chat', 'Chat')}${seg('todos', 'To-dos', open)}${seg('tabs', 'Tabs', tabs.length)}</div>${CH.newChatLink(r)}</div>
+    ${CH.chatHtml(r)}
+    <div class="b-side"><div class="b-part p-todos">${WK.cardWork(r)}${AG.cardSection(r.name, new Set([...WK.toldRuns(r), ...CH.toldRuns(r)]))}</div>
+      <div class="b-part p-tabs"><div class="b-label">Tabs</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}
+        ${lost.length ? `<div class="b-lost"><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}</div>
+      <footer class="b-dfoot">${WK.folderLine(r)}<button class="link" data-act="ag-delegate" type="button" title="Pick the agent, model, folder and what it gets">Delegate with options</button><button class="link" data-act="b-tabs" type="button">Open group page</button></footer></div>
   </aside>`;
 }
 
@@ -439,6 +450,7 @@ export function openRunCard(runId) {
   const r = run && rows.find(x => x.name === run.group);
   if (!r) return false;
   AG.unfold(runId);
+  views.set(r.g.id, 'chat');
   if (openId !== r.g.id) toggleRow(r.g.id); else ctx.renderBoardIfShown();
   requestAnimationFrame(() => document.querySelector(`.ag-run[data-run="${runId}"]`)?.scrollIntoView({ block: 'nearest' }));
   return true;
@@ -612,6 +624,8 @@ export function handleBoardAction(a, el, e) {
   const id = +(el.closest('[data-bgid]')?.dataset.bgid ?? NaN);
   const r = rowOf(id);
   if (a.startsWith('wk-')) { if (r) selId = id; return WK.handleWorkAction(a, el, e, r); }
+  if (a.startsWith('ch-')) { if (r) selId = id; return CH.handleChatAction(a, el, e, r); }
+  if (a === 'md-copy') { CH.copy(el.closest('.md-code').querySelector('code').innerText, el); return true; }
   if (a.startsWith('ag-')) { if (r) selId = id; return AG.handleAgentAction(a, el, e, r); }
   switch (a) {
     case 'b-btn': e.stopPropagation(); return runButton(r, +el.dataset.bi || 0), true;
@@ -627,7 +641,10 @@ export function handleBoardAction(a, el, e) {
     }
     case 'b-wstop': { const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.stopWatcher(wid).then(() => ctx.toast('Stopped watching.')); return true; }
     case 'b-close': if (openId != null) toggleRow(openId); return true;
-    case 'b-open': e.stopPropagation(); if (openId !== id) toggleRow(id); return true;
+    case 'b-view': views.set(id, el.dataset.view); ctx.renderMain(); return true;
+    case 'b-full': full = !full; ctx.renderMain(); return true;
+    case 'b-chat': e.stopPropagation(); if (r) openChat(r); return true;
+    case 'b-open': e.stopPropagation(); if (el.dataset.view) { views.set(id, el.dataset.view); if (openId === id) ctx.renderMain(); } if (openId !== id) toggleRow(id); return true;
     case 'b-tab': { e.stopPropagation(); const t = r?.g.tabs.find(x => x.id === +el.dataset.tid); if (t) { selId = id; go(r, t); } return true; }
     case 'b-alltabs': e.stopPropagation(); allTabsOpen.has(id) ? allTabsOpen.delete(id) : allTabsOpen.add(id); ctx.renderMain(); return true;
     case 'b-wresume': { e.stopPropagation(); const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.resumeWatcher(wid).then(x => x && ctx.toast(`Watching ${ctx.esc(x.group)} again.`)); return true; }
@@ -646,10 +663,18 @@ export function onPlace(el) {
   setLane(id, el.value, `Moved to ${LANE_LABEL[el.value]}`);
 }
 
+/** Open a card on its chat, ready to type (with words in the field). */
+export function openChat(r, text = '') {
+  views.set(r.g.id, 'chat');
+  selId = openId = r.g.id;
+  CH.compose(r, text);
+}
+
 /** A click on a row (not its button) opens or closes its resume card. */
 export function toggleRow(id) {
   selId = id;
   openId = openId === id ? null : id;
+  if (openId == null) full = false;
   ctx.renderMain();
   document.querySelector(`.b-row[data-bgid="${id}"]`)?.focus({ preventScroll: true });
 }
@@ -665,7 +690,7 @@ export function boardKey(e) {
   else if (k === 'Enter' && selId != null) { runButton(rowOf(selId)); return true; }
   else if (k === ' ' && selId != null) { toggleRow(selId); return true; }
   else if (k === 'w' && selId != null) { const r = rowOf(selId); if (r) quickWatch(r); return true; }
-  else if (k === 'Escape' && openId != null) { openId = null; ctx.renderMain(); return true; }
+  else if (k === 'Escape' && openId != null) { if (full) full = false; else openId = null; ctx.renderMain(); return true; }
   else return false;
   selId = list[i];
   document.querySelectorAll('.b-row.sel').forEach(n => n.classList.remove('sel'));

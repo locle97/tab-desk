@@ -8,10 +8,12 @@ import { PAGE_ORIGINS } from './lib/ai.js';
 import { pickElement } from './lib/picker.js';
 import { cleanPick } from './lib/ai-core.js';
 import { UNTITLED } from './lib/model.js';
-import { ALARM as AGENT_ALARM, refreshRuns, runOfNotification, listRuns, loadAgents, ensureAlarm as ensureAgentAlarm } from './lib/agent-runs.js';
+import { ALARM as AGENT_ALARM, refreshRuns, runOfNotification, listRuns, loadAgents, addAssistant, ensureAlarm as ensureAgentAlarm } from './lib/agent-runs.js';
 import { LIVE as AGENT_LIVE, AGENTS_KEY } from './lib/agents.js';
 import { delegateFromMenu, menuItems } from './lib/quick-run.js';
 import { pump, groupRenamed, PUMP_KEYS } from './lib/work-run.js';
+import './lib/chat-run.js'; // sends the chats' messages in the same pump
+import { CHATS_KEY } from './lib/chat.js';
 import { updateBadge, openNextNeedsYou, BADGE_KEYS } from './lib/badge.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
@@ -190,9 +192,10 @@ chrome.notifications.onButtonClicked.addListener((id, index) => {
 
 // Work items (lib/work-run.js): this page alone starts the to-dos that wait, whenever a to-do, a run or an agent changes.
 const runPump = () => pump().catch(e => console.error('The to-do queue failed', e));
-chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && PUMP_KEYS.some(k => ch[k])) runPump(); });
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && [...PUMP_KEYS, CHATS_KEY].some(k => ch[k])) runPump(); });
 chrome.tabGroups.onUpdated.addListener(g => { groupRenamed(g).catch(e => console.error('Renaming a work item failed', e)).then(runPump); });
 chrome.tabGroups.onCreated.addListener(runPump);
+addAssistant().catch(e => console.error('Adding the Assistant failed', e));
 runPump();
 
 // Toolbar badge: cards that need you. Set at startup and whenever stored watchers or agent runs change,

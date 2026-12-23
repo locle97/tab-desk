@@ -1,0 +1,238 @@
+// End-to-end smoke test for a card's chat: asking, live steps, a message sent while it works, a formatted
+// answer, "Fix it", "@" for another agent that knows what was said, a question, Stop, to-dos and the full page.
+// Loads the extension in Chromium with the real Claude Code helper and a fake `claude`.
+// Run with: npm run smoke:chat   (SHOTS_DIR=… saves screenshots)
+
+import { mkdtempSync, cpSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const SRC = join(ROOT, 'src');
+const SHOTS = process.env.SHOTS_DIR;
+const step = msg => console.log('✓', msg);
+const PR = 'https://github.com/acme/payments/pull/139';
+const PR7 = 'https://github.com/acme/web/pull/7';
+
+// A repo with an origin that has the PR's branch.
+const root = mkdtempSync(join(tmpdir(), 'tabdesk-work-'));
+const repo = join(root, 'payments'), origin = join(root, 'origin.git');
+const git = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe' }).toString().trim();
+execFileSync('git', ['init', '-q', '--bare', origin]);
+execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+git(repo, 'config', 'user.email', 't@t'); git(repo, 'config', 'user.name', 't');
+writeFileSync(join(repo, 'README.md'), 'payments\n');
+git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'one');
+git(repo, 'remote', 'add', 'origin', origin);
+git(repo, 'push', '-q', 'origin', 'main');
+git(repo, 'checkout', '-qb', 'fix/webhook-retry'); writeFileSync(join(repo, 'retry.ts'), 'x\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'two'); git(repo, 'push', '-q', 'origin', 'fix/webhook-retry');
+git(repo, 'checkout', '-q', 'main');
+// Make origin look like GitHub for agent-folder.
+git(repo, 'remote', 'set-url', 'origin', 'git@github.com:acme/payments.git');
+git(repo, 'config', `url.${origin}.insteadOf`, 'git@github.com:acme/payments.git');
+
+const ext = mkdtempSync(join(tmpdir(), 'tabdesk-ext-'));
+cpSync(SRC, ext, { recursive: true });
+const mf = JSON.parse(readFileSync(join(ext, 'manifest.json'), 'utf8'));
+mf.host_permissions = ['<all_urls>'];
+mf.permissions.push('nativeMessaging'); // granted up front: headless Chromium can't answer a permission prompt
+writeFileSync(join(ext, 'manifest.json'), JSON.stringify(mf, null, 2));
+
+const userDir = mkdtempSync(join(tmpdir(), 'tabdesk-ud-'));
+const ctx = await chromium.launchPersistentContext(userDir, {
+  headless: true, channel: 'chromium', args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
+  viewport: { width: 1280, height: 1000 }, deviceScaleFactor: SHOTS ? 2 : 1,
+});
+await ctx.route('https://github.com/**', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><title>${r.request().url().includes('/pull/7') ? 'Add saved cards to checkout by bo · Pull Request #7' : 'Retry payment webhooks by alice · Pull Request #139'}</title><main>GitHub</main>` }));
+const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+const extId = new URL(sw.url()).host;
+
+const fake = join(ROOT, 'test', 'fixtures', 'fake-claude-agent.mjs');
+chmodSync(fake, 0o755);
+const agentsDir = join(root, 'agents');
+const wrapper = join(root, 'host');
+writeFileSync(wrapper, `#!/bin/sh\nTABDESK_AGENTS_DIR=${JSON.stringify(agentsDir)} TABDESK_GH=/nonexistent FAKE_CLAUDE_DELAY=500 TABDESK_CLAUDE=${JSON.stringify(fake)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(ROOT, 'native-host', 'tab-desk-claude-host.mjs'))} "$@"\n`);
+chmodSync(wrapper, 0o755);
+const hosts = join(userDir, 'NativeMessagingHosts');
+mkdirSync(hosts, { recursive: true });
+writeFileSync(join(hosts, 'com.tabdesk.claude_code.json'), JSON.stringify({ name: 'com.tabdesk.claude_code', description: 'test', path: wrapper, type: 'stdio', allowed_origins: [`chrome-extension://${extId}/`] }));
+
+const errors = [];
+try {
+  for (const u of [PR, PR7]) { const p = await ctx.newPage(); await p.goto(u); }
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
+  page.on('pageerror', e => errors.push(e.message));
+  if (process.env.DEBUG) page.on('console', m => console.log('console', m.type(), m.text()));
+  await page.goto(`chrome-extension://${extId}/dashboard.html`);
+  await page.evaluate(async ([a, b]) => {
+    const tabs = await chrome.tabs.query({});
+    for (const [u, title, color] of [[a, 'Webhook retries', 'red'], [b, 'Saved cards', 'blue']]) {
+      const g = await chrome.tabs.group({ tabIds: [tabs.find(t => t.url === u).id] });
+      await chrome.tabGroups.update(g, { title, color });
+    }
+  }, [PR, PR7]);
+  const row = name => page.locator(`.b-row:has(.nm:text-is("${name}"))`);
+  const items = () => page.evaluate(() => chrome.storage.local.get('workItems').then(r => Object.values(r.workItems || {})));
+  // waitForFunction takes a promise for a yes, so storage is asked from here.
+  const until = async (what, fn, ms = 45000) => { for (const end = Date.now() + ms; ; await page.waitForTimeout(200)) { if (await page.evaluate(fn)) return; if (Date.now() > end) throw new Error(`Timed out: ${what}\n${JSON.stringify((await items()).map(i => i.todos.map(t => [t.text, t.agentName, t.state, t.error])))}`); } };
+  const shot = name => (SHOTS ? page.waitForTimeout(300).then(() => page.screenshot({ path: join(SHOTS, `${name}.png`) })) : null);
+  const chat = () => page.evaluate(() => chrome.storage.local.get('cardChats').then(r => Object.values(r.cardChats || {})[0]?.msgs || []));
+  const ask = async text => { await page.fill('.ch-field textarea', ''); await page.locator('.ch-field textarea').pressSequentially(text, { delay: 5 }); await page.keyboard.press('Enter'); };
+  const idle = n => page.waitForFunction(k => document.querySelectorAll('.ch-msg:not(:has(.ch-now))').length >= k && !document.querySelector('.ch-now'), n, { timeout: 40000 });
+  await row('Webhook retries').waitFor();
+  await row('Webhook retries').locator('.b-name').click();
+  await page.waitForSelector('.ch-empty button:has-text("#139")');
+  await shot('empty');
+  await page.click('.ch-empty button >> nth=0');
+  await page.waitForSelector('#chMsg-x, .ch-compose .wk-ask-folder');
+  await page.locator('[data-chf]').fill(join(root, 'nope'));
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.toast:has-text("doesn’t exist")').catch(() => {});
+  assert.ok(await page.isVisible('[data-chf]'));
+  await page.locator('[data-chf]').fill(repo);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.ch-now');
+  await idle(1);
+  step('a suggested question asks for the folder once, then the agent answers');
+
+  await ask('Why is it slow? Look at the check');
+  await page.waitForSelector('.ch-msg .ch-tools:has-text("so far")');
+  await page.locator('.ch-field textarea').pressSequentially('and look at the pric');
+  await page.waitForSelector('.ch-send:not(.stop)');
+  await shot('working');
+  await page.waitForTimeout(1500);
+  assert.equal(await page.inputValue('.ch-field textarea'), 'and look at the pric', 'what you type survives the live steps');
+  await page.keyboard.type('ing rules');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.ch-under:has-text("reads this after its current step")', { timeout: 10000 });
+  await shot('joined');
+  await page.waitForSelector('.md table', { timeout: 40000 });
+  await idle(2);
+  assert.equal(await page.locator('.ch-you').count(), 3);
+  assert.equal(await page.locator('.ch-msg').count(), 2, 'one answer to both messages');
+  const md = page.locator('.ch-msg:last-child .md');
+  assert.deepEqual(await md.evaluate(n => ['h4', 'table', 'ol ul', '.ln.add', '.ln.del', '.hl-s', 'blockquote', 'a[href$="/issues/139"]', 'a[href*="/actions/runs/88231"]'].map(q => !!n.querySelector(q))), Array(9).fill(true));
+  assert.doesNotMatch(await page.textContent('.ch-log'), /ASK NEXT|```|\*\*/);
+  assert.equal(await page.evaluate(() => { const n = document.querySelector('.b-detail'); return n.scrollWidth <= n.clientWidth && [...n.querySelectorAll('.ch-in, .ch-body, .md')].every(x => x.scrollWidth <= x.clientWidth + 1); }), true, 'wide content scrolls in its own box');
+  await shot('answer-top');
+  await page.locator('.ch-log').evaluate(n => { n.scrollTop = n.scrollHeight; });
+  await shot('answer');
+  if (SHOTS) { await page.emulateMedia({ colorScheme: 'dark' }); await shot('answer-dark'); await page.emulateMedia({ colorScheme: 'light' }); }
+  step('steps show live, a message sent meanwhile joins the answer, and the answer is formatted');
+
+  /* Marking text survives; the steps and Copy work. */
+  await page.click('.ch-msg:last-child [data-act=ch-steps]');
+  await page.waitForSelector('.ch-msg:last-child .ch-steps li:has-text("Ran gh run view")');
+  await page.click('.ch-msg:last-child [data-act=ch-steps]');
+  await page.evaluate(() => { const p = document.querySelector('.ch-msg:last-child .md p'); getSelection().selectAllChildren(p); return chrome.storage.local.set({ boardGroups: {} }); });
+  await page.waitForTimeout(500);
+  assert.match(await page.evaluate(() => String(getSelection())), /real bug/);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  assert.match(await page.textContent('.ch-mode'), /Look only/);
+  assert.deepEqual(await page.$$eval('.ch-acts button', ns => ns.map(n => n.textContent)), ['Fix it', 'Does it only happen with two codes?', 'When did this start?']);
+  await page.click('.ch-acts button:has-text("two codes")');
+  await idle(3);
+  await page.click('.ch-msg:nth-last-child(1) [data-act=ch-todo]');
+  await page.waitForSelector('.b-views [data-view=todos]:has-text("1")');
+
+  /* "Fix it" lets it change files; "Look only" was kept until then. */
+  await ask('why again');
+  await idle(4);
+  await page.click('.ch-acts [data-act=ch-fix]');
+  await page.waitForFunction(() => /Can change files/.test(document.querySelector('.ch-mode').textContent));
+  await idle(5);
+  const runs = () => page.evaluate(() => chrome.storage.local.get('agentRuns').then(r => r.agentRuns));
+  let all = await runs();
+  assert.equal(all.length, 1, 'one session for the whole talk');
+  assert.equal(all[0].level, 'push');
+  assert.deepEqual((await chat()).filter(m => m.from === 'agent').map(m => m.level), ['read', 'read', 'read', 'read', 'push']);
+  step('follow-up buttons, Make it a to-do, and Fix it, which lets it change files in the same session');
+
+  /* Another agent joins with @, and knows what was said. */
+  await page.locator('.ch-field textarea').pressSequentially('@inv');
+  await page.waitForSelector('.ch-menu [aria-selected=true]:has-text("Investigator")');
+  await shot('picker');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => /Investigator/.test(document.querySelector('.ch-who').textContent) && document.querySelector('.ch-field textarea').value === '');
+  assert.match(await page.textContent('.ch-mode'), /Look only/);
+  await page.keyboard.type('please ask me something');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.ch-msg:last-child .ch-box.ask', { timeout: 30000 });
+  all = await runs();
+  const inv = all.find(r => r.name === 'Investigator');
+  assert.match(readFileSync(join(agentsDir, inv.id, 'prompt.txt'), 'utf8'), /please ask me something[\s\S]*Webhook retries[\s\S]*acme\/payments[\s\S]*# Said in this chat so far[\s\S]*Assistant: [\s\S]*real bug/);
+  await shot('question');
+  await page.waitForFunction(() => !document.querySelector('.b-row.cs-run'));
+  assert.equal(await page.locator('.b-row.cs-ask').count(), 1);
+  await ask('Use the one in 1Password');
+  await idle(7);
+  assert.equal(await page.locator('.b-row.cs-ask').count(), 0);
+  await ask('@Assistant thanks, sum up');
+  await page.waitForSelector('.ch-now');
+  await idle(8);
+  assert.match(readFileSync(join(agentsDir, all.find(r => r.name === 'Assistant').id, 'events.jsonl'), 'utf8'), /# Said in this chat since your last answer[\s\S]*Investigator/);
+  step('@ brings in another agent, each knows what the others said, and a question is answered in the chat');
+
+  await ask('sleep');
+  await page.waitForSelector('.ch-send.stop');
+  await page.waitForSelector('.ch-msg .ch-tools:has-text("so far")');
+  await page.click('.ch-send.stop');
+  await page.waitForSelector('.ch-box:has-text("Stopped by you")', { timeout: 20000 });
+  await page.waitForSelector('.ch-acts button:has-text("Continue")');
+
+  /* The to-dos and the whole page. */
+  await page.click('[data-view=todos]');
+  await shot('todos');
+  await page.click('.wk-todo [data-act=wk-chat]');
+  await page.waitForFunction(() => document.querySelector('.ch-field textarea').value.length > 5 && document.activeElement.matches('.ch-field textarea'));
+  await page.fill('.ch-field textarea', '');
+  await page.click('[data-view=todos]');
+  await page.locator('.wk [data-wk=add]').pressSequentially('why was it built @Investigator ');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.wk-todo.st-check', { timeout: 40000 });
+  await page.click('[data-view=chat]');
+  await page.waitForSelector('.ch-task:has-text("why was it built")');
+  await page.click('[data-act=b-full]');
+  await page.waitForSelector('.b-detail.full .p-todos .wk-todo');
+  await shot('full');
+  if (SHOTS) { await page.emulateMedia({ colorScheme: 'dark' }); await shot('full-dark'); await page.emulateMedia({ colorScheme: 'light' }); }
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.b-detail.full'));
+  step('stop, a to-do taken to the chat, an agent’s to-do shown in the chat, and the full page');
+
+  await page.click('[data-act=ch-new]');
+  await page.waitForSelector('.ch-empty');
+  await page.reload();
+  await row('Webhook retries').locator('.b-name').click();
+  await page.waitForSelector('.ch-empty');
+  step('a new chat starts empty, also after a reload');
+
+  const panel = await ctx.newPage();
+  panel.on('pageerror', e => errors.push(e.message));
+  await panel.setViewportSize({ width: 380, height: 760 });
+  await panel.goto(`chrome-extension://${extId}/panel.html`);
+  await panel.locator('.b-row:has(.nm:text-is("Webhook retries")) .b-name').click();
+  await panel.fill('.ch-field textarea', 'why?');
+  await panel.keyboard.press('Enter');
+  await panel.waitForSelector('.md table', { timeout: 30000 });
+  await panel.waitForTimeout(500);
+  if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'panel.png') });
+  assert.equal(await panel.evaluate(() => { const n = document.querySelector('.b-detail'); return n.scrollWidth <= n.clientWidth && document.querySelector('.ch-in').scrollWidth <= document.querySelector('.ch-in').clientWidth; }), true);
+  step('the side panel has the same chat, and nothing sticks out');
+
+  assert.deepEqual(errors, []);
+  step('no page errors');
+} catch (e) {
+  if (SHOTS) for (const p of ctx.pages().slice(-1)) await p.screenshot({ path: join(SHOTS, 'failed.png') }).catch(() => {});
+  throw e;
+} finally {
+  await ctx.close();
+}

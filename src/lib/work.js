@@ -10,6 +10,7 @@
 // and in chrome.storage.session (group ids change when Chrome restarts, then items are found by name):
 //   workLinks: { [tab group id]: item id }
 
+import { plain } from './markdown.js';
 import { UNTITLED } from './model.js';
 import { LIVE, MAX_RUNNING, finishOf, contextLines } from './agents.js';
 
@@ -104,12 +105,14 @@ export function syncItem(item, runs, now = Date.now()) {
       if (t.runId && (t.state === 'working' || t.state === 'ask')) { changed = true; return { ...t, state: 'failed', error: 'Its run was dismissed before it finished.' }; }
       return t;
     }
+    // You checked it, and go on talking with its agent in the chat: the to-do stays done.
+    if (t.state === 'done' && t.checked && run.talk) return t;
     // Queued or put back to open on purpose: an old run says nothing about it.
     if (t.state === 'open' || t.state === 'queued') return t;
     const f = run.status === 'done' ? finishOf(run.result) : null;
     const state = LIVE.has(run.status) ? 'working' : run.status === 'needs_you' ? 'ask' : f && !f.notDone ? 'done' : 'failed';
     const error = state === 'ask' ? run.question || '' : state === 'failed' ? f?.notDone || run.error || (run.status === 'stopped' ? 'Stopped.' : 'It ended early.') : '';
-    const result = f ? cut(f.summary, 240) : '';
+    const result = f ? cut(plain(f.summary), 240) : '';
     if (t.state === state && t.runId === run.id && t.error === error && t.result === result) return t;
     changed = true;
     if (f?.note) notes = [...notes.filter(n => n.todoId !== t.id), { at: run.endedAt || now, who: run.name, todoId: t.id, text: cut(f.note, 600) }].slice(-MAX_NOTES);
@@ -122,7 +125,7 @@ export function syncItem(item, runs, now = Date.now()) {
 
 const editing = level => level !== 'read';
 /** What works now: [{ folder, level, name }], the runs plus to-dos whose run is just being started. */
-function working(items, runs, agents) {
+export function runningNow(items, runs, agents) {
   const list = runs.filter(r => LIVE.has(r.status)).map(r => ({ folder: normFolder(r.folder), cwd: normFolder(r.cwd), level: r.level, name: r.name }));
   for (const i of Object.values(items)) for (const t of i.todos) {
     if (t.state !== 'starting' || runs.some(r => r.todoId === t.id)) continue;
@@ -130,7 +133,8 @@ function working(items, runs, agents) {
   }
   return list;
 }
-const inFolder = (busy, folder) => { const f = normFolder(folder); return f ? busy.find(b => editing(b.level) && (b.folder === f || b.cwd === f)) : null; };
+/** The working agent that may edit in this folder, or nothing. */
+export const editorIn = (busy, folder) => { const f = normFolder(folder); return f ? busy.find(b => editing(b.level) && (b.folder === f || b.cwd === f)) : null; };
 
 /** Why a queued to-do can't start yet: { why: 'after'|'folder'|'full', text }, or null when it can. */
 function blocked(item, todo, busy, agent) {
@@ -140,14 +144,14 @@ function blocked(item, todo, busy, agent) {
     return { why: 'after', text: prev.state === 'failed' ? `Waiting: ${who} didn’t finish the to-do above` : prev.agentId ? `Waiting for ${who}` : 'Waiting for you to tick the to-do above' };
   }
   if (busy.length >= MAX_RUNNING) return { why: 'full', text: `Waiting: ${MAX_RUNNING} agents are already working` };
-  const other = !todo.anyway && agent && editing(agent.level) && inFolder(busy, todo.folder);
+  const other = !todo.anyway && agent && editing(agent.level) && editorIn(busy, todo.folder);
   if (other) return { why: 'folder', text: `Waiting for ${other.name}, which is editing in the same folder` };
   return null;
 }
 
 /** The queued to-dos to start now, oldest first: [{ itemId, todoId }]. */
 export function planQueue(items, runs, agents) {
-  const busy = working(items, runs, agents);
+  const busy = runningNow(items, runs, agents);
   const queue = Object.values(items).flatMap(i => i.todos.map((t, n) => ({ i, t, n })).filter(x => x.t.state === 'queued'))
     .sort((a, b) => (a.t.queuedAt || 0) - (b.t.queuedAt || 0) || a.n - b.n);
   const out = [];
@@ -162,7 +166,7 @@ export function planQueue(items, runs, agents) {
 }
 export function waitReason(items, runs, agents, item, todo) {
   if (todo.state !== 'queued') return null;
-  return blocked(item, todo, working(items, runs, agents), agents.find(a => a.id === todo.agentId));
+  return blocked(item, todo, runningNow(items, runs, agents), agents.find(a => a.id === todo.agentId));
 }
 
 /* ---------- what the agent is told ---------- */

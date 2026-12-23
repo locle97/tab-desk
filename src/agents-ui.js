@@ -8,6 +8,7 @@ import {
   STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, finishOf, groupChipText, groupChipShort, folderBusy, MAX_RUNNING,
 } from './lib/agents.js';
 import { factsOf } from './lib/guide.js';
+import { markdown } from './lib/markdown.js';
 import { CLAUDE_EFFORTS } from './lib/ai-core.js';
 import { contextOfTabs, addRunTodo } from './lib/work-run.js';
 import * as AI from './lib/ai.js';
@@ -89,9 +90,9 @@ export function rowChip(name) {
   return `<button class="ag-chip st-${CHIP[r.status] || 'stop'}" data-act="b-open" type="button" title="${esc(tip)}" aria-label="${esc(groupChipText(list))}">${lead}<span>${esc(groupChipShort(list))}</span></button>`;
 }
 
-/** The Delegate button for a row (or the card). */
+/** The button on a row that opens the card's chat. */
 export function delegateButton({ compact = false } = {}) {
-  return `<button class="b-act ag-deleg${compact ? ' icon' : ''}" data-act="ag-delegate" type="button" title="Delegate a task on this group to an agent (a Claude Code session on this computer)" aria-label="Delegate to an agent">${BOT}${compact ? '' : '<span>Delegate</span>'}</button>`;
+  return `<button class="b-act ag-deleg${compact ? ' icon' : ''}" data-act="b-chat" type="button" title="Chat with an agent about this card" aria-label="Chat with an agent">${BOT}${compact ? '' : '<span>Chat</span>'}</button>`;
 }
 
 /** A task's runs that no to-do on its card tells about (told: their ids). With several, the ones that work or need you are open. */
@@ -117,14 +118,15 @@ function runHtml(r, open, { fold = false, inTodo = false } = {}) {
     const now = live && !thinking && i === steps.length - 1 && s.kind !== 'say' && s.kind !== 'you';
     return `<li class="k-${esc(s.kind)}${s.failed ? ' failed' : ''}${now ? ' now' : ''}"><span class="i" aria-hidden="true">${STEP_ICON[s.kind] || '·'}</span><span class="t" title="${esc(s.text)}">${esc(s.text)}${s.denied ? ' <em>(not allowed)</em>' : s.failed ? ' <em>(failed)</em>' : ''}</span><span class="at">${s.at ? ago(s.at) : ''}</span></li>`;
   };
+  const text = t => `<div class="ag-text md">${markdown(t)}</div>`;
   const learned = LIVE.has(r.status) ? [] : factsOf(r.result);
   const body = finishOf(r.result).summary.replace(/\n?\**NEEDS YOU:?\**:?.*$/is, '').trim();
   let outcome = '';
-  if (r.status === 'needs_you' && inTodo) outcome = body ? `<div class="ag-out"><span class="b-label">What it said before</span><div class="ag-text">${esc(body)}</div></div>` : '';
-  else if (r.status === 'needs_you') outcome = `<div class="ag-out ask"><span class="b-label">Question</span><p>${esc(r.question)}</p>${body ? `<details><summary>What it said before</summary><div class="ag-text">${esc(body)}</div></details>` : ''}</div>`;
-  else if (r.status === 'done' && finishOf(r.result).notDone) outcome = `<div class="ag-out bad"><span class="b-label">Not done</span><p>${esc(finishOf(r.result).notDone)}</p>${body ? `<div class="ag-text">${esc(body)}</div>` : ''}</div>`;
-  else if (r.status === 'done') outcome = `<div class="ag-out ok"><span class="b-label">Result</span><div class="ag-text">${esc(body || 'Finished without a summary.')}</div></div>`;
-  else if (r.status === 'failed' || r.status === 'stopped') outcome = `<div class="ag-out bad"><span class="b-label">${r.status === 'failed' ? 'Failed' : 'Stopped'}</span><p>${esc(r.error || 'It ended early.')}</p>${body ? `<div class="ag-text">${esc(body)}</div>` : ''}</div>`;
+  if (r.status === 'needs_you' && inTodo) outcome = body ? `<div class="ag-out"><span class="b-label">What it said before</span>${text(body)}</div>` : '';
+  else if (r.status === 'needs_you') outcome = `<div class="ag-out ask"><span class="b-label">Question</span><p>${esc(r.question)}</p>${body ? `<details><summary>What it said before</summary>${text(body)}</details>` : ''}</div>`;
+  else if (r.status === 'done' && finishOf(r.result).notDone) outcome = `<div class="ag-out bad"><span class="b-label">Not done</span><p>${esc(finishOf(r.result).notDone)}</p>${body ? `${text(body)}` : ''}</div>`;
+  else if (r.status === 'done') outcome = `<div class="ag-out ok"><span class="b-label">Result</span>${text(body || 'Finished without a summary.')}</div>`;
+  else if (r.status === 'failed' || r.status === 'stopped') outcome = `<div class="ag-out bad"><span class="b-label">${r.status === 'failed' ? 'Failed' : 'Stopped'}</span><p>${esc(r.error || 'It ended early.')}</p>${body ? `${text(body)}` : ''}</div>`;
   const files = (r.files || []).length ? `<div class="ag-files">${r.files.slice(0, 12).map(f => `<code>${esc(f)}</code>`).join('')}${r.files.length > 12 ? `<span class="b-dim">+${r.files.length - 12} more</span>` : ''}</div>` : '';
   const where = [r.model, r.effort && `effort ${r.effort}`, LEVEL_SHORT[r.level], r.cwd || r.folder].filter(Boolean).join(' · ');
   const cmd = terminalCommand(r, OS);

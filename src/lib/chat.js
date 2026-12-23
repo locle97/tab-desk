@@ -1,0 +1,198 @@
+// A card's chat: you and the card's agents in one conversation. Each agent keeps its own Claude Code session
+// (a run, lib/agents.js), so it remembers what you two said; what others said since is told to it with your
+// next message. A to-do's agent answers here too. Pure: no chrome.*. Storage and sending: chat-run.js.
+//
+// Stored in chrome.storage.local:
+//   cardChats: { [work item id]: { since, told: { [run id]: hash }, msgs: [msg] } }
+//     yours:       { id, at, from: 'you', text, agentId, agentName, edit, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo }
+//     an agent's:  { id: '<run>:<n>', at, from: 'agent', runId, agentId, name, text, error, stopped, startedAt, count, steps, level }
+
+import { LIVE, MAX_RUNNING, contextLines } from './agents.js';
+import { factsOf, withoutFacts } from './guide.js';
+import { runningNow, editorIn } from './work.js';
+import { plain } from './markdown.js';
+
+export const CHATS_KEY = 'cardChats';
+export const MAX_MSGS = 200;
+const KEEP_STEPS = 30;          // answers that keep their steps; older ones keep the count
+const SEND_LIMIT_MS = 5 * 60 * 1000;
+export const ASSISTANT = 'assistant';
+
+const same = (a, b) => String(a || '').trim().replace(/[\\/]+$/, '') === String(b || '').trim().replace(/[\\/]+$/, '');
+export const emptyChat = () => ({ since: 0, told: {}, msgs: [] });
+
+/* ---------- an answer's parts ---------- */
+
+const signal = w => new RegExp(`^[ \\t>*_-]*${w}:?[*_]*:?[ \\t]*(.+)$`, 'gim');
+const NEEDS_RE = /^[ \t>*_-]*NEEDS YOU:?[*_]*:?[ \t]*([\s\S]+)$/im;
+/**
+ * What an agent wrote, split into what the chat shows: { body, question, notDone, next (questions it suggests), facts (to remember) }.
+ * Tab Desk's own words (NEEDS YOU: …) never show as they are.
+ */
+export function answerParts(text) {
+  let t = withoutFacts(text);
+  const facts = factsOf(text);
+  const take = (w, n) => { const re = signal(w); const got = [...t.matchAll(re)].map(m => m[1].replace(/[*_]+$/, '').trim()).filter(Boolean).slice(0, n); t = t.replace(re, ''); return got; };
+  const next = take('ASK NEXT', 3), notDone = take('NOT DONE', 1)[0] || '';
+  // A note for teammates is part of the answer; only its label goes.
+  t = t.replace(/^[ \t>*_-]*NOTE FOR THE TEAM:?[*_]*:?[ \t]*/gim, '');
+  let question = '';
+  t = t.replace(NEEDS_RE, (_, q) => { question = q.replace(/^[*_]+|[*_]+\s*$/g, '').trim(); return ''; });
+  return { body: t.replace(/\n{3,}/g, '\n\n').trim(), question, notDone, next: next.filter(q => q.length <= 160), facts };
+}
+/** Can this question be answered with yes or no? */
+export const yesNo = q => /^(?:may|can|could|shall|should|do you want|is it (?:ok|okay|fine)|ok(?:ay)? to|want me)\b[^?]*\?\s*$/i.test(q) && !/\bor\b/i.test(q);
+/** Does an answer from an agent that could only look point at something to change? */
+export const canFix = parts => !parts.question && /\b(?:fix|bug|wrong|broken|fails?|failing|missing|should (?:be|use|change)|would change|i can change|change it)\b/i.test(parts.body);
+/** Did it ask, or try, to change something while it could only look? */
+export const wantsEdit = (msg, parts) => msg.level === 'read' && (/\b(?:allow|permission|change files|make (?:the|this) change|edit)\b/i.test(parts.question) || (msg.steps || []).some(s => s.denied && s.kind === 'edit'));
+
+/* ---------- following the runs ---------- */
+
+/** The runs that talk in a card's chat, oldest first. */
+export const runsOfChat = (chat, item, runs) => {
+  const todos = new Set((item?.todos || []).map(t => t.runId).filter(Boolean));
+  return (item ? runs : []).filter(r => (r.itemId === item.id || todos.has(r.id)) && (r.created || 0) >= (chat?.since || 0)).sort((a, b) => (a.created || 0) - (b.created || 0));
+};
+
+/** A run's finished answers. Runs from an older helper have one: their result. */
+function answersOf(run) {
+  const list = (run.answers || []).map(a => ({ ...a, id: `${run.id}:${a.n}` }));
+  if (LIVE.has(run.status)) return list;
+  const last = list.at(-1), bad = run.status === 'failed' || run.status === 'stopped';
+  // It ended without saying so (a crash, a restart), or its helper kept no answers.
+  if (!last || (bad && !last.error && (run.endedAt || 0) - last.at > 2000)) {
+    const steps = last ? [] : (run.steps || []).filter(s => s.kind !== 'you');
+    list.push({ id: `${run.id}:e${run.endedAt || 0}`, at: run.endedAt || run.updatedAt || run.created, startedAt: run.startedAt || run.created, text: last ? '' : run.result || '', error: bad ? run.error || 'It ended early.' : '', count: steps.length, steps: steps.slice(-40), level: run.level });
+  }
+  return list;
+}
+
+/** Bring a chat up to date with its runs. Returns the same object when nothing changed. */
+export function syncChat(chat, item, runs, now = Date.now()) {
+  const was = chat || emptyChat();
+  let msgs = was.msgs;
+  const put = m => {
+    // Before the messages that still wait: those come after this answer.
+    const at = msgs.findIndex(x => x.from === 'you' && (x.state === 'queued' || x.state === 'sending'));
+    msgs = at < 0 ? [...msgs, m] : [...msgs.slice(0, at), m, ...msgs.slice(at)];
+  };
+  for (const run of runsOfChat(was, item, runs)) {
+    if (!msgs.some(m => m.runId === run.id)) {
+      // Started from a to-do or with Delegate: say what it was asked. (A chat's own run is still being written down.)
+      if (run.chat) continue;
+      const todo = item.todos.find(t => t.runId === run.id);
+      put({ id: `${run.id}:task`, at: run.created || now, from: 'you', todo: true, text: todo?.text || run.task || '', agentId: run.agentId, agentName: run.name, state: 'sent', runId: run.id });
+    }
+    for (const a of answersOf(run)) {
+      if (msgs.some(m => m.id === a.id)) continue;
+      put({ id: a.id, at: a.at || now, from: 'agent', runId: run.id, agentId: run.agentId, name: run.name, text: a.text || '', error: a.error || '', stopped: run.status === 'stopped' && !!a.error, startedAt: a.startedAt || 0, count: a.count ?? a.steps?.length ?? 0, steps: a.steps || [], level: a.level || run.level || '' });
+    }
+  }
+  msgs = msgs.map(m => (m.state === 'sending' && now - (m.sendingAt || m.at) > SEND_LIMIT_MS ? { ...m, state: 'failed', error: 'It didn’t go through. Try again.' } : m));
+  if (msgs.length === was.msgs.length && msgs.every((m, i) => m === was.msgs[i])) return was;
+  msgs = msgs.slice(-MAX_MSGS);
+  let left = KEEP_STEPS;
+  for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].from === 'agent' && msgs[i].steps.length && left-- <= 0) msgs[i] = { ...msgs[i], steps: [] };
+  return { ...was, msgs };
+}
+
+/* ---------- sending ---------- */
+
+/** The session an agent already has in this chat, to go on with; null starts a new one. */
+export function sessionFor(chat, item, runs, agentId) {
+  return runsOfChat(chat, item, runs).reverse().find(r => r.agentId === agentId && r.sessionId && !r.worktree && (!item.folder || same(r.folder, item.folder))) || null;
+}
+/** What an agent may do for a message: only look, or what it's set up for (an agent that only reads may edit when you allow it). */
+export const levelFor = (msg, agent, run) => (msg.keep && run?.level ? run.level : !msg.edit ? 'read' : agent.level === 'read' ? 'edit' : agent.level);
+
+/** Why a message can't go yet: { why, text }, or null when it can. */
+export function chatWait(msg, { chat, item, items, runs, agents }) {
+  const agent = agents.find(a => a.id === msg.agentId);
+  if (!agent) return null; // sending says what's wrong
+  const mine = chat.msgs.filter(m => m.from === 'you' && m.agentId === msg.agentId && (m.state === 'queued' || m.state === 'sending'));
+  if (mine[0] && mine[0].id !== msg.id) return { why: 'turn', text: 'Next in line' };
+  const run = sessionFor(chat, item, runs, msg.agentId), live = !!run && LIVE.has(run.status), level = levelFor(msg, agent, run);
+  if (live) return level === run.level ? null : { why: 'level', text: `${agent.name} gets this after its answer, since it changes what it may do` };
+  const busy = runningNow(items, runs, agents);
+  if (busy.length >= MAX_RUNNING) return { why: 'full', text: `Waiting: ${MAX_RUNNING} agents are already working` };
+  const other = level !== 'read' && !msg.anyway && editorIn(busy, run?.folder || item.folder);
+  return other ? { why: 'folder', text: `Waiting for ${other.name}, which is editing in the same folder` } : null;
+}
+/** The next message to send, oldest first: { itemId, msg }, or null. */
+export function nextToSend(chats, { items, runs, agents }) {
+  return Object.entries(chats).flatMap(([itemId, chat]) => (items[itemId] ? chat.msgs.filter(m => m.state === 'queued').map(msg => ({ itemId, msg, chat })) : []))
+    .sort((a, b) => a.msg.at - b.msg.at).find(x => !chatWait(x.msg, { chat: x.chat, item: items[x.itemId], items, runs, agents })) || null;
+}
+
+const clip = (s, n) => { const t = String(s || '').trim(); return t.length > n ? `${t.slice(0, n)}… (cut)` : t; };
+/** What was said that this agent hasn't seen, oldest first: everything for a new one, or since its last answer. */
+export function saidSince(chat, runId, msgId, room = 6000) {
+  const end = chat.msgs.findIndex(m => m.id === msgId);
+  const before = chat.msgs.slice(0, end < 0 ? undefined : end);
+  const from = runId ? before.findLastIndex(m => m.from === 'agent' && m.runId === runId) + 1 : 0;
+  const out = [];
+  for (const m of before.slice(from).reverse()) {
+    if (m.runId === runId && runId) continue;
+    if (m.from === 'you' && m.state !== 'sent') continue;
+    const p = m.from === 'agent' ? answerParts(m.text) : null;
+    const line = p ? `${m.name}: ${clip([p.body, p.question && `(asked) ${p.question}`].filter(Boolean).join('\n') || `(ended without an answer: ${m.error})`, 2000)}` : `Me, to ${m.agentName}: ${clip(m.text, 800)}`;
+    if ((room -= line.length + 2) < 0) break;
+    out.unshift(line);
+  }
+  return out;
+}
+const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
+
+/**
+ * The prompt for a message: { text, told }. The first one to an agent carries the card (stage, tabs, notes, to-dos); later ones only
+ * what changed: other agents' answers, and the tabs when they aren't the same. told: remembers the tabs it has.
+ */
+export function chatPrompt({ item, msg, chat, run = null, stage = '', items = [] }) {
+  const tabs = contextLines(items), key = hash(tabs.join('\n'));
+  const said = saidSince(chat, run?.id || '', msg.id);
+  const out = [msg.text.trim()];
+  if (!run) {
+    out.push('', `(My message in the chat of the card “${item.name}”${stage ? `, stage ${stage}` : ''}. I read your answer there, shown as Markdown, and can ask more.)`);
+    const notes = (item.notes || []).slice(-8), todos = item.todos.filter(t => t.state !== 'done').slice(-15);
+    if (tabs.length) out.push('', '# The card’s tabs and links', ...tabs);
+    if (todos.length) out.push('', '# Its open to-dos', ...todos.map(t => `- ${t.agentId ? `${t.agentName}: ` : ''}${clip(t.text || 'Work on this card', 200)}`));
+    // The chat below says what its agents found; notes are for what it doesn't have.
+    if (notes.length && !said.length) out.push('', '# What agents found here before', ...notes.map(n => `- ${n.who}: ${n.text}`));
+  } else if (chat.told?.[run.id] !== key && tabs.length) out.push('', '# The card’s tabs now', ...tabs);
+  if (said.length) out.push('', run ? '# Said in this chat since your last answer' : '# Said in this chat so far', said.join('\n\n'));
+  return { text: out.join('\n'), told: key };
+}
+
+/* ---------- what the composer starts from ---------- */
+
+/** Who the next message goes to: the last agent in the chat, else the Assistant. */
+export function defaultAgent(chat, agents) {
+  const last = [...(chat?.msgs || [])].reverse().find(m => agents.some(a => a.id === m.agentId));
+  return agents.find(a => a.id === last?.agentId) || agents.find(a => a.id === ASSISTANT) || agents[0] || null;
+}
+/** May it change files? As in your last message to that agent; an agent started from a to-do goes on with what it may do. */
+export function defaultEdit(chat, agentId, run) {
+  const last = [...(chat?.msgs || [])].reverse().find(m => m.from === 'you' && m.agentId === agentId);
+  return last && !last.todo && !last.keep ? !!last.edit : !!run && run.level !== 'read';
+}
+
+/** An answer as one line for a to-do: its heading, else its first sentence that says something ("Done." doesn't). */
+export function todoText(body) {
+  const head = /^#{1,6}\s+(.+)$/m.exec(body || '')?.[1];
+  const words = plain(head || body || '').split(/(?<=[.!?])\s+/);
+  let out = words.shift() || '';
+  while (out.length < 20 && words.length) out += ` ${words.shift()}`;
+  return out.length > 140 ? `${out.slice(0, 138).trim()}…` : out;
+}
+
+/** Up to three questions to start a chat, from the card's tabs. c: contextOfTabs(). */
+export function starters(c, { failing = () => false } = {}) {
+  const out = [], pr = c.prs[0], run = c.runs[0];
+  if (pr) { if (failing(pr)) out.push(`Why is the check on #${pr.number} failing?`); out.push(`Explain what #${pr.number} changes, and what to look at first`, `What’s left before #${pr.number} can merge?`); }
+  if (run && out.length < 3) out.push('What happened in this Actions run?');
+  const ticket = c.others.map(t => /\b([A-Z][A-Z0-9]{1,9}-\d+)\b/.exec(`${t.title} ${t.url}`)?.[1]).find(Boolean);
+  if (ticket && out.length < 3) out.push(`Where in the code would I start on ${ticket}?`);
+  for (const q of ['Sum up what these tabs are about', 'What should I do next here?', 'Find where this lives in the code']) if (out.length < 3) out.push(q);
+  return out.slice(0, 3);
+}

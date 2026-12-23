@@ -113,7 +113,7 @@ try {
   await page.click('#settingsBtn');
   await page.click('[role=tab][data-tab=agents]');
   await page.waitForSelector('.ag-edit:has-text("CI fixer")');
-  assert.equal(await page.locator('.ag-edit').count(), 6, 'six starter agents');
+  assert.equal(await page.locator('.ag-edit').count(), 7, 'seven starter agents');
   await page.click('.ag-edit:has-text("CI fixer") summary');
   await page.fill('.ag-edit:has-text("CI fixer") [data-f=folder]', repo);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-agents.png') });
@@ -123,18 +123,19 @@ try {
   assert.equal(agents.find(a => a.name === 'CI fixer').folder, repo);
   step('Settings › Agents lists the starter agents and saves a folder');
 
-  /* Delegate from the row. */
-  // The card's buttons come with the pointer; a redraw in between needs it moved again.
+  /* Delegate from the open card. */
   const delegate = async () => {
-    for (let i = 0; ; i++) {
-      await page.mouse.move(5, 5);
-      await page.hover('.b-row:has-text("Incident 4821") .b-name');
-      if (SHOTS && !i) { await page.waitForTimeout(200); await page.screenshot({ path: join(SHOTS, 'board-hover.png') }); }
-      try { return await page.click('.b-row:has-text("Incident 4821") [data-act=ag-delegate]', { timeout: 1500 }); } catch (e) { if (i > 5) throw e; }
-    }
+    if (!(await page.isVisible('.b-detail'))) await page.click('.b-row:has-text("Incident 4821") .b-name');
+    await page.click('.b-views [data-view=todos]');
+    await page.click('.b-dfoot [data-act=ag-delegate]');
   };
+  // The row's button opens the card's chat, ready to type.
+  await page.hover('.b-row:has-text("Incident 4821") .b-name');
+  await page.locator('.b-row:has-text("Incident 4821") [data-act=b-chat]').dispatchEvent('click');
+  await page.waitForFunction(() => document.activeElement?.matches('.ch-field textarea'));
   await delegate();
   await page.waitForSelector('.ag-sheet');
+  await page.click('.ag-pick:has-text("CI fixer")');
   assert.equal(await page.inputValue('#agFolder'), repo, 'the agent’s folder');
   assert.ok(await page.isChecked('[data-ctx=pr0]'), 'the PR goes along');
   assert.match(await page.textContent('.ag-ctx'), /fix\/webhook-retry/, 'with its branch from the PR badge');
@@ -198,6 +199,7 @@ try {
   await delegate();
   await page.waitForSelector('.ag-sheet');
   assert.equal(await page.locator('.ag-also').count(), 0, 'nothing else works on it yet');
+  await page.click('.ag-pick:has-text("CI fixer")');
   await page.fill('#agTask', 'Look into the flaky webhook test.');
   await page.click('[data-m=ok]');
   await page.waitForFunction(() => document.querySelectorAll('.ag-run.st-run').length === 1);
@@ -254,9 +256,10 @@ try {
   step('right-click › Delegate this tab to › PR babysitter starts it at once with no task written, on the tab’s task, in the repo’s folder');
 
   // In Tab Desk: right-click a tab on the card › an agent.
-  await page.click('.b-tabrow:has-text("Run 88231") .b-tab', { button: 'right' });
+  await page.click('.b-views [data-view=tabs]');
+  await page.click('.b-detail .b-tabrow:has-text("Run 88231") .b-tab', { button: 'right' });
   await page.waitForSelector('.ag-menu');
-  assert.deepEqual(await page.locator('.ag-menu [data-agent] .n').allTextContents(), ['CI fixer', 'Review answerer', 'PR babysitter', 'Investigator', 'Deployer', 'Reproducer']);
+  assert.deepEqual(await page.locator('.ag-menu [data-agent] .n').allTextContents(), ['Assistant', 'CI fixer', 'Review answerer', 'PR babysitter', 'Investigator', 'Deployer', 'Reproducer']);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'tab-menu.png') });
   await page.click('.ag-menu [data-agent=investigator]');
   await page.waitForFunction(() => /Investigator started on Incident 4821/.test(document.querySelector('.toast')?.textContent || ''));
