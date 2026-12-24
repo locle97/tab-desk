@@ -21,7 +21,8 @@
 //
 // A watcher is 'on' (checking, shown blue) until it settles: 'met' (it changed, green) or 'stopped' (gave
 // up, too many errors, its tab closed, or you stopped it). A settled watcher checks no more;
-// resumeWatcher() starts it again. Watchers that asked the AI (removed) are dropped once (migrateWatchers).
+// resumeWatcher() starts it again. Its mark shows until it is `seen`: you looked at its tab (viewedTab) or
+// dismissed it. Watchers that asked the AI (removed) are dropped once (migrateWatchers).
 
 import { changeRead } from './ai.js';
 import { cleanPick, fnv } from './ai-core.js';
@@ -99,6 +100,23 @@ export async function migrateWatchers() {
 }
 /** Change one watcher. A watcher that is gone (removed or replaced on another page meanwhile) stays gone. */
 export const updateWatcher = (id, patch) => edit(list => (list.some(w => w.id === id) ? list.map(w => (w.id === id ? { ...w, ...(typeof patch === 'function' ? patch(w) : patch) } : w)) : null));
+
+/** You have seen tab `t`: what its settled watchers show (Changed, Stopped…) goes away, with the card's green border. */
+export function markTabSeen(t) {
+  const news = w => w.state !== 'on' && !w.seen && watchesTab(w, t);
+  return edit(list => (list.some(news) ? list.map(w => (news(w) ? { ...w, seen: true } : w)) : null));
+}
+/** True when `t` is the tab you are looking at: the visible one, in the window in front. */
+async function lookingAt(t) {
+  if (!t?.active) return false;
+  return !!(await chrome.windows.get(t.windowId).catch(() => null))?.focused;
+}
+/** A tab became the visible one ({ tabId }), or a window came to the front ({ windowId }): when you now look at a tab, it is seen. */
+export async function viewedTab({ tabId, windowId }) {
+  if (tabId == null && windowId < 0) return; // Chrome lost the focus
+  const t = tabId != null ? await chrome.tabs.get(tabId).catch(() => null) : (await chrome.tabs.query({ active: true, windowId }))[0];
+  if (await lookingAt(t)) await markTabSeen(t);
+}
 
 /** Write a stage verdict for a task (the board's stage checks). */
 let vchain = Promise.resolve();
@@ -276,7 +294,8 @@ async function changeStep(w, tab, now, { notifyFn, read }) {
   await dropSnap(id);
   const mins = Math.max(1, Math.round((now - (w.since || w.created)) / 60000));
   if (w.notify) await notifyFn(note, title, `${c.reason} Watched for ${mins} min, ${w.checks + 1} checks.`);
-  return updateWatcher(id, { ...patch, state: 'met', notified: c.reason, seen: false });
+  // Changed right in front of you: there is nothing left to point out.
+  return updateWatcher(id, { ...patch, state: 'met', notified: c.reason, seen: await lookingAt(await chrome.tabs.get(tab.id).catch(() => null)) });
 }
 
 /**

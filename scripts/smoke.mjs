@@ -276,8 +276,24 @@ try {
   await page.waitForSelector('.b-wlist li.st-stopped');
   await page.click('.b-wlist li.st-stopped [data-act=b-wseen]');
   await page.waitForFunction(() => !document.querySelector('.b-wlist li.st-stopped'));
-  await page.evaluate(async () => { const W = await import('./lib/watch.js'); for (const w of await W.listWatchers()) await W.removeWatcher(w.id); chrome.permissions.request = window.__realReq; });
   step('a watcher that changed stops and shows green with what changed; Watch again resumes, Dismiss hides');
+
+  // Looking at the tab clears its mark: from the board, and from Chrome's own tab strip.
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.b-detail', { state: 'detached' });
+  const unsee = () => page.evaluate(async () => { const W = await import('./lib/watch.js'); const [w] = await W.listWatchers(); await W.updateWatcher(w.id, { state: 'met', seen: false }); });
+  const cleared = () => page.waitForFunction(async () => !document.querySelector('.b-wmark.st-met, .b-row.cs-done') && (await chrome.storage.local.get('watchers')).watchers[0].seen);
+  for (const how of ['board', 'strip']) {
+    await page.bringToFront();
+    await unsee();
+    await page.waitForSelector(`${brow('Incident 4821')}.cs-done .b-wmark.st-met`);
+    if (how === 'board') await page.click(`${brow('Incident 4821')} .b-tabrow:has(.b-wmark.st-met) .b-tab`);
+    else await sw.evaluate(async () => { const [t] = await chrome.tabs.query({ url: '*://127.0.0.1/incident' }); await chrome.tabs.update(t.id, { active: true }); });
+    await cleared();
+  }
+  await page.bringToFront();
+  await page.evaluate(async () => { const W = await import('./lib/watch.js'); for (const w of await W.listWatchers()) await W.removeWatcher(w.id); chrome.permissions.request = window.__realReq; });
+  step('looking at a tab that changed clears its mark and the green border, from the board or the tab strip');
 
   // Settings has no Watch quick prompts any more (they were words for the AI).
   await page.click('#settingsBtn');

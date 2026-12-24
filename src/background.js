@@ -3,7 +3,7 @@
 // tab when there is one.
 
 import { getTabStrip, groupsToCollapse } from './lib/tab-strip.js';
-import { runCheck, stopWatchersForTab, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher, loadLastEvery, startWatcher } from './lib/watch.js';
+import { runCheck, stopWatchersForTab, idOfAlarm, ensureAlarms, openWatched, buttonOf, idOfNotification, resumeWatcher, loadLastEvery, startWatcher, viewedTab } from './lib/watch.js';
 import { PAGE_ORIGINS } from './lib/ai.js';
 import { pickElement } from './lib/picker.js';
 import { cleanPick } from './lib/ai-core.js';
@@ -173,6 +173,9 @@ chrome.alarms.onAlarm.addListener(async alarm => {
   if (!id) return;
   await runCheck(id).catch(e => console.error('Watch check failed', e));
 });
+// Looking at a tab that changed clears its mark, however you got there (Tab Desk, the tab strip, a notification).
+chrome.tabs.onActivated.addListener(({ tabId }) => { viewedTab({ tabId }).catch(e => console.error(e)); });
+chrome.windows.onFocusChanged.addListener(windowId => { viewedTab({ windowId }).catch(e => console.error(e)); });
 // A watcher watches one tab: closing that tab stops it.
 chrome.tabs.onRemoved.addListener((tabId, info) => { stopWatchersForTab(tabId, info).catch(e => console.error(e)); });
 chrome.runtime.onStartup.addListener(() => { ensureAlarms().catch(e => console.error(e)); });
