@@ -50,12 +50,15 @@ The change is in #139.
 
 ASK NEXT: Does it only happen with two codes?
 ASK NEXT: When did this start?`;
+// Images are named in the words, so an answer shows that they came through.
+const raw = new Map();
+const wordsOf = c => { if (typeof c === 'string') return c; const pics = c.filter(x => x.type === 'image'), [first, ...rest] = c[0].text.split('\n'), t = [`${first} (${pics.length} image: ${pics.map(x => x.source.media_type).join(', ')})`, ...rest].join('\n'); raw.set(t, c); return t; };
 const queue = [];
 let ended = false, wake = () => {}, buf = '';
 process.stdin.on('data', d => {
   buf += d;
   let nl;
-  while ((nl = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, nl); buf = buf.slice(nl + 1); if (l.trim()) queue.push(JSON.parse(l).message.content); }
+  while ((nl = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, nl); buf = buf.slice(nl + 1); if (l.trim()) queue.push(wordsOf(JSON.parse(l).message.content)); }
   wake();
 });
 process.stdin.on('end', () => { ended = true; wake(); });
@@ -75,9 +78,9 @@ async function turn(input) {
   const task = input.split('\n').slice(0, 3).filter(l => !l.startsWith('(')).join(' ');
   // What came in while it worked, read between two steps.
   const joined = [];
-  const read = async () => { while (queue.length) { const content = queue.shift(); joined.push(content); await out({ type: 'user', message: { role: 'user', content }, isReplay: true }); } };
+  const read = async () => { while (queue.length) { const content = queue.shift(); joined.push(content); await out({ type: 'user', message: { role: 'user', content: raw.get(content) || content }, isReplay: true }); } };
   await out({ type: 'system', subtype: 'init', cwd: process.cwd(), model: 'claude-sonnet-5-5', tools: ['Read', 'Edit', 'Bash'] });
-  await out({ type: 'user', message: { role: 'user', content: input }, isReplay: true });
+  await out({ type: 'user', message: { role: 'user', content: raw.get(input) || input }, isReplay: true });
   // A realistic-looking session for screenshots (FAKE_CLAUDE_STORY=1).
   if (process.env.FAKE_CLAUDE_STORY) {
     const cwd = process.cwd();

@@ -13,7 +13,8 @@ import { LIVE as AGENT_LIVE, AGENTS_KEY } from './lib/agents.js';
 import { delegateFromMenu, menuItems } from './lib/quick-run.js';
 import { pump, groupRenamed, PUMP_KEYS } from './lib/work-run.js';
 import './lib/chat-run.js'; // sends the chats' messages in the same pump
-import { CHATS_KEY } from './lib/chat.js';
+import { CHATS_KEY, OLD_KEY } from './lib/chat.js';
+import { chatFromMenu } from './lib/chat-menu.js';
 import { updateBadge, openNextNeedsYou, BADGE_KEYS } from './lib/badge.js';
 
 const PAGE = chrome.runtime.getURL('dashboard.html');
@@ -38,7 +39,8 @@ async function openDashboard({ palette = false, view = '', windowId } = {}) {
   await chrome.tabs.create({ url: PAGE + (hash ? `#${hash}` : ''), ...(windowId != null && { windowId }) });
 }
 
-// Right-click menus: "Open full dashboard" on the toolbar icon, "Watch this tab" on any page: pick a
+// Right-click menus: "Open full dashboard" on the toolbar icon; "Chat about this page" (or the words you
+// marked), which opens its card's chat in the side panel (lib/chat-menu.js); "Watch this tab" on any page: pick a
 // part to watch, any change on the page, or the page starting to say your selected words (all with no AI),
 // and More options… for the full Watch sheet; and "Delegate this tab to" › your agents (lib/quick-run.js).
 const PAGE_CONTEXTS = ['page', 'frame', 'selection', 'link', 'image'];
@@ -49,6 +51,8 @@ function buildMenus() {
     const add = o => chrome.contextMenus.create(o, () => void chrome.runtime.lastError);
     add({ id: 'open-dashboard', title: 'Open full dashboard', contexts: ['action'] });
     add({ id: 'open-next-needs-you', title: 'Open next thing that needs me', contexts: ['action'] });
+    add({ id: 'chat:page', title: 'Chat about this page', contexts: PAGE_CONTEXTS.filter(c => c !== 'selection') });
+    add({ id: 'chat:words', title: 'Chat about “%s”', contexts: ['selection'] });
     add({ id: 'watch', title: 'Watch this tab', contexts: PAGE_CONTEXTS });
     add({ id: 'watch:pick', parentId: 'watch', title: 'Pick a part to watch…', contexts: PAGE_CONTEXTS });
     add({ id: 'watch:page', parentId: 'watch', title: 'Any change on the page', contexts: PAGE_CONTEXTS });
@@ -71,6 +75,8 @@ chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'open-dashboard') openDashboard({ windowId: tab?.windowId });
   else if (info.menuItemId === 'open-next-needs-you') nextNeedsYouNow();
+  // Chrome opens the side panel only right inside the click, so this comes before anything that waits.
+  else if (String(info.menuItemId).startsWith('chat:')) chatFromMenu(info, tab).catch(e => { console.error('Chat from the menu failed', e); note('Couldn’t open the chat', e?.message || String(e)); });
   else if (String(info.menuItemId).startsWith('watch:')) watchFromMenu(info, tab).catch(e => console.error('Watch from the menu failed', e));
   else if (String(info.menuItemId).startsWith('delegate:')) {
     delegateFromMenu(String(info.menuItemId).slice(9), tab, { note, openDashboard }).catch(e => { console.error('Delegate from the menu failed', e); note('Couldn’t start the agent', e?.message || String(e)); });
@@ -192,7 +198,7 @@ chrome.notifications.onButtonClicked.addListener((id, index) => {
 
 // Work items (lib/work-run.js): this page alone starts the to-dos that wait, whenever a to-do, a run or an agent changes.
 const runPump = () => pump().catch(e => console.error('The to-do queue failed', e));
-chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && [...PUMP_KEYS, CHATS_KEY].some(k => ch[k])) runPump(); });
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && [...PUMP_KEYS, CHATS_KEY, OLD_KEY].some(k => ch[k])) runPump(); });
 chrome.tabGroups.onUpdated.addListener(g => { groupRenamed(g).catch(e => console.error('Renaming a work item failed', e)).then(runPump); });
 chrome.tabGroups.onCreated.addListener(runPump);
 addAssistant().catch(e => console.error('Adding the Assistant failed', e));

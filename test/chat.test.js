@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerParts, canFix, chatPrompt, chatWait, defaultAgent, defaultEdit, levelFor, nextToSend, sessionFor, starters, syncChat, todoText, yesNo } from '../src/lib/chat.js';
+import { answerParts, canFix, chatLine, findChats, MAX_MSGS, runsOfChat, switchChat, unheard, chatPrompt, chatWait, defaultAgent, defaultEdit, levelFor, nextToSend, sessionFor, starters, syncChat, todoText, yesNo } from '../src/lib/chat.js';
 
 const agents = [
   { id: 'assistant', name: 'Assistant', level: 'push' }, { id: 'investigator', name: 'Investigator', level: 'read' }, { id: 'ci-fixer', name: 'CI fixer', level: 'push' },
@@ -81,4 +81,66 @@ test('an answer turned into a to-do keeps the line that says something', () => {
   assert.equal(todoText('Intro.\n\n## The **second** discount is wrong\n\nMore.'), 'The second discount is wrong');
   assert.equal(todoText('Done. Wrote the notes for it. More.'), 'Done. Wrote the notes for it.');
   assert.ok(todoText('word '.repeat(60)).length <= 140);
+});
+
+const ans = (id, runId, name, text, o = {}) => ({ id, at: 10, from: 'agent', runId, agentId: name.toLowerCase(), name, text, steps: [], ...o });
+
+test('an answer given while another agent was still working reaches it with the next message', () => {
+  // The Investigator (r2) answered between the Assistant's (r1) question and its answer.
+  const msgs = [you(), you({ id: 'm2', agentId: 'investigator', agentName: 'Investigator', runId: 'r2' }), ans('r2:1', 'r2', 'Investigator', 'Since Monday.'), ans('r1:1', 'r1', 'Assistant', 'The discount.'), you({ id: 'm3', text: 'And now?', state: 'queued', runId: '' })];
+  const p = chatPrompt({ item: item(), msg: msgs[4], chat: { msgs, heard: { r1: [] } }, run: run() });
+  assert.match(p.text, /Investigator: Since Monday\./);
+  assert.doesNotMatch(p.text, /The discount\./);
+  assert.deepEqual(p.heard, ['m2', 'r2:1']);
+  assert.equal(p.got, null);
+  assert.deepEqual(unheard({ msgs, heard: { r1: ['m2', 'r2:1'] } }, run(), 'm3'), [], 'told once');
+  assert.equal(unheard({ msgs }, run({ chat: false }), 'm3').length, 2, 'a to-do’s agent was told nothing yet');
+});
+
+test('a new agent gets the whole chat: a long one as a file, with the images in it', () => {
+  const long = 'word '.repeat(2000).trim(), pic = { id: 'p1', ext: 'png', w: 10, h: 10 };
+  const msgs = [you({ images: [pic] }), ans('r1:1', 'r1', 'Assistant', long), you({ id: 'm2', agentId: 'investigator', agentName: 'Investigator', text: '', images: [{ ...pic, id: 'p2', ext: 'jpg' }], about: { url: 'https://a.b/c', title: 'Cart', quote: 'Total 80' }, state: 'queued', runId: '' })];
+  const p = chatPrompt({ item: item(), msg: msgs[2], chat: { msgs } });
+  assert.match(p.text, /^Look at the image\.\n\n# The page I mean\n“Cart” https:\/\/a\.b\/c\nThe words I marked there:\n> Total 80/);
+  assert.match(p.text, /tabdesk-file:chat\.md/);
+  assert.ok(p.text.length < 8000);
+  assert.deepEqual(p.files.map(f => [f.name, !!f.show]), [['p2.jpg', true], ['p1.png', false], ['chat.md', false]]);
+  assert.ok(p.files[2].text.includes(long), 'nothing cut');
+  assert.match(p.files[2].text, /tabdesk-file:p1\.png/);
+  assert.deepEqual(p.got, { msgs: 2, images: 1, tabs: 0, todos: 0, again: false });
+  assert.equal(chatPrompt({ item: item(), msg: you({ id: 'm9' }), chat: { msgs: msgs.slice(0, 2) } }).got.again, true);
+});
+
+test('a new chat keeps the old one, and going back to it brings its agents along', () => {
+  const runs = [run(), run({ id: 'r2', chatId: 'b', created: 60 }), run({ id: 't1', chat: false, created: 150 })];
+  const a = { id: 'a', since: 0, msgs: [you(), ans('r1:1', 'r1', 'Assistant', 'Hi', { steps: [{ kind: 'tool', text: 'x' }] })] };
+  let s = switchChat({ now: a, old: [] }, '', 50);
+  assert.deepEqual([s.now.msgs.length, s.old.length, s.old[0].closed, s.old[0].msgs[1].steps.length], [0, 1, true, 0]);
+  assert.equal(switchChat(s, '', 55).old.length, 1, 'an empty chat isn’t kept');
+  s = { ...s, now: { ...s.now, id: 'b', msgs: [you({ id: 'm5', runId: 'r2' })] } };
+  assert.deepEqual(runsOfChat(s.now, item(), runs).map(r => r.id), ['r2', 't1']);
+  s = switchChat(s, 'a', 100);
+  assert.deepEqual([s.now.id, s.now.closed, s.now.reopened, s.old.map(c => c.id)], ['a', undefined, 100, ['b']]);
+  assert.deepEqual(runsOfChat(s.now, item(), runs).map(r => r.id), ['r1', 't1'], 'its own agents, and to-dos started from now on');
+  assert.deepEqual(runsOfChat(s.old[0], item(), runs).map(r => r.id), ['r2']);
+  assert.equal(sessionFor(s.now, item(), runs.slice(0, 2), 'assistant').id, 'r1');
+  assert.equal(switchChat(s, 'gone').now, s.now);
+});
+
+test('the history is found by any words said, with or without accents', () => {
+  const a = { id: 'a', msgs: [you({ text: 'Giá có **đúng** không?' }), ans('r1:1', 'r1', 'Assistant', 'The total is rounded once at the end.')] };
+  const b = { id: 'b', msgs: [you({ at: 90, text: 'Other' })] };
+  assert.deepEqual(findChats([a, b, { id: 'c', msgs: [] }]).map(c => c.id), ['b', 'a']);
+  assert.deepEqual(findChats([a, b], 'dung ROUNDED').map(c => c.id), ['a']);
+  assert.deepEqual(findChats([a, b], 'nothing'), []);
+  assert.deepEqual(chatLine(a), { id: 'a', title: 'Giá có đúng không?', snip: 'The total is rounded once at the end.', at: 10, who: ['Assistant'] });
+});
+
+test('a very long chat drops its oldest messages for good', () => {
+  const msgs = Array.from({ length: MAX_MSGS }, (_, i) => you({ id: `x${i}`, at: 100 + i, runId: 'r9' }));
+  const r = run({ answers: [answer(1, 'Old', { at: 50 }), answer(2, 'New', { at: 1000 })] });
+  const got = syncChat({ msgs: [you({ at: 40 }), ans('r1:1', 'r1', 'Assistant', 'Old', { at: 50 }), ...msgs] }, item(), [r], 2000);
+  assert.equal(got.msgs.length, MAX_MSGS);
+  assert.equal(got.msgs.at(-1).text, 'New');
+  assert.equal(syncChat(got, item(), [r], 2001), got);
 });
