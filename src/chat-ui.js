@@ -95,7 +95,7 @@ export function watching() {
 }
 
 const targetOf = (r, chat) => AG.agentList().find(a => a.id === pickedAgent.get(r.g.id)) || defaultAgent(chat, AG.agentList());
-const editOf = (r, chat, item, agent) => pickedEdit.get(r.g.id) ?? (agent ? defaultEdit(chat, agent.id, item && sessionFor(chat, item, AG.allRuns(), agent.id)) : false);
+const editOf = (r, chat, item, agent) => pickedEdit.get(r.g.id) ?? (agent ? defaultEdit(chat, agent, item && sessionFor(chat, item, AG.allRuns(), agent.id)) : false);
 
 /* ---------- drawing ---------- */
 
@@ -440,7 +440,7 @@ export function handleChatAction(a, el, e, r) {
       focus(id);
       return true;
     }
-    case 'ch-idea': sendMessage(r, el.textContent.trim(), { agent: target, edit: false }); return true;
+    case 'ch-idea': sendMessage(r, el.textContent.trim(), { agent: target, edit: editOf(r, chat, item, target) }); return true;
     case 'ch-next': reply(el.textContent.trim()); return true;
     case 'ch-fix': reply('Fix it.', true); return true;
     case 'ch-allow': reply('Yes, you may change files now. Go ahead.', true); return true;

@@ -48,8 +48,10 @@ test('what an agent may do follows the switch, and stays as it was for an agent 
   assert.equal(levelFor(you({ edit: true }), agents[0]), 'push');
   assert.equal(levelFor(you({ edit: true }), agents[1]), 'edit');
   assert.equal(levelFor(you({ keep: true }), agents[0], run({ level: 'push' })), 'push');
-  assert.equal(defaultEdit({ msgs: [you({ edit: true })] }, 'assistant', run()), true);
-  assert.equal(defaultEdit({ msgs: [] }, 'investigator', null), false);
+  assert.equal(defaultEdit({ msgs: [you({ edit: true })] }, agents[0], run()), true);
+  assert.equal(defaultEdit({ msgs: [you({ edit: false })] }, agents[0], null), false, 'as you left it');
+  assert.equal(defaultEdit({ msgs: [] }, agents[0], null), true, 'a new chat may change files');
+  assert.equal(defaultEdit({ msgs: [] }, agents[1], null), false, 'an agent set up as read only starts that way');
 });
 
 test('the chat goes on with its last agent, else the Assistant, in a session in the same folder', () => {

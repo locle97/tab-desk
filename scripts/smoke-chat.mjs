@@ -89,6 +89,7 @@ try {
   await row('Webhook retries').waitFor();
   await row('Webhook retries').locator('.b-name').click();
   await page.waitForSelector('.ch-empty button:has-text("#139")');
+  assert.match(await page.textContent('.ch-mode'), /Can change files/, 'a new chat may change files');
   await shot('empty');
   await page.click('.ch-empty button >> nth=0');
   await page.waitForSelector('#chMsg-x, .ch-compose .wk-ask-folder');
@@ -118,6 +119,8 @@ try {
   await page.waitForSelector('.ch-ctx:not(.high)');
   step('under the message box: how full the agent’s context is, and what the chat has cost; a nearly full one stands out');
 
+  await page.click('.ch-mode');
+  await page.waitForSelector('.ch-mode:not(.on)');
   await ask('Why is it slow? Look at the check');
   await page.waitForSelector('.ch-msg .ch-tools:has-text("so far")');
   await page.locator('.ch-field textarea').pressSequentially('and look at the pric');
@@ -168,7 +171,7 @@ try {
   let all = await runs();
   assert.equal(all.length, 1, 'one session for the whole talk');
   assert.equal(all[0].level, 'push');
-  assert.deepEqual((await chat()).filter(m => m.from === 'agent').map(m => m.level), ['read', 'read', 'read', 'read', 'push']);
+  assert.deepEqual((await chat()).filter(m => m.from === 'agent').map(m => m.level), ['push', 'read', 'read', 'read', 'push']);
   step('follow-up buttons, and Fix it, which lets it change files in the same session');
 
   /* Another agent joins with @, and knows what was said. */
@@ -255,6 +258,10 @@ try {
   await page.reload();
   await row('Webhook retries').locator('.b-name').click();
   await page.waitForSelector('.ch-empty');
+  // Two chats that may change files take turns in the folder; one that only looks works on beside the other.
+  assert.match(await page.textContent('.ch-mode'), /Can change files/, 'so may the next new chat');
+  await page.click('.ch-mode');
+  await page.waitForSelector('.ch-mode:not(.on)');
   await ask('sleep on a second topic');
   await page.waitForSelector('.ch-now');
   await page.click('.b-views [data-act=ch-history]');

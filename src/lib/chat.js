@@ -281,10 +281,13 @@ export function defaultAgent(chat, agents) {
   const last = [...(chat?.msgs || [])].reverse().find(m => agents.some(a => a.id === m.agentId));
   return agents.find(a => a.id === last?.agentId) || agents.find(a => a.id === ASSISTANT) || agents[0] || null;
 }
-/** May it change files? As in your last message to that agent; one you delegated to goes on with what it may do. */
-export function defaultEdit(chat, agentId, run) {
-  const last = [...(chat?.msgs || [])].reverse().find(m => m.from === 'you' && m.agentId === agentId);
-  return last && !last.todo && !last.keep ? !!last.edit : !!run && run.level !== 'read';
+/**
+ * May it change files? As in your last message to that agent; one you delegated to goes on with what it may do.
+ * To start with, yes, unless you set the agent up as read only.
+ */
+export function defaultEdit(chat, agent, run) {
+  const last = [...(chat?.msgs || [])].reverse().find(m => m.from === 'you' && m.agentId === agent.id);
+  return last && !last.todo && !last.keep ? !!last.edit : (run || agent).level !== 'read';
 }
 
 /** Up to three questions to start a chat, from the card's tabs. c: contextOfTabs(). */
