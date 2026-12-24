@@ -1,5 +1,5 @@
-// End-to-end smoke test for work items: to-dos you hand to agents with "@", the queue
-// (two cards at once, agents that edit taking turns in one folder), answering, checking and notes.
+// End-to-end smoke test for several cards at work: the team strip, "@" for an agent, two cards at once (agents that
+// edit taking turns in one folder), the folder, the agent guide and its memory, a rename, and to-dos from before.
 // Loads the extension in Chromium with the real Claude Code helper and a fake `claude`.
 // Run with: npm run smoke:work   (SHOTS_DIR=… saves screenshots)
 
@@ -80,100 +80,86 @@ try {
     }
   }, [PR, PR7]);
   const row = name => page.locator(`.b-row:has(.nm:text-is("${name}"))`);
-  const items = () => page.evaluate(() => chrome.storage.local.get('workItems').then(r => Object.values(r.workItems || {})));
+  const runs = () => page.evaluate(() => chrome.storage.local.get('agentRuns').then(r => r.agentRuns || []));
   // waitForFunction takes a promise for a yes, so storage is asked from here.
-  const until = async (what, fn, ms = 45000) => { for (const end = Date.now() + ms; ; await page.waitForTimeout(200)) { if (await page.evaluate(fn)) return; if (Date.now() > end) throw new Error(`Timed out: ${what}\n${JSON.stringify((await items()).map(i => i.todos.map(t => [t.text, t.agentName, t.state, t.error])))}`); } };
+  const until = async (what, fn, ms = 45000) => { for (const end = Date.now() + ms; ; await page.waitForTimeout(200)) { if (await page.evaluate(fn)) return; if (Date.now() > end) throw new Error(`Timed out: ${what}\n${JSON.stringify(await runs().then(l => l.map(r => [r.name, r.group, r.status, r.error])))}`); } };
   const shot = name => (SHOTS ? page.waitForTimeout(300).then(() => page.screenshot({ path: join(SHOTS, `${name}.png`) })) : null);
-  const add = async text => { await page.fill('.wk [data-wk=add]', ''); await page.locator('.wk [data-wk=add]').pressSequentially(text, { delay: 5 }); await page.keyboard.press('Enter'); };
-  const open = async name => { await row(name).locator('.b-name').click(); await page.click('.b-views [data-view=todos]'); };
+  const FIELD = '.ch-field textarea';
+  const ask = async text => { await page.fill(FIELD, ''); await page.locator(FIELD).pressSequentially(text, { delay: 5 }); await page.keyboard.press('Enter'); };
+  const to = async name => { await page.click('.ch-who'); await page.click(`.ch-menu button:has(b:text-is("${name}"))`); await page.waitForFunction(n => document.querySelector('.ch-who').textContent.includes(n), name); };
+  const may = async () => { if (!/Can change/.test(await page.textContent('.ch-mode'))) await page.click('.ch-mode'); await page.waitForSelector('.ch-mode.on'); };
+  const folder = async path => { await page.fill('.ch-compose [data-chf]', path); await page.keyboard.press('Enter'); };
+  const open = async name => { await row(name).locator('.b-name').click(); await page.waitForFunction(n => document.querySelector('.b-detail .nm')?.textContent === n, name); };
   await row('Webhook retries').waitFor();
   assert.equal(await page.locator('.wk-team .wk-agent').count(), 7);
   assert.match(await page.textContent('.wk-team'), /7 ready/);
   step('the team strip shows every agent, ready');
 
   await open('Webhook retries');
-  await page.locator('.wk [data-wk=add]').pressSequentially('Get the checks green @ci', { delay: 20 });
-  await page.waitForSelector('.wk-pick');
-  assert.match(await page.textContent('.wk-pick [aria-selected=true]'), /CI fixer/);
+  assert.deepEqual(await page.$$eval('.b-views [role=tab]', ns => ns.map(n => n.dataset.view)), ['chat', 'tabs']);
+  await page.locator(FIELD).pressSequentially('Get the checks green @ci', { delay: 20 });
+  await page.waitForSelector('.ch-menu [aria-selected=true]:has-text("CI fixer")');
   // A redraw while you type (a tab changed) keeps the words, the caret and the picker.
   await page.evaluate(() => chrome.tabGroups.query({ title: 'Saved cards' }).then(([g]) => chrome.tabGroups.update(g.id, { color: 'cyan' })));
   await page.waitForTimeout(600);
-  assert.equal(await page.inputValue('.wk [data-wk=add]'), 'Get the checks green @ci');
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.wk), 'add');
-  await page.waitForSelector('.wk-pick');
+  assert.equal(await page.inputValue(FIELD), 'Get the checks green @ci');
+  assert.equal(await page.evaluate(() => document.activeElement.matches('.ch-field textarea')), true);
+  await page.waitForSelector('.ch-menu');
   await shot('mention');
   await page.keyboard.press('Enter');
-  assert.equal(await page.inputValue('.wk [data-wk=add]'), 'Get the checks green @CI fixer ');
+  await page.waitForFunction(() => /CI fixer/.test(document.querySelector('.ch-who').textContent));
+  assert.equal((await page.inputValue(FIELD)).trim(), 'Get the checks green');
+  await may();
+  await page.focus(FIELD);
   await page.keyboard.press('Enter');
   step('typing @ picks an agent, and what you type survives a redraw');
 
-  await page.waitForSelector('.wk-ask-folder');
-  await page.fill('.wk [data-wk=folder]', repo);
-  await page.keyboard.press('Enter');
-  await page.waitForSelector('.wk-todo.st-run');
+  await page.waitForSelector('.ch-compose .wk-ask-folder');
+  await folder(repo);
+  await page.waitForSelector('.ch-now');
   step('with no folder known, the card asks once, then starts');
-
-  await page.locator('.wk [data-wk=add]').pressSequentially('Watch it until it can merge @PR babysitter');
-  await page.check('[data-wkafter]');
-  await page.click('.wk [data-act=wk-add]');
-  await page.waitForSelector('.wk-todo.st-wait:has-text("Waiting for CI fixer")');
-  await add('Tell Dana about the change');
-  await page.waitForFunction(() => document.querySelectorAll('.wk-todo').length === 3);
-  await shot('card-working');
 
   /* A second card at the same time, in the same folder: it takes its turn. */
   await open('Saved cards');
-  await page.waitForFunction(() => document.querySelector('.wk') && !document.querySelector('.wk-todo'));
-  await shot('empty-card');
-  await page.click('.wk-quick [data-agent=reproducer]');
-  await page.waitForSelector('.wk-ask-folder');
-  await page.fill('.wk [data-wk=folder]', repo);
-  await page.keyboard.press('Enter');
-  await page.waitForSelector('.wk-todo.st-wait:has-text("editing in the same folder")');
-  await add('Why was this built? @Investigator');
-  await page.waitForSelector('.wk-todo.st-run:has-text("Why was this built")');
+  await page.waitForSelector('.ch-empty');
+  await to('Reproducer');
+  await may();
+  await ask('Make the problem happen');
+  await page.waitForSelector('.ch-compose .wk-ask-folder');
+  await folder(repo);
+  await page.waitForSelector('.ch-under:has-text("Waiting for CI fixer, which is editing in the same folder")');
+  await to('Investigator');
+  await ask('Tell me who built this');
   await page.waitForSelector('.wk-agent.st-working:has-text("Investigator")');
   await shot('two-cards');
   if (SHOTS) { await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.waitForSelector('.b-detail', { state: 'detached' }); await shot('board'); await open('Saved cards'); }
   step('two cards at once: a reader starts right away, an editor in the same folder waits and says for whom');
 
-  await until('every agent to finish', () => chrome.storage.local.get('workItems').then(r => Object.values(r.workItems).flatMap(i => i.todos).filter(t => t.agentId).every(t => t.state === 'done')));
-  const all = await items();
-  const runs = await page.evaluate(() => chrome.storage.local.get('agentRuns').then(r => r.agentRuns));
-  assert.deepEqual(runs.map(r => r.name).sort(), ['CI fixer', 'Investigator', 'PR babysitter', 'Reproducer'], 'each to-do started once');
-  const promptOf = name => readFileSync(join(agentsDir, runs.find(r => r.name === name).id, 'prompt.txt'), 'utf8');
-  assert.match(promptOf('CI fixer'), /# Your to-do\nGet the checks green[\s\S]*“Webhook retries”[\s\S]*acme\/payments/);
-  assert.match(promptOf('PR babysitter'), /What teammates found[\s\S]*- CI fixer: Done\. Wrote notes\.txt/);
+  await until('every agent to finish', () => chrome.storage.local.get('agentRuns').then(r => r.agentRuns.length === 3 && r.agentRuns.every(x => x.status === 'done')));
+  const all = await runs();
+  assert.deepEqual(all.map(r => r.name).sort(), ['CI fixer', 'Investigator', 'Reproducer'], 'each started once');
+  const promptOf = name => readFileSync(join(agentsDir, all.find(r => r.name === name).id, 'prompt.txt'), 'utf8');
+  assert.match(promptOf('CI fixer'), /^Get the checks green[\s\S]*“Webhook retries”[\s\S]*acme\/payments/);
   assert.match(promptOf('Reproducer'), /acme\/web/);
-  step('the queue finished them all by itself; each agent got the tab and what teammates found');
+  step('the one that waited started by itself; each agent got its card’s tab');
 
-  assert.equal(all.find(i => i.name === 'Webhook retries').todos[2].state, 'open', 'yours is still yours');
-  await page.waitForFunction(() => /4 to check/.test(document.querySelector('.dash-count').textContent));
-  assert.match(await row('Webhook retries').locator('.wk-count').textContent(), /2\/3/);
   await open('Webhook retries');
-  await shot('to-check');
-  await page.locator('.wk-todo:has-text("Get the checks green") [data-act=wk-ok]').click();
-  await page.locator('.wk-todo:has-text("Tell Dana") [data-act=wk-tick]').click();
-  await page.waitForFunction(() => document.querySelectorAll('.wk-todo.st-done').length === 2);
-  await page.locator('.wk-todo:has-text("Watch it until") [data-act=wk-open]').click();
-  await page.waitForSelector('.wk-todo:has-text("Watch it until") .ag-run .ag-steps');
-  await shot('todo-open');
-  step('done to-dos wait for your check; Looks right, your own tick, and a click opens the work');
-
-  /* A question: orange border, answered on the to-do. */
-  await add('Please ask me something @Investigator');
-  await page.waitForSelector('.wk-todo.st-ask', { timeout: 30000 });
-  assert.equal(await page.locator('.b-row.cs-ask').count(), 1);
-  assert.match(await page.textContent('.wk-todo.st-ask .wk-said'), /STRIPE_TEST_KEY/);
-  await shot('question');
-  if (SHOTS) {
-    await page.emulateMedia({ colorScheme: 'dark' }); await shot('question-dark'); await page.emulateMedia({ colorScheme: 'light' });
-    await page.setViewportSize({ width: 1720, height: 1000 }); await shot('wide'); await page.setViewportSize({ width: 1280, height: 1000 });
-  }
-  await page.fill('.wk-todo.st-ask [data-wk=reply]', 'Use the one in 1Password');
+  await page.click('.b-views [data-view=tabs]');
+  assert.match(await page.textContent('.b-dfoot .wk-folder'), /Agents work in payments/);
+  await page.click('.b-dfoot [data-act=wk-refolder]');
+  await page.fill('.b-dfoot [data-wk=folder]', '/somewhere/else');
+  await shot('folder');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.b-dfoot .wk-folder');
+  await page.click('.b-dfoot [data-act=wk-refolder]');
+  await page.fill('.b-dfoot [data-wk=folder]', `${repo}/`);
   await page.keyboard.press('Enter');
-  await page.waitForSelector('.wk-todo.st-check:has-text("Please ask me")', { timeout: 30000 });
-  step('a question turns the border orange and is answered on the to-do');
+  await until('the new folder', () => chrome.storage.local.get('workItems').then(r => Object.values(r.workItems).some(i => i.folder.endsWith('/'))));
+  await page.click('.b-dfoot [data-act=wk-refolder]');
+  await page.fill('.b-dfoot [data-wk=folder]', repo);
+  await page.click('.b-dfoot [data-act=wk-folder]');
+  await page.waitForSelector('.b-dfoot .wk-folder');
+  step('the folder can be changed on the card');
 
   /* The guide: your instructions, what tabs are for, a project's context and memory reach the agent; what it learns comes back. */
   await page.click('.b-dfoot [data-act=wk-guide]');
@@ -212,9 +198,10 @@ try {
   await page.click('[data-m=ok]');
   await page.click('.b-views [data-view=tabs]');
   await page.waitForSelector('.b-detail .b-about:has-text("Code review")');
-  await page.click('.b-views [data-view=todos]');
-  await add('Please learn how to test, see https://grafana.acme.dev/d/1. @Investigator');
-  await page.waitForSelector('.wk-todo.st-check:has-text("Please learn")', { timeout: 30000 });
+  await page.click('.b-views [data-view=chat]');
+  await to('Investigator');
+  await ask('Please learn how to test, see https://grafana.acme.dev/d/1.');
+  await page.waitForSelector('.ch-learned:has-text("Start Docker")', { timeout: 30000 });
   const learner = await page.evaluate(() => chrome.storage.local.get('agentRuns').then(r => r.agentRuns.find(x => /Please learn/.test(x.task)).id));
   const sys = readFileSync(join(agentsDir, learner, 'system.txt'), 'utf8'), task = readFileSync(join(agentsDir, learner, 'prompt.txt'), 'utf8');
   assert.doesNotMatch(sys, /^\/\//m, 'your notes stay yours');
@@ -222,9 +209,8 @@ try {
   assert.match(task, /acme\/payments: https:\/\/github\.com\/acme\/payments\/pull\/139.*What it’s for: Code review/);
   assert.match(task, /A link in the task: https:\/\/grafana\.acme\.dev\/d\/1\. What it’s for: Production metrics/);
   await until('the memory', () => chrome.storage.local.get('agentMemory').then(r => Object.values(r.agentMemory)[0].length === 2));
-  await page.click('.wk-todo:has-text("Please learn") [data-act=wk-open]');
-  await page.waitForSelector('.ag-out:has-text("Remembered for next time"):has-text("Start Docker")');
   await shot('learned');
+  await page.click('.b-views [data-view=tabs]');
   await page.click('.b-dfoot [data-act=wk-guide]');
   await page.waitForFunction(() => document.querySelectorAll('.gd-mem li').length === 2);
   assert.deepEqual(await page.$$eval('.gd-mem li', ns => ns.map(n => `${n.querySelector('input').value}|${n.querySelector('span').textContent}`)), ['Start Docker before npm test, or 12 tests fail.|Investigator', 'The e2e suite needs Node 22.|You'], 'a secret isn’t kept');
@@ -232,26 +218,26 @@ try {
   await page.click('.gd-mem li:last-child button');
   await page.click('[data-m=ok]');
   await until('the forgotten note to go', () => chrome.storage.local.get('agentMemory').then(r => Object.values(r.agentMemory)[0].length === 1));
-  await page.click('.wk-todo:has-text("Please learn") [data-act=wk-remove]');
   step('the agent guide reaches the agent: instructions, what tabs are for, context and memory; it adds what it learns, and you can forget it');
 
-  /* Stop, edit, remove; a rename keeps everything. */
-  await add('sleep @Investigator');
-  await page.click('.wk-todo.st-run:has-text("sleep") [data-act=wk-open]');
-  await page.click('.wk-todo.st-run [data-act=wk-stop]');
-  await page.waitForSelector('.wk-todo.st-fail:has-text("sleep")', { timeout: 20000 });
-  await page.click('.wk-todo.st-fail [data-act=wk-edit]');
-  await page.fill('[data-wk=edit]', 'Write the changelog');
-  await page.keyboard.press('Enter');
-  await page.waitForSelector('.wk-todo.st-mine:has-text("Write the changelog")');
-  if (!(await page.isVisible('.wk-todo.st-mine [data-act=wk-remove]'))) await page.click('.wk-todo.st-mine [data-act=wk-open]');
-  await page.click('.wk-todo.st-mine [data-act=wk-remove]');
-  await page.waitForFunction(() => !/Write the changelog/.test(document.querySelector('.wk-list').textContent));
+  /* A rename keeps everything. To-dos from before the chat go away; their agents' work moves to the chat. */
   await page.evaluate(() => chrome.tabGroups.query({ title: 'Webhook retries' }).then(([g]) => chrome.tabGroups.update(g.id, { title: 'Webhooks v2' })));
   await row('Webhooks v2').waitFor();
-  await until('the rename to reach the to-dos', () => chrome.storage.local.get(['workItems', 'agentRuns']).then(r => Object.values(r.workItems).some(i => i.name === 'Webhooks v2') && !r.agentRuns.some(x => x.group === 'Webhook retries')));
-  assert.equal(await page.locator('.wk-todo').count(), 4);
-  step('stop, edit and remove a to-do; renaming the group keeps its to-dos and runs');
+  await until('the rename to reach the runs', () => chrome.storage.local.get(['workItems', 'agentRuns']).then(r => Object.values(r.workItems).some(i => i.name === 'Webhooks v2') && !r.agentRuns.some(x => x.group === 'Webhook retries')));
+  await page.click('.b-views [data-view=chat]');
+  assert.ok(await page.locator('.ch-msg').count() >= 2);
+  await page.evaluate(async () => {
+    const { workItems, agentRuns } = await chrome.storage.local.get(['workItems', 'agentRuns']);
+    const i = Object.values(workItems).find(x => x.name === 'Webhooks v2');
+    const old = { ...agentRuns[0], id: 'old-run', name: 'Deployer', agentId: 'deployer', group: i.name, task: 'Deploy it', result: 'Deployed from a to-do.', itemId: undefined, chat: undefined, chatId: undefined, answers: undefined, resolvedAt: undefined, seen: false, created: Date.now(), endedAt: Date.now() };
+    i.todos = [{ id: 't1', text: 'Deploy it', agentId: 'deployer', agentName: 'Deployer', state: 'done', runId: 'old-run' }, { id: 't2', text: 'Later', agentId: 'ci-fixer', agentName: 'CI fixer', state: 'queued', folder: i.folder }];
+    await chrome.storage.local.set({ workItems, agentRuns: [old, ...agentRuns] });
+  });
+  await page.waitForSelector('.ch-msg:has-text("Deployed from a to-do.")');
+  await until('the to-dos to retire', () => chrome.storage.local.get('workItems').then(r => Object.values(r.workItems).every(i => !i.todos) && Object.values(r.workItems).some(i => i.oldTodos?.length === 2)));
+  await page.waitForTimeout(1500);
+  assert.equal((await runs()).filter(r => ['starting', 'running'].includes(r.status)).length, 0, 'a to-do that waited doesn’t start');
+  step('renaming the group keeps its chat; to-dos from before retire, and their agents’ work shows in the chat');
 
   assert.deepEqual(errors, []);
   step('no page errors');

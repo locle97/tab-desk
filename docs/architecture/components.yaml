@@ -23,7 +23,7 @@ components:
   - name: agents
     label: comp:agents
     paths: ["src/agents-ui.js", "src/lib/agents.js", "src/lib/agent-runs.js", "src/work-ui.js", "src/lib/work.js", "src/lib/work-run.js", "src/guide-ui.js", "src/lib/guide.js", "src/lib/guide-store.js", "src/chat-ui.js", "src/lib/chat.js", "src/lib/chat-run.js", "src/lib/chat-menu.js", "src/lib/images.js", "src/lib/markdown.js"]
-    purpose: A card's chat and to-dos, and delegating them to local Claude Code agents.
+    purpose: A card's chat with local Claude Code agents, and delegating tasks to them.
   - name: native-host
     label: comp:native-host
     paths: ["native-host/**"]

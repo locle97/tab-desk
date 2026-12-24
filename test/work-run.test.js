@@ -9,7 +9,6 @@ const area = name => ({
 });
 let groups = [], tabs = [];
 const started = [];
-let failStart = '';
 globalThis.chrome = {
   storage: { local: area('local'), session: area('session'), sync: area('local') },
   tabGroups: { query: async () => groups },
@@ -23,87 +22,63 @@ globalThis.chrome = {
       return {
         disconnect() {}, onDisconnect: { addListener() {} }, onMessage: { addListener: f => { heard = f; } },
         postMessage: msg => {
-          if (msg.type === 'agent-start' && !failStart) started.push(msg.run);
+          if (msg.type === 'agent-start') started.push(msg.run);
           const run = { id: msg.run?.id, status: 'running', cwd: msg.run?.folder, steps: [] };
-          setTimeout(() => heard(failStart ? { ok: false, message: failStart } : { ok: true, run }), 2);
+          setTimeout(() => heard({ ok: true, run }), 2);
         },
       };
     },
   },
 };
 const WR = await import('../src/lib/work-run.js');
-const { cleanAgents } = await import('../src/lib/agents.js');
-const team = cleanAgents(null);
-const ci = team.find(a => a.id === 'ci-fixer'), inv = team.find(a => a.id === 'investigator');
-const reset = () => { store.local = {}; store.session = {}; started.length = 0; failStart = ''; groups = [{ id: 1, title: 'Checkout' }, { id: 2, title: 'Billing' }]; tabs = [{ id: 11, groupId: 1, url: 'https://github.com/acme/web/pull/7', title: 'PR 7' }]; };
+const reset = () => { store.local = {}; store.session = {}; started.length = 0; groups = [{ id: 1, title: 'Checkout' }, { id: 2, title: 'Billing' }]; tabs = []; };
 const A = { id: 1, name: 'Checkout' }, B = { id: 2, name: 'Billing' };
 const item = name => Object.values(store.local.workItems || {}).find(i => i.name === name);
-const states = name => item(name).todos.map(t => t.state);
-const finish = (n, result, status = 'done') => { store.local.agentRuns = store.local.agentRuns.map(r => (r.id === started[n].id ? { ...r, status, result, endedAt: Date.now() } : r)); };
 
-test('two cards at once: the queue starts one editing agent per folder, then the next, with its tab and notes', async () => {
+test('each card has one item, also when asked for at once, and keeps its folder', async () => {
   reset();
-  await Promise.all([WR.addTodo(A, { text: 'Get it green', agent: ci, folder: '/code/web' }), WR.addTodo(A, { text: 'Pick wording' })]);
-  await WR.addTodo(A, { agent: inv, start: 'after', folder: '/code/web' });
-  await WR.addTodo(B, { text: 'Fix billing', agent: ci, folder: '/code/web' });
-  assert.equal(item('Checkout').todos.length, 3, 'nothing lost when written at once');
-  await Promise.all([WR.pump(), WR.pump(), WR.pump()]);
-  assert.equal(started.length, 1);
-  assert.match(started[0].task, /Get it green[\s\S]*“Checkout”[\s\S]*acme\/web/);
-  assert.match(started[0].system, /NOTE FOR THE TEAM/);
-  assert.deepEqual([...states('Checkout'), ...states('Billing')], ['working', 'open', 'queued', 'queued']);
-  finish(0, 'Green.\nNOTE FOR THE TEAM: use the fake clock');
-  await WR.pump();
-  assert.deepEqual([...states('Checkout'), ...states('Billing')], ['done', 'open', 'queued', 'working'], 'the next one in the folder starts; “after” waits for your own to-do');
-  await WR.tickTodo(A, item('Checkout').todos[1].id, true);
-  await WR.pump();
-  assert.equal(started.length, 3);
-  assert.match(started[2].task, /CI fixer: use the fake clock/);
-  assert.match(started[2].task, /pull/i, 'a to-do without words is about the card’s tab');
+  const [a, b, c] = await Promise.all([WR.itemFor(A), WR.itemFor(A), WR.itemFor(B)]);
+  assert.equal(a.id, b.id);
+  assert.notEqual(a.id, c.id);
+  await WR.setFolder(A, ' /code/web ');
+  assert.deepEqual([item('Checkout').folder, (await WR.itemFor(A)).folder, Object.keys(store.local.workItems).length], ['/code/web', '/code/web', 2]);
 });
 
-test('a start that fails says why, and can be started again', async () => {
+test('a renamed group keeps its item, stage and runs; after a restart the item is found by name', async () => {
   reset();
-  await WR.addTodo(A, { text: 'x', agent: ci });
-  await WR.pump();
-  assert.match(item('Checkout').todos[0].error, /folder/);
-  failStart = 'That folder isn’t there.';
-  await WR.queueTodo(A, item('Checkout').todos[0].id, { folder: '/nope' });
-  await WR.pump();
-  assert.deepEqual([states('Checkout')[0], item('Checkout').todos[0].error], ['failed', 'That folder isn’t there.']);
-  await WR.addTodo(A, { text: 'y', agent: { id: 'gone', name: 'Gone' }, folder: '/x' });
-  await WR.pump();
-  assert.match(item('Checkout').todos[1].error, /isn’t on your team/);
-});
-
-test('a renamed group keeps its to-dos, stage and runs; after a restart the item is found by name', async () => {
-  reset();
-  await WR.addTodo(A, { text: 'x', agent: ci, folder: '/w' });
+  const { id } = await WR.itemFor(A);
   store.local.boardGroups = { Checkout: { stage: 'review', placed: true } };
+  store.local.agentRuns = [{ id: 'r1', group: 'Checkout', groupId: 1, itemId: id, status: 'running' }];
   await WR.pump();
   groups[0].title = 'Checkout v2';
   await WR.groupRenamed(groups[0]);
-  assert.equal(states('Checkout v2')[0], 'working');
+  assert.equal(item('Checkout v2').id, id);
   assert.equal(store.local.agentRuns[0].group, 'Checkout v2');
   assert.equal(store.local.boardGroups['Checkout v2'].stage, 'review');
   store.session = {};
   groups = [{ id: 77, title: 'Checkout v2' }];
   await WR.pump();
-  assert.deepEqual(store.session.workLinks, { 77: item('Checkout v2').id });
+  assert.deepEqual(store.session.workLinks, { 77: id });
 });
 
-test('a run you delegated shows as a to-do; ticking, rewriting and removing', async () => {
+test('to-dos from before retire: nothing starts, their runs go to the card, the words are kept', async () => {
   reset();
-  await WR.addRunTodo(A, { id: 'r9', agentId: ci.id, name: ci.name, folder: '/w' }, 'Fix it');
-  await WR.addRunTodo(A, { id: 'r9', agentId: ci.id, name: ci.name, folder: '/w' }, 'Fix it');
-  assert.equal(item('Checkout').todos.length, 1);
-  const id = item('Checkout').todos[0].id;
-  await WR.tickTodo(A, id, true); await WR.removeTodo(A, id);
-  assert.deepEqual(states('Checkout'), ['working'], 'a working to-do is stopped first');
-  await WR.addTodo(A, { text: 'mine' });
-  const mine = item('Checkout').todos[1].id;
-  await WR.rewriteTodo(A, mine, { text: 'theirs', agent: inv });
-  assert.equal(item('Checkout').todos[1].agentName, 'Investigator');
-  await WR.removeTodo(A, mine);
-  assert.equal(item('Checkout').todos.length, 1);
+  const todos = [
+    { id: 't1', text: 'Get it green', agentId: 'ci-fixer', state: 'done', checked: true, runId: 'r1' },
+    { id: 't2', text: 'Find out why', agentId: 'investigator', state: 'working', runId: 'r2' },
+    { id: 't3', text: 'Next', agentId: 'ci-fixer', state: 'queued', folder: '/code/web' },
+    { id: 't4', text: 'Mine', agentId: '', state: 'open' }];
+  store.local.workItems = { i1: { id: 'i1', name: 'Checkout', folder: '/code/web', todos, notes: [{ who: 'CI fixer', text: 'x' }], updated: Date.now() }, i2: { id: 'i2', name: 'Billing', folder: '', todos: [], notes: [], updated: Date.now() } };
+  store.local.agentRuns = [{ id: 'r1', group: 'Checkout', todoId: 't1', status: 'done', endedAt: 5 }, { id: 'r2', group: 'Checkout', todoId: 't2', status: 'running' }, { id: 'r3', group: 'Billing', status: 'done', endedAt: 5 }];
+  await Promise.all([WR.pump(), WR.pump()]);
+  assert.equal(started.length, 0);
+  const [r1, r2, r3] = store.local.agentRuns;
+  assert.deepEqual([r1.itemId, r1.resolvedAt > 5, r2.itemId, r2.resolvedAt], ['i1', true, 'i1', undefined], 'one you had checked stays off the card');
+  assert.equal(r3.itemId, undefined);
+  const { i1, i2 } = store.local.workItems;
+  assert.deepEqual([i1.oldTodos, 'todos' in i1, 'notes' in i1, i1.folder], [todos, false, false, '/code/web']);
+  assert.deepEqual(['todos' in i2, 'oldTodos' in i2], [false, false]);
+  const before = structuredClone(store.local);
+  await WR.pump();
+  assert.deepEqual(store.local, before, 'only once');
 });

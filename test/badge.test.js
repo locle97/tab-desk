@@ -127,3 +127,9 @@ test('openNextNeedsYou: opens the older card, or says nothing waits', async () =
   assert.deepEqual(opened, ['group=3']);
   assert.deepEqual(said, ['Nothing needs you']);
 });
+
+test('a resolved run doesn’t count, until its agent has worked again', () => {
+  const r = { group: 'A', status: 'needs_you', endedAt: 5, resolvedAt: 9 };
+  assert.equal(countFromStorage([], [r]), 0);
+  assert.equal(countFromStorage([], [{ ...r, endedAt: 12 }]), 1);
+});

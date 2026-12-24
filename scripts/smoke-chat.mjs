@@ -1,5 +1,5 @@
 // End-to-end smoke test for a card's chat: asking, live steps, a message sent while it works, a formatted
-// answer, "Fix it", "@" for another agent that knows what was said, a question, Stop, to-dos and the full page.
+// answer, "Fix it", "@" for another agent that knows what was said, a question, Stop and the full page.
 // Loads the extension in Chromium with the real Claude Code helper and a fake `claude`.
 // Run with: npm run smoke:chat   (SHOTS_DIR=… saves screenshots)
 
@@ -80,9 +80,8 @@ try {
     }
   }, [PR, PR7]);
   const row = name => page.locator(`.b-row:has(.nm:text-is("${name}"))`);
-  const items = () => page.evaluate(() => chrome.storage.local.get('workItems').then(r => Object.values(r.workItems || {})));
   // waitForFunction takes a promise for a yes, so storage is asked from here.
-  const until = async (what, fn, ms = 45000) => { for (const end = Date.now() + ms; ; await page.waitForTimeout(200)) { if (await page.evaluate(fn)) return; if (Date.now() > end) throw new Error(`Timed out: ${what}\n${JSON.stringify((await items()).map(i => i.todos.map(t => [t.text, t.agentName, t.state, t.error])))}`); } };
+  const until = async (what, fn, ms = 45000) => { for (const end = Date.now() + ms; ; await page.waitForTimeout(200)) { if (await page.evaluate(fn)) return; if (Date.now() > end) throw new Error(`Timed out: ${what}\n${JSON.stringify((await chat()).map(m => [m.from, m.text?.slice(0, 80), m.state, m.error]))}`); } };
   const shot = name => (SHOTS ? page.waitForTimeout(300).then(() => page.screenshot({ path: join(SHOTS, `${name}.png`) })) : null);
   const chat = () => page.evaluate(() => chrome.storage.local.get('cardChats').then(r => Object.values(r.cardChats || {})[0]?.msgs || []));
   const ask = async text => { await page.fill('.ch-field textarea', ''); await page.locator('.ch-field textarea').pressSequentially(text, { delay: 5 }); await page.keyboard.press('Enter'); };
@@ -107,6 +106,8 @@ try {
   await page.waitForSelector('.ch-msg .ch-tools:has-text("so far")');
   await page.locator('.ch-field textarea').pressSequentially('and look at the pric');
   await page.waitForSelector('.ch-send:not(.stop)');
+  await page.waitForFunction(() => /^(?:Reading|Searching|Running|Editing|Checking)/.test(document.querySelector('.ch-now b')?.textContent || ''));
+  assert.match(await row('Webhook retries').locator('.wk-line1 .ag-chip').textContent(), /(?:Reading|Searching|Running|Editing|Checking) /, 'the card says what the agent is doing');
   await shot('working');
   await page.waitForTimeout(1500);
   assert.equal(await page.inputValue('.ch-field textarea'), 'and look at the pric', 'what you type survives the live steps');
@@ -118,7 +119,7 @@ try {
   await idle(2);
   assert.equal(await page.locator('.ch-you').count(), 3);
   assert.equal(await page.locator('.ch-msg').count(), 2, 'one answer to both messages');
-  const md = page.locator('.ch-msg:last-child .md');
+  const md = page.locator('.ch-msg:last-of-type .md');
   assert.deepEqual(await md.evaluate(n => ['h4', 'table', 'ol ul', '.ln.add', '.ln.del', '.hl-s', 'blockquote', 'a[href$="/issues/139"]', 'a[href*="/actions/runs/88231"]'].map(q => !!n.querySelector(q))), Array(9).fill(true));
   assert.doesNotMatch(await page.textContent('.ch-log'), /ASK NEXT|```|\*\*/);
   assert.equal(await page.evaluate(() => { const n = document.querySelector('.b-detail'); return n.scrollWidth <= n.clientWidth && [...n.querySelectorAll('.ch-in, .ch-body, .md')].every(x => x.scrollWidth <= x.clientWidth + 1); }), true, 'wide content scrolls in its own box');
@@ -129,10 +130,10 @@ try {
   step('steps show live, a message sent meanwhile joins the answer, and the answer is formatted');
 
   /* Marking text survives; the steps and Copy work. */
-  await page.click('.ch-msg:last-child [data-act=ch-steps]');
-  await page.waitForSelector('.ch-msg:last-child .ch-steps li:has-text("Ran gh run view")');
-  await page.click('.ch-msg:last-child [data-act=ch-steps]');
-  await page.evaluate(() => { const p = document.querySelector('.ch-msg:last-child .md p'); getSelection().selectAllChildren(p); return chrome.storage.local.set({ boardGroups: {} }); });
+  await page.click('.ch-msg:last-of-type [data-act=ch-steps]');
+  await page.waitForSelector('.ch-msg:last-of-type .ch-steps li:has-text("Ran gh run view")');
+  await page.click('.ch-msg:last-of-type [data-act=ch-steps]');
+  await page.evaluate(() => { const p = document.querySelector('.ch-msg:last-of-type .md p'); getSelection().selectAllChildren(p); return chrome.storage.local.set({ boardGroups: {} }); });
   await page.waitForTimeout(500);
   assert.match(await page.evaluate(() => String(getSelection())), /real bug/);
   await page.evaluate(() => getSelection().removeAllRanges());
@@ -140,8 +141,6 @@ try {
   assert.deepEqual(await page.$$eval('.ch-acts button', ns => ns.map(n => n.textContent)), ['Fix it', 'Does it only happen with two codes?', 'When did this start?']);
   await page.click('.ch-acts button:has-text("two codes")');
   await idle(3);
-  await page.click('.ch-msg:nth-last-child(1) [data-act=ch-todo]');
-  await page.waitForSelector('.b-views [data-view=todos]:has-text("1")');
 
   /* "Fix it" lets it change files; "Look only" was kept until then. */
   await ask('why again');
@@ -154,7 +153,7 @@ try {
   assert.equal(all.length, 1, 'one session for the whole talk');
   assert.equal(all[0].level, 'push');
   assert.deepEqual((await chat()).filter(m => m.from === 'agent').map(m => m.level), ['read', 'read', 'read', 'read', 'push']);
-  step('follow-up buttons, Make it a to-do, and Fix it, which lets it change files in the same session');
+  step('follow-up buttons, and Fix it, which lets it change files in the same session');
 
   /* Another agent joins with @, and knows what was said. */
   await page.locator('.ch-field textarea').pressSequentially('@inv');
@@ -165,7 +164,7 @@ try {
   assert.match(await page.textContent('.ch-mode'), /Look only/);
   await page.keyboard.type('please ask me something');
   await page.keyboard.press('Enter');
-  await page.waitForSelector('.ch-msg:last-child .ch-box.ask', { timeout: 30000 });
+  await page.waitForSelector('.ch-msg:last-of-type .ch-box.ask', { timeout: 30000 });
   all = await runs();
   const inv = all.find(r => r.name === 'Investigator');
   assert.match(readFileSync(join(agentsDir, inv.id, 'prompt.txt'), 'utf8'), /please ask me something[\s\S]*Webhook retries[\s\S]*acme\/payments[\s\S]*# Said in this chat so far[\s\S]*Assistant: [\s\S]*real bug/);
@@ -190,25 +189,14 @@ try {
   await page.waitForSelector('.ch-box:has-text("Stopped by you")', { timeout: 20000 });
   await page.waitForSelector('.ch-acts button:has-text("Continue")');
 
-  /* The to-dos and the whole page. */
-  await page.click('[data-view=todos]');
-  await shot('todos');
-  await page.click('.wk-todo [data-act=wk-chat]');
-  await page.waitForFunction(() => document.querySelector('.ch-field textarea').value.length > 5 && document.activeElement.matches('.ch-field textarea'));
-  await page.fill('.ch-field textarea', '');
-  await page.click('[data-view=todos]');
-  await page.locator('.wk [data-wk=add]').pressSequentially('why was it built @Investigator ');
-  await page.keyboard.press('Enter');
-  await page.waitForSelector('.wk-todo.st-check', { timeout: 40000 });
-  await page.click('[data-view=chat]');
-  await page.waitForSelector('.ch-task:has-text("why was it built")');
+  /* The whole page. */
   await page.click('[data-act=b-full]');
-  await page.waitForSelector('.b-detail.full .p-todos .wk-todo');
+  await page.waitForSelector('.b-detail.full .p-tabs .b-tabrow');
   await shot('full');
   if (SHOTS) { await page.emulateMedia({ colorScheme: 'dark' }); await shot('full-dark'); await page.emulateMedia({ colorScheme: 'light' }); }
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('.b-detail.full'));
-  step('stop, a to-do taken to the chat, an agent’s to-do shown in the chat, and the full page');
+  step('stop, and the full page with the tabs beside the chat');
 
   /* New lines and images. */
   const field = page.locator('.ch-field textarea');
@@ -238,7 +226,7 @@ try {
   await page.keyboard.press('Enter');
   await idle(count + 1);
   await page.waitForFunction(() => { const i = [...document.querySelectorAll('.ch-you .ch-pic img')].at(-1); return i?.complete && i.naturalWidth === 2000; });
-  assert.match(await page.textContent('.ch-msg:last-child .md'), /look at \(1 image: image\/png\)/);
+  assert.match(await page.textContent('.ch-msg:last-of-type .md'), /look at \(1 image: image\/png\)/);
   assert.equal(await page.locator('.ch-thumbs').count(), 0);
   assert.ok(await page.locator('.ch-log').evaluate(n => n.scrollHeight - n.scrollTop - n.clientHeight) < 4, 'the chat stays at its end');
   await shot('image-sent');
@@ -283,6 +271,45 @@ try {
   await page.click('.b-views [data-act=ch-new]');
   await page.waitForSelector('.ch-empty');
   step('New chat keeps the old one; History finds it, opens it and goes on in the same session');
+
+  /* Resolve: from the chat, from the card, and what takes it back. */
+  const card = row('Webhook retries'), badge = () => ctx.serviceWorkers()[0].evaluate(() => chrome.action.getBadgeText({}));
+  await ask('@Assistant is it done?');
+  await page.waitForSelector('.ch-now');
+  assert.equal(await page.locator('[data-act=ch-resolve]').count(), 0, 'not while an agent works');
+  await idle(1);
+  await page.waitForSelector('.ch-done [data-act=ch-resolve]');
+  await card.locator('.wk-resolve').waitFor();
+  await shot('resolve');
+  await page.click('.ch-done [data-act=ch-resolve]');
+  await page.waitForSelector('.ch-empty');
+  await card.locator('.wk-line1 button').first().waitFor({ state: 'detached' });
+  assert.doesNotMatch(await card.getAttribute('class'), / cs-/);
+  await page.click('.toast [data-undo]');
+  await card.locator('.wk-resolve').waitFor();
+  await page.waitForSelector('.ch-you:has-text("is it done?")');
+  await page.click('.b-detail [data-act=b-close]');
+  await page.waitForFunction(() => !document.querySelector('.b-detail'));
+  await shot('resolve-card');
+  await card.locator('.wk-resolve').click();
+  await card.locator('.wk-line1 button').first().waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.b-detail').count(), 0, 'the card stays closed');
+  assert.equal(await badge(), '');
+  await shot('resolved');
+  await card.locator('.b-name').click();
+  await page.click('.b-views [data-act=ch-history]');
+  await page.waitForSelector('.ch-line:has-text("is it done?") .ch-ok');
+  await shot('history-resolved');
+  await page.click('.ch-line:has-text("is it done?") [data-act=ch-open]');
+  await page.waitForSelector('.ch-old:has-text("You resolved this chat")');
+  await ask('and now?');
+  await page.waitForSelector('.ch-now');
+  assert.equal(await page.locator('.ch-old').count(), 0);
+  await idle(2);
+  await card.locator('.wk-resolve').waitFor();
+  await page.click('.b-views [data-act=ch-new]');
+  await card.locator('.wk-line1 button').first().waitFor({ state: 'detached' });
+  step('Resolve clears the card and keeps the chat under History, Undo brings it back, and writing in it opens it again');
 
   const panel = await ctx.newPage();
   panel.on('pageerror', e => errors.push(e.message));

@@ -58,7 +58,18 @@ test('the instructions start as the default; older ones move into its rules sect
   assert.deepEqual(cleanGuide(old), old, 'only once');
   assert.equal(cleanGuide({ v: 2, instructions: ' ' }).instructions, '');
   assert.equal(spoken('A\n  // note\nsee https://x.dev // y\n//z'), 'A\nsee https://x.dev // y');
-  assert.deepEqual(missingSignals('// NOT DONE:\nNEEDS YOU: REMEMBER: NOTE FOR THE TEAM:').map(s => s.word), ['NOT DONE:']);
+  // The default saved untouched when cards had to-dos becomes today's; one you changed stays.
+  const was = DEFAULT_INSTRUCTIONS.replace(/# Working with other agents\n[\s\S]*?\n\n?(?=# )/, `# Working with other agents
+// A card can have several to-dos, each with its own agent.
+- When your task is one to-do on a card, do only that one. The others belong to other agents or to me.
+- Use what teammates found. Don't repeat work they have already proven.
+- If teammates need to know something you found, add a line that starts with "NOTE FOR THE TEAM:".
+
+`).replace('unfinished work can', 'an unfinished to-do can');
+  assert.notEqual(was, DEFAULT_INSTRUCTIONS);
+  assert.equal(cleanGuide({ v: 2, instructions: was }).instructions, DEFAULT_INSTRUCTIONS);
+  assert.equal(cleanGuide({ v: 2, instructions: `${was} Mine.` }).instructions, `${was} Mine.`);
+  assert.deepEqual(missingSignals('// NOT DONE:\nNEEDS YOU: REMEMBER:').map(s => s.word), ['NOT DONE:']);
 });
 
 test('the system prompt is only the guide and the agent’s own instructions; memory keeps to its room', () => {

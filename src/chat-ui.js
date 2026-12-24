@@ -3,7 +3,7 @@
 // History lists the card's earlier chats.
 // Rules: lib/chat.js. Storage: lib/chat-run.js. The background page sends the messages.
 
-import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, findChats, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, starters, todoText } from './lib/chat.js';
+import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, findChats, chatResolved, canResolve, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, starters } from './lib/chat.js';
 import * as CR from './lib/chat-run.js';
 import * as IM from './lib/images.js';
 import * as WR from './lib/work-run.js';
@@ -11,8 +11,8 @@ import * as AR from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
 import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
-import { LIVE, LEVELS, MAX_MESSAGE, money } from './lib/agents.js';
-import { parseTodo, mentionAt, matchAgents } from './lib/work.js';
+import { LIVE, LEVELS, MAX_MESSAGE, money, doingOf, doingDetail } from './lib/agents.js';
+import { parseMention, mentionAt, matchAgents } from './lib/work.js';
 import { markdown, plain } from './lib/markdown.js';
 import { prKey } from './lib/pr.js';
 
@@ -36,6 +36,7 @@ const ICO = {
   send: SVG('<path d="M12 19V5M6 11l6-6 6 6"/>', 2.2), stop: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg>', down: SVG('<path d="m7 10 5 5 5-5"/>'),
   clock: SVG('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'), find: SVG('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>'), x: SVG('<path d="m6 6 12 12M18 6 6 18"/>', 2.4),
   img: SVG('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m5 17.5 5-4.5 3 2.5 3-3 4 4"/>'), page: SVG('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c3 3 3 14 0 17M12 3.5c-3 3-3 14 0 17"/>', 1.5),
+  ok: SVG('<path d="m5 12.5 4.5 4.5L19 7.5"/>', 2.2),
   eye: SVG('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>'), pen: SVG('<path d="M4 20l1-4L16.5 4.5l3 3L8 19z"/>'),
 };
 
@@ -117,7 +118,7 @@ export function chatHtml(r) {
   const isWaiting = m => m.from === 'you' && ['queued', 'sending', 'failed'].includes(m.state);
   const at = chat.msgs.findIndex(isWaiting), cut = at < 0 ? chat.msgs.length : at;
   const said = chat.msgs.slice(0, cut), rest = chat.msgs.slice(cut);
-  const waitOf = m => (m.state === 'queued' ? chatWait(m, { chat, item, items: WK.allItems(), runs, agents }) : null);
+  const waitOf = m => (m.state === 'queued' ? chatWait(m, { chat, item, runs, agents }) : null);
   const starting = rest.filter(m => m.state === 'sending' || (m.state === 'queued' && !waitOf(m)));
   const joining = m => m.joined && live.some(x => x.id === m.runId && !(x.taken || []).includes(m.id));
   const log = [
@@ -131,9 +132,16 @@ export function chatHtml(r) {
     <p class="s">${n ? `The agent gets this card’s ${n === 1 ? 'tab, and what you noted about it' : `${n} tabs, and what you noted about them`}.` : 'Open tabs in this group, and the agent gets them too.'}</p>
     ${starters(c, { failing: p => prCache[prKey(p.repo, p.number)]?.data?.ci?.state === 'fail' }).map(q => `<button type="button" data-act="ch-idea">${esc(q)}</button>`).join('')}</div>`;
   return `<section class="ch" data-gid="${id}" aria-label="Chat">
-    <div class="ch-log" data-gid="${id}" role="log" aria-live="polite" tabindex="-1"><div class="ch-in">${chat.reopened && log.length && last.at < chat.reopened ? `<p class="ch-old">This chat is from ${esc(dayOf(last.at))}. Write a message to go on with it: the agents know what was said.</p>` : ''}${log.length ? log.join('') : empty}</div></div>
+    <div class="ch-log" data-gid="${id}" role="log" aria-live="polite" tabindex="-1"><div class="ch-in">${chat.reopened && !chatResolved(chat) && log.length && last.at < chat.reopened ? `<p class="ch-old">This chat is from ${esc(dayOf(last.at))}. Write a message to go on with it: the agents know what was said.</p>` : ''}${log.length ? log.join('') : empty}${canResolve(chat, item, runs) ? `<div class="ch-done">${btn('resolve', `${ICO.ok}Resolve`, { title: RESOLVE })}</div>` : chatResolved(chat) ? '<p class="ch-old">You resolved this chat. Write a message to open it again.</p>' : ''}</div></div>
     ${composer(r, { chat, item, agent, live })}
   </section>`;
+}
+const RESOLVE = 'You’re done with this. It leaves the card, and the chat stays under History.';
+/** Resolve on the board, once no agent works on the card. */
+export function resolveOnCard(r) {
+  const { chat } = chatOf(r);
+  if (AG.runsOf(r.name).some(x => LIVE.has(x.status)) || chat.msgs.some(m => m.state === 'queued' || m.state === 'sending')) return '';
+  return btn('resolve', `${ICO.ok}Resolve`, { cls: 'wk-resolve', title: RESOLVE, data: ` data-card aria-label="Resolve the chat on ${ctx.esc(r.name)}"` });
 }
 /** "today", "yesterday" or "18 December". */
 const dayOf = at => { const d = new Date(at), y = new Date(); if (d.toDateString() === y.toDateString()) return 'today'; y.setDate(y.getDate() - 1); return d.toDateString() === y.toDateString() ? 'yesterday' : d.toLocaleDateString([], { day: 'numeric', month: 'long', ...(d.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }); };
@@ -147,7 +155,7 @@ function historyHtml(r, item, chat) {
     <div class="ch-find">${ICO.find}<input type="search" id="${key}" data-wk="chat" data-chq value="${esc(q)}" placeholder="Search this card’s chats" aria-label="Search this card’s chats" spellcheck="false" autocomplete="off"></div>
     <div class="ch-list">${list.map(c => {
     const l = chatLine(c, q), busy = runsOfChat(c, item, runs).filter(x => LIVE.has(x.status)).map(x => x.name), open = c === chat;
-    return `<div class="ch-line"><button type="button" data-act="ch-open" data-chat="${open ? '' : esc(l.id)}"><b>${esc(l.title)}</b>${l.snip ? `<span>${esc(l.snip)}</span>` : ''}<span>${esc(cap(dayOf(l.at)))}${l.who.length ? `, with ${esc(l.who.join(' and '))}` : ''}${busy.length ? `, <em>${esc(busy.join(' and '))} ${busy.length > 1 ? 'are' : 'is'} working</em>` : ''}</span></button>${open ? '<span class="ch-open-now">Open now</span>' : btn('del', 'Delete', { cls: 'link', data: ` data-chat="${esc(l.id)}"` })}</div>`;
+    return `<div class="ch-line"><button type="button" data-act="ch-open" data-chat="${open ? '' : esc(l.id)}"><b>${esc(l.title)}</b>${l.snip ? `<span>${esc(l.snip)}</span>` : ''}<span>${chatResolved(c) ? `<i class="ch-ok">${ICO.ok}Resolved</i> ` : ''}${esc(cap(dayOf(l.at)))}${l.who.length ? `, with ${esc(l.who.join(' and '))}` : ''}${busy.length ? `, <em>${esc(busy.join(' and '))} ${busy.length > 1 ? 'are' : 'is'} working</em>` : ''}</span></button>${open ? '<span class="ch-open-now">Open now</span>' : btn('del', 'Delete', { cls: 'link', data: ` data-chat="${esc(l.id)}"` })}</div>`;
   }).join('') || `<p class="ch-aside">${q ? 'No chat on this card says that.' : 'No chats on this card yet.'}</p>`}</div>
   </section>`;
 }
@@ -155,7 +163,7 @@ const SPIN = '<span class="ai-spin" aria-hidden="true"></span>';
 
 function yours(m, under = '') {
   const esc = ctx.esc;
-  if (m.todo) return `<div class="ch-task" data-msg="${esc(m.id)}"><span>To-do for ${esc(m.agentName)}</span> ${esc(plain(m.text) || 'Work on this card')}</div>`;
+  if (m.todo) return `<div class="ch-task" data-msg="${esc(m.id)}"><span>Task for ${esc(m.agentName)}</span> ${esc(plain(m.text) || 'Work on this card')}</div>`;
   const text = esc(m.text).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)]/g, u => `<a href="${u}" target="_blank" rel="noreferrer noopener">${u}</a>`);
   return `<div class="ch-you" data-msg="${esc(m.id)}">${(m.images || []).map(i => picture(i)).join('')}${m.about ? `<div class="ch-under">About: <a href="${esc(m.about.url)}" target="_blank" rel="noreferrer noopener" title="${esc(m.about.url)}">${esc(m.about.title || m.about.url)}</a>${m.about.quote ? `<q>${esc(short(m.about.quote, 200))}</q>` : ''}</div>` : ''}${text ? `<div class="ch-bubble" title="To ${esc(m.agentName)}, ${esc(clock(m.at))}">${text}</div>` : ''}${under ? `<div class="ch-under">${under}</div>` : ''}</div>${m.got ? gotHtml(m) : ''}`;
 }
@@ -163,9 +171,8 @@ const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
 /** What an agent was given when it came into the chat: a quiet line, the rest on a click. */
 function gotHtml(m) {
   const esc = ctx.esc, g = m.got, open = given.has(m.id), n = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
-  const card = [g.tabs && n(g.tabs, 'tab'), g.todos && n(g.todos, 'open to-do')].filter(Boolean).join(' and ');
   return `<div class="ch-got" data-msg="${esc(m.id)}"><span>${esc(m.agentName)} ${g.again ? 'started again' : 'joined'} and got this whole chat.</span> ${btn('got', 'See what it got', { cls: 'link', data: ` aria-expanded="${open}"` })}
-    ${open ? `<ul><li>${g.msgs === 1 ? 'The earlier message' : `All ${g.msgs} earlier messages`}, word for word</li>${g.images ? `<li>${n(g.images, 'image')} from the chat, as ${g.images === 1 ? 'a file' : 'files'} it can open</li>` : ''}${card ? `<li>The card’s ${card}</li>` : ''}<li>Your Agent guide, and what agents remember about this folder</li></ul>` : ''}</div>`;
+    ${open ? `<ul><li>${g.msgs === 1 ? 'The earlier message' : `All ${g.msgs} earlier messages`}, word for word</li>${g.images ? `<li>${n(g.images, 'image')} from the chat, as ${g.images === 1 ? 'a file' : 'files'} it can open</li>` : ''}${g.tabs ? `<li>The card’s ${n(g.tabs, 'tab')}</li>` : ''}<li>Your Agent guide, and what agents remember about this folder</li></ul>` : ''}</div>`;
 }
 
 /* ---------- images ---------- */
@@ -221,8 +228,9 @@ function working(x, several) {
   const from = Math.max(x.answers?.at(-1)?.at || 0, 0);
   const steps = (x.steps || []).filter(s => s.kind !== 'you' && s.at > from);
   const said = [...steps].reverse().find(s => s.kind === 'say');
-  return entry(agentOf(x), '', `${said ? `<p class="ch-aside">${esc(plain(said.text))}</p>` : ''}<div class="ch-now" role="status">${SPIN}<span title="${esc(x.now || '')}">${esc(x.now || (x.status === 'starting' ? 'Starting…' : 'Thinking…'))}</span></div>
-    <div class="ch-tools">${steps.length ? btn('steps', `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} so far`, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(key)}"` }) : ''}${several ? btn('stop', 'Stop', { cls: 'link', data: ` data-run="${esc(x.id)}"` }) : ''}</div>${open ? stepList(steps) : ''}`, key);
+  const detail = doingDetail(x);
+  return entry(agentOf(x), '', `${said ? `<p class="ch-aside">${esc(plain(said.text))}</p>` : ''}<div class="ch-now">${SPIN}<b role="status">${esc(doingOf(x))}</b>${detail ? `<span title="${esc(detail)}">${esc(detail)}</span>` : ''}</div>
+    <div class="ch-tools">${steps.length ? btn('steps', `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} so far`, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(key)}"` }) : ''}${several ? btn('stop', 'Stop', { cls: 'link', data: ` data-run="${esc(x.id)}"` }) : ''}</div>${open ? stepList(steps) + AG.terminalLink(x) : ''}`, key);
 }
 
 /** An agent's answer. */
@@ -242,9 +250,9 @@ function theirs(m, { repo, last, r, chat, item }) {
     if (m.level === 'read' && (canFix(p) || wantsEdit(m, p))) acts.push(btn('fix', 'Fix it', { cls: 'btn sm primary', title: 'Let it change files, and do what it found' }));
     acts.push(...next.map(q => btn('next', esc(plain(q)), { cls: 'btn sm soft' })));
   }
-  const tools = p.body || p.question ? `<div class="ch-tools">${btn('copy', 'Copy', { cls: 'link', title: 'Copy this answer as Markdown' })}${item && !answered.has(`todo-${m.id}`) ? btn('todo', 'Make it a to-do', { cls: 'link' }) : ''}</div>` : '';
+  const tools = p.body || p.question ? `<div class="ch-tools">${btn('copy', 'Copy', { cls: 'link', title: 'Copy this answer as Markdown' })}</div>` : '';
   return entry(a, `<time title="${esc(new Date(m.at).toLocaleString())}">${esc(clock(m.at))}</time>`, `
-    ${steps ? `<div class="ch-tools top">${m.steps.length ? btn('steps', steps, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(m.id)}"` }) : `<span>${steps}</span>`}</div>` : ''}${open ? stepList(m.steps) : ''}
+    ${steps ? `<div class="ch-tools top">${m.steps.length ? btn('steps', steps, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(m.id)}"` }) : `<span>${steps}</span>`}</div>` : ''}${open ? stepList(m.steps) + AG.terminalLink(AG.allRuns().find(x => x.id === m.runId)) : ''}
     ${p.body ? md(p.body) : !p.question && !m.error && !p.notDone ? '<p class="ch-aside">It finished without saying anything.</p>' : ''}
     ${p.notDone ? `<div class="ch-box bad"><b>Not done</b>${md(p.notDone)}</div>` : ''}
     ${m.error ? `<div class="ch-box${m.stopped ? '' : ' bad'}">${esc(m.error)}</div>` : ''}
@@ -412,7 +420,7 @@ export function handleChatAction(a, el, e, r) {
   switch (a) {
     case 'ch-send': {
       const typed = document.getElementById(key)?.value || '';
-      const said = parseTodo(typed, agents);
+      const said = parseMention(typed, agents);
       // "@CI fixer fix it" goes to the CI fixer; "@me" means nothing here, so the words stay as they are.
       const agent = said.agent || target, text = (said.agent ? said.text : typed).trim();
       const { images, about } = addedTo(id);
@@ -447,12 +455,6 @@ export function handleChatAction(a, el, e, r) {
     case 'ch-anyway': CR.resend(item.id, m.id, { anyway: true }).catch(fail); return true;
     case 'ch-unsay': CR.unsay(item.id, m.id).catch(fail); return true;
     case 'ch-copy': { const p = answerParts(m.text); copy([p.body, p.question].filter(Boolean).join('\n\n'), el); return true; }
-    case 'ch-todo': {
-      const p = answerParts(m.text), text = todoText(p.body || p.question);
-      answered.add(`todo-${m.id}`);
-      WR.addTodo(groupOf(r), { text }).then(i => { const t = i.todos.at(-1); ctx.toast('Added to this card’s to-dos.', () => WR.removeTodo(groupOf(r), t.id)); ctx.renderBoardIfShown(); }, fail);
-      return true;
-    }
     case 'ch-folder': {
       const input = document.getElementById(`chFolder-${id}`), folder = input.value.trim(), w = waiting.get(id);
       if (!folder) { input.focus(); return true; }
@@ -483,10 +485,25 @@ export function handleChatAction(a, el, e, r) {
       CR.deleteChat(item.id, chatId).then(gone => gone && ctx.toast('Chat deleted.', () => CR.putBack(item.id, gone)), fail);
       return true;
     }
-    case 'ch-new': go('', true).then(left => { focus(id); ctx.toast('Started a new chat. The last one is under History.', () => go(left)); }, fail); return true;
+    case 'ch-resolve': {
+      e.stopPropagation();
+      done(el.dataset.card === undefined ? { only: chat.id } : {}).then(undo => ctx.toast('Resolved. The chat is under History.', undo), fail);
+      return true;
+    }
+    case 'ch-new':
+      // You're through with a finished chat when you start the next one.
+      if (canResolve(chat, item, AG.allRuns())) { listing.delete(id); done({ only: chat.id }).then(undo => { focus(id); ctx.toast('Started a new chat. The last one is under History.', undo); }, fail); return true; }
+      go('', true).then(left => { focus(id); ctx.toast('Started a new chat. The last one is under History.', () => go(left)); }, fail); return true;
   }
   return false;
 
+  /** Resolve, and get what takes it back. */
+  async function done(o) {
+    toBottom = true;
+    const undo = await CR.resolve(groupOf(r), item, o);
+    pickedAgent.delete(id); pickedEdit.delete(id);
+    return () => { toBottom = true; undo().catch(fail); };
+  }
   /** Show another chat of this card: an earlier one, a new one, or (from History) the one that's open. */
   async function go(chatId, fresh = false) {
     listing.delete(id); WK.setDraft(`chFind-${id}`, '');

@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerParts, canFix, chatLine, findChats, MAX_MSGS, runsOfChat, switchChat, unheard, chatPrompt, chatWait, defaultAgent, defaultEdit, levelFor, nextToSend, sessionFor, starters, syncChat, todoText, yesNo } from '../src/lib/chat.js';
+import { answerParts, canFix, chatLine, findChats, MAX_MSGS, runsOfChat, switchChat, canResolve, chatResolved, resolveChats, toResolve, unresolveChats, unheard, chatPrompt, chatWait, defaultAgent, defaultEdit, levelFor, nextToSend, sessionFor, starters, syncChat, yesNo } from '../src/lib/chat.js';
 
 const agents = [
   { id: 'assistant', name: 'Assistant', level: 'push' }, { id: 'investigator', name: 'Investigator', level: 'read' }, { id: 'ci-fixer', name: 'CI fixer', level: 'push' },
 ];
-const item = (o = {}) => ({ id: 'i1', name: 'Checkout', folder: '/code/pay', todos: [], notes: [], ...o });
+const item = (o = {}) => ({ id: 'i1', name: 'Checkout', folder: '/code/pay', ...o });
 const run = (o = {}) => ({ id: 'r1', agentId: 'assistant', name: 'Assistant', status: 'done', sessionId: 's1', folder: '/code/pay', level: 'read', itemId: 'i1', chat: true, talk: true, created: 1, steps: [], answers: [], ...o });
 const you = (o = {}) => ({ id: 'm1', at: 1, from: 'you', text: 'Why?', agentId: 'assistant', agentName: 'Assistant', edit: false, state: 'sent', runId: 'r1', ...o });
 const answer = (n, text, o = {}) => ({ n, text, at: 10 * n, startedAt: 10 * n - 5, error: '', count: 1, steps: [{ kind: 'tool', text: 'Read a.js' }], level: 'read', ...o });
@@ -43,7 +43,7 @@ test('a message waits its turn, waits for a level change, and joins an agent tha
   assert.equal(typeof nextToSend, 'function');
 });
 
-test('what an agent may do follows the switch, and stays as it was for a to-do', () => {
+test('what an agent may do follows the switch, and stays as it was for an agent you delegated to', () => {
   assert.equal(levelFor(you(), agents[0]), 'read');
   assert.equal(levelFor(you({ edit: true }), agents[0]), 'push');
   assert.equal(levelFor(you({ edit: true }), agents[1]), 'edit');
@@ -77,12 +77,6 @@ test('questions to start with come from the tabs', () => {
   assert.equal(starters({ prs: [], runs: [], others: [] }).length, 3);
 });
 
-test('an answer turned into a to-do keeps the line that says something', () => {
-  assert.equal(todoText('Intro.\n\n## The **second** discount is wrong\n\nMore.'), 'The second discount is wrong');
-  assert.equal(todoText('Done. Wrote the notes for it. More.'), 'Done. Wrote the notes for it.');
-  assert.ok(todoText('word '.repeat(60)).length <= 140);
-});
-
 const ans = (id, runId, name, text, o = {}) => ({ id, at: 10, from: 'agent', runId, agentId: name.toLowerCase(), name, text, steps: [], ...o });
 
 test('an answer given while another agent was still working reaches it with the next message', () => {
@@ -94,7 +88,7 @@ test('an answer given while another agent was still working reaches it with the 
   assert.deepEqual(p.heard, ['m2', 'r2:1']);
   assert.equal(p.got, null);
   assert.deepEqual(unheard({ msgs, heard: { r1: ['m2', 'r2:1'] } }, run(), 'm3'), [], 'told once');
-  assert.equal(unheard({ msgs }, run({ chat: false }), 'm3').length, 2, 'a to-do’s agent was told nothing yet');
+  assert.equal(unheard({ msgs }, run({ chat: false }), 'm3').length, 2, 'one you delegated to was told nothing yet');
 });
 
 test('a new agent gets the whole chat: a long one as a file, with the images in it', () => {
@@ -107,7 +101,7 @@ test('a new agent gets the whole chat: a long one as a file, with the images in 
   assert.deepEqual(p.files.map(f => [f.name, !!f.show]), [['p2.jpg', true], ['p1.png', false], ['chat.md', false]]);
   assert.ok(p.files[2].text.includes(long), 'nothing cut');
   assert.match(p.files[2].text, /tabdesk-file:p1\.png/);
-  assert.deepEqual(p.got, { msgs: 2, images: 1, tabs: 0, todos: 0, again: false });
+  assert.deepEqual(p.got, { msgs: 2, images: 1, tabs: 0, again: false });
   assert.equal(chatPrompt({ item: item(), msg: you({ id: 'm9' }), chat: { msgs: msgs.slice(0, 2) } }).got.again, true);
 });
 
@@ -121,7 +115,7 @@ test('a new chat keeps the old one, and going back to it brings its agents along
   assert.deepEqual(runsOfChat(s.now, item(), runs).map(r => r.id), ['r2', 't1']);
   s = switchChat(s, 'a', 100);
   assert.deepEqual([s.now.id, s.now.closed, s.now.reopened, s.old.map(c => c.id)], ['a', undefined, 100, ['b']]);
-  assert.deepEqual(runsOfChat(s.now, item(), runs).map(r => r.id), ['r1', 't1'], 'its own agents, and to-dos started from now on');
+  assert.deepEqual(runsOfChat(s.now, item(), runs).map(r => r.id), ['r1', 't1'], 'its own agents, and runs delegated from now on');
   assert.deepEqual(runsOfChat(s.old[0], item(), runs).map(r => r.id), ['r2']);
   assert.equal(sessionFor(s.now, item(), runs.slice(0, 2), 'assistant').id, 'r1');
   assert.equal(switchChat(s, 'gone').now, s.now);
@@ -143,4 +137,30 @@ test('a very long chat drops its oldest messages for good', () => {
   assert.equal(got.msgs.length, MAX_MSGS);
   assert.equal(got.msgs.at(-1).text, 'New');
   assert.equal(syncChat(got, item(), [r], 2001), got);
+});
+
+test('a finished chat can be resolved, not one that works or has a message on its way', () => {
+  const c = { id: 'a', since: 0, msgs: [you(), ans('r1:1', 'r1', 'Assistant', 'Hi')] };
+  assert.equal(canResolve(c, item(), [run()]), true);
+  assert.equal(canResolve(c, item(), [run({ status: 'needs_you' })]), true);
+  assert.equal(canResolve(c, item(), [run({ status: 'running' })]), false);
+  assert.equal(canResolve({ ...c, msgs: [...c.msgs, you({ id: 'm2', at: 20, state: 'queued' })] }, item(), [run()]), false);
+  assert.equal(canResolve({ ...c, msgs: [you()] }, item(), [run({ status: 'stopped' })]), false);
+  assert.equal(canResolve({ ...c, resolved: 50 }, item(), [run()]), false);
+  assert.equal(chatResolved({ ...c, resolved: 50, msgs: [...c.msgs, you({ id: 'm3', at: 60 })] }), false, 'writing in it opens it again');
+});
+
+test('resolving clears what is finished on the card, and leaves what works or asks elsewhere', () => {
+  const now = { id: 'a', since: 0, msgs: [you(), ans('r1:1', 'r1', 'Assistant', 'Hi')] };
+  const old = [{ id: 'b', closed: true, msgs: [you({ id: 'm2', runId: 'r2' }), ans('r2:1', 'r2', 'Investigator', 'Which one?')] }, { id: 'c', closed: true, msgs: [you({ id: 'm3', runId: 'r3' }), ans('r3:1', 'r3', 'CI fixer', 'Done')] }];
+  const it = item();
+  const runs = [run({ chatId: 'a' }), run({ id: 'r2', chatId: 'b', status: 'needs_you' }), run({ id: 'r3', chatId: 'c' }), run({ id: 'r4', chatId: 'd', status: 'running' }), run({ id: 'r5', chatId: 'e', resolvedAt: 9, endedAt: 5 })];
+  assert.deepEqual(toResolve({ now, old }, it, runs), { runs: ['r1', 'r2', 'r3'], chats: ['a', 'b', 'c'] });
+  assert.deepEqual(toResolve({ now, old }, it, runs, { only: 'a' }), { runs: ['r1', 'r3'], chats: ['a', 'c'] }, 'a question in another chat still waits');
+  const s = resolveChats({ now, old }, ['a', 'c'], 100);
+  assert.deepEqual([s.now.msgs.length, s.old.map(c => [c.id, chatResolved(c)])], [0, [['a', true], ['b', false], ['c', true]]]);
+  const back = unresolveChats(s, ['a', 'c'], now);
+  assert.deepEqual([back.now, back.old.map(c => [c.id, chatResolved(c)])], [now, [['b', false], ['c', false]]]);
+  const busy = unresolveChats({ ...s, now: { ...s.now, msgs: [you()] } }, ['a', 'c'], now);
+  assert.deepEqual([busy.now.msgs.length, busy.old.map(c => c.id)], [1, ['a', 'b', 'c']], 'what you wrote since stays open');
 });

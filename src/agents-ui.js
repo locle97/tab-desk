@@ -5,12 +5,12 @@
 import * as AR from './lib/agent-runs.js';
 import {
   AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, LEVELS, LEVEL_SHORT, MODELS, MINUTES, MAX_AGENTS, MAX_TASK, MAX_INSTRUCTIONS, COLORS, DEFAULT_AGENTS,
-  STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, finishOf, groupChipText, groupChipShort, folderBusy, MAX_RUNNING,
+  STATUS_LABEL, cleanAgents, runMeta, terminalCommand, money, runsOfGroup, isResolved, finishOf, groupChipText, groupChipShort, folderBusy, MAX_RUNNING,
 } from './lib/agents.js';
 import { factsOf } from './lib/guide.js';
 import { markdown } from './lib/markdown.js';
 import { CLAUDE_EFFORTS } from './lib/ai-core.js';
-import { contextOfTabs, addRunTodo } from './lib/work-run.js';
+import { contextOfTabs, itemFor } from './lib/work-run.js';
 import * as AI from './lib/ai.js';
 import { PRESETS, presetById, agentFor, presetOfAgent, taskForTab } from './lib/quick-delegate.js';
 import { delegateTabTo, ensureGroup } from './lib/quick-run.js';
@@ -57,12 +57,12 @@ function schedulePoll() {
 
 /** A task's runs: the ones that need you first, then the working ones, then the rest. */
 export const runsOf = name => runsOfGroup(runs, name);
+/** Those the card still tells about: not the ones you resolved. */
+export const openRunsOf = name => runsOf(name).filter(r => !isResolved(r));
 /** Runs you opened or closed on a card, so a redraw keeps them that way. */
 const toggled = new Map();
 /** Show a run open on its card (a notification click). */
 export const unfold = id => { toggled.set(id, true); };
-export const fold = id => { toggled.set(id, false); };
-export const isUnfolded = id => !!toggled.get(id);
 /** Mark a task's finished runs as seen (its card was opened). */
 export function markSeen(name) {
   for (const r of runsOf(name)) if (!r.seen && !LIVE.has(r.status)) AR.markSeen(r.id).catch(() => {});
@@ -79,14 +79,15 @@ export const avatar = a => `<span class="wk-av" style="background:var(--g-${ctx.
 
 /** The agent chip on a task's row. */
 export function rowChip(name) {
-  const list = runsOf(name);
+  const list = openRunsOf(name);
   const r = list[0];
   if (!r) return '';
   const esc = ctx.esc;
   const one = x => `${x.name}: ${STATUS_LABEL[x.status] || x.status}. ${runMeta(x)}\nTask: ${x.task}${x.question ? `\nQuestion: ${x.question}` : ''}${x.error ? `\n${x.error}` : ''}`;
   const tip = `${list.slice(0, 5).map(one).join('\n\n')}${list.length > 5 ? `\n\n+${list.length - 5} more` : ''}\nClick to see what ${list.length > 1 ? 'they' : 'it'} did.`;
   const who = agents.find(a => a.id === r.agentId) || { name: r.name, color: 'grey' };
-  const lead = LIVE.has(r.status) ? '<span class="ai-spin" aria-hidden="true"></span>' : avatar(who);
+  const working = list.filter(x => LIVE.has(x.status)).length;
+  const lead = working > 1 && LIVE.has(r.status) ? '<span class="ai-spin" aria-hidden="true"></span>' : avatar(who);
   return `<button class="ag-chip st-${CHIP[r.status] || 'stop'}" data-act="b-open" type="button" title="${esc(tip)}" aria-label="${esc(groupChipText(list))}">${lead}<span>${esc(groupChipShort(list))}</span></button>`;
 }
 
@@ -95,20 +96,18 @@ export function delegateButton({ compact = false } = {}) {
   return `<button class="b-act ag-deleg${compact ? ' icon' : ''}" data-act="b-chat" type="button" title="Chat with an agent about this card" aria-label="Chat with an agent">${BOT}${compact ? '' : '<span>Chat</span>'}</button>`;
 }
 
-/** A task's runs that no to-do on its card tells about (told: their ids). With several, the ones that work or need you are open. */
+/** A task's runs that no chat on its card tells about (told: their ids). With several, the ones that work or need you are open. */
 export function cardSection(name, told = new Set()) {
   const list = runsOf(name).filter(r => !told.has(r.id));
   if (!list.length) return '';
   if (list.length === 1) return runHtml(list[0], true);
   return `<div class="ag-runs"><div class="b-label">Earlier agent work</div>${list.map((r, i) => runHtml(r, toggled.has(r.id) ? toggled.get(r.id) : (LIVE.has(r.status) || r.status === 'needs_you' || i === 0), { fold: true })).join('')}</div>`;
 }
-/** A run inside its to-do, which already says who, what and how it's going: the steps, the whole result, and the tools. */
-export const metaOf = r => runMeta(r);
-export const forget = id => AR.dismissRun(id).catch(() => {});
-export const runInTodo = r => runHtml(r, true, { inTodo: true });
+/** For the steps of an answer: go on with its session in a terminal. */
+export const terminalLink = r => (r && terminalCommand(r, OS) ? `<div class="ch-tools" data-run="${ctx.esc(r.id)}"><button class="link" data-act="ag-term" type="button" title="Copy: ${ctx.esc(terminalCommand(r, OS))}">Open in terminal</button></div>` : '');
 
 /** One run: who, how it's going, the task, its steps, the result or question, and what you can do. */
-function runHtml(r, open, { fold = false, inTodo = false } = {}) {
+function runHtml(r, open, { fold = false } = {}) {
   const esc = ctx.esc;
   const live = LIVE.has(r.status);
   const steps = (r.steps || []).slice(-40);
@@ -122,8 +121,7 @@ function runHtml(r, open, { fold = false, inTodo = false } = {}) {
   const learned = LIVE.has(r.status) ? [] : factsOf(r.result);
   const body = finishOf(r.result).summary.replace(/\n?\**NEEDS YOU:?\**:?.*$/is, '').trim();
   let outcome = '';
-  if (r.status === 'needs_you' && inTodo) outcome = body ? `<div class="ag-out"><span class="b-label">What it said before</span>${text(body)}</div>` : '';
-  else if (r.status === 'needs_you') outcome = `<div class="ag-out ask"><span class="b-label">Question</span><p>${esc(r.question)}</p>${body ? `<details><summary>What it said before</summary>${text(body)}</details>` : ''}</div>`;
+  if (r.status === 'needs_you') outcome = `<div class="ag-out ask"><span class="b-label">Question</span><p>${esc(r.question)}</p>${body ? `<details><summary>What it said before</summary>${text(body)}</details>` : ''}</div>`;
   else if (r.status === 'done' && finishOf(r.result).notDone) outcome = `<div class="ag-out bad"><span class="b-label">Not done</span><p>${esc(finishOf(r.result).notDone)}</p>${body ? `${text(body)}` : ''}</div>`;
   else if (r.status === 'done') outcome = `<div class="ag-out ok"><span class="b-label">Result</span>${text(body || 'Finished without a summary.')}</div>`;
   else if (r.status === 'failed' || r.status === 'stopped') outcome = `<div class="ag-out bad"><span class="b-label">${r.status === 'failed' ? 'Failed' : 'Stopped'}</span><p>${esc(r.error || 'It ended early.')}</p>${body ? `${text(body)}` : ''}</div>`;
@@ -134,18 +132,18 @@ function runHtml(r, open, { fold = false, inTodo = false } = {}) {
   if (fold && !open) {
     return `<div class="ag-run folded st-${CHIP[r.status] || 'stop'}" data-run="${esc(r.id)}"><button class="ag-head" data-act="ag-fold" type="button" aria-expanded="false" title="Show this run">${head}<span class="ag-fold-task">${esc(r.task)}</span></button></div>`;
   }
-  return `<div class="ag-run${inTodo ? ' in-todo' : ''} st-${CHIP[r.status] || 'stop'}" data-run="${esc(r.id)}">
-    ${inTodo ? '' : `${fold ? `<button class="ag-head" data-act="ag-fold" type="button" aria-expanded="true" title="Fold this run">${head}</button>` : `<div class="ag-head">${head}</div>`}
-    <div class="ag-task"><span class="b-label">Task</span><p>${esc(r.task)}</p></div>`}
+  return `<div class="ag-run st-${CHIP[r.status] || 'stop'}" data-run="${esc(r.id)}">
+    ${fold ? `<button class="ag-head" data-act="ag-fold" type="button" aria-expanded="true" title="Fold this run">${head}</button>` : `<div class="ag-head">${head}</div>`}
+    <div class="ag-task"><span class="b-label">Task</span><p>${esc(r.task)}</p></div>
     ${r.note ? `<p class="ag-note">${esc(r.note)}</p>` : ''}
     ${steps.length ? `<ol class="ag-steps" aria-label="What the agent did">${steps.map(stepLi).join('')}${thinking ? `<li class="now"><span class="i" aria-hidden="true"><span class="ai-spin"></span></span><span class="t">${esc(r.now || 'Thinking…')}</span><span class="at">now</span></li>` : ''}</ol>` : live ? '<p class="ag-note"><span class="ai-spin" aria-hidden="true"></span> Starting Claude Code…</p>' : ''}
     ${outcome}${learned.length ? `<div class="ag-out"><span class="b-label">Remembered for next time</span>${learned.map(f => `<p>${esc(f)}</p>`).join('')}</div>` : ''}${files}
-    ${live || inTodo ? '' : `<div class="ag-reply"><input type="text" id="agReply-${esc(r.id)}" maxlength="${MAX_TASK}" placeholder="${r.status === 'needs_you' ? `Answer ${esc(r.name)}…` : r.status === 'done' ? `Ask ${esc(r.name)} for more…` : `Tell ${esc(r.name)} how to continue…`}" aria-label="Reply to ${esc(r.name)}"><button class="btn sm${r.status === 'needs_you' ? ' primary' : ''}" data-act="ag-reply" type="button">${r.status === 'needs_you' ? 'Send' : 'Continue'}</button></div>`}
+    ${live ? '' : `<div class="ag-reply"><input type="text" id="agReply-${esc(r.id)}" maxlength="${MAX_TASK}" placeholder="${r.status === 'needs_you' ? `Answer ${esc(r.name)}…` : r.status === 'done' ? `Ask ${esc(r.name)} for more…` : `Tell ${esc(r.name)} how to continue…`}" aria-label="Reply to ${esc(r.name)}"><button class="btn sm${r.status === 'needs_you' ? ' primary' : ''}" data-act="ag-reply" type="button">${r.status === 'needs_you' ? 'Send' : 'Continue'}</button></div>`}
     <div class="ag-foot">
       ${r.prUrl ? '<button class="btn sm ghost" data-act="ag-pr" type="button">Open PR</button>' : ''}
       ${cmd ? `<button class="btn sm ghost" data-act="ag-term" type="button" title="Copy: ${esc(cmd)}">Open in terminal</button>` : ''}
       <span class="grow"></span>
-      ${live && !inTodo ? '<button class="btn sm ghost danger" data-act="ag-stop" type="button">Stop</button>' : inTodo ? '' : '<button class="btn sm ghost" data-act="ag-dismiss" type="button" title="Forget this run. Its changes stay in the folder.">Dismiss</button>'}
+      ${live ? '<button class="btn sm ghost danger" data-act="ag-stop" type="button">Stop</button>' : '<button class="btn sm ghost" data-act="ag-dismiss" type="button" title="Forget this run. Its changes stay in the folder.">Dismiss</button>'}
     </div>
   </div>`;
 }
@@ -252,7 +250,7 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
     return;
   }
   const live = runs.filter(x => LIVE.has(x.status));
-  if (live.length >= MAX_RUNNING) { ctx.toast(`${MAX_RUNNING} agents are already working. Add a to-do on the card instead: it starts when one finishes.`); return; }
+  if (live.length >= MAX_RUNNING) { ctx.toast(`${MAX_RUNNING} agents are already working. Ask in the card’s chat instead: your message goes out when one finishes.`); return; }
   const here = live.filter(x => x.group === r.name);
   const c = await contextOf(r);
   const repo = c.prs[0]?.repo || c.runs[0]?.repo || '';
@@ -367,9 +365,8 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
       if (!(await native)) { ctx.toast('Chrome didn’t allow talking to the Claude Code helper. Set it up in Settings › General › Cloud › Claude Code.'); return; }
       btn.disabled = true; btn.textContent = 'Starting…';
       try {
-        const run = await AR.startRun({ agent: pick, group: r.name, groupId: r.g.id, task, items: chosen, folder, model: $b('#agModel').value, effort: $b('#agEffort').value,
+        const run = await AR.startRun({ agent: pick, itemId: (await itemFor({ id: r.g.id, name: r.name })).id, group: r.name, groupId: r.g.id, task, items: chosen, folder, model: $b('#agModel').value, effort: $b('#agEffort').value,
           branch: pr?.head || '', repo, prUrl: pr?.url || '' });
-        await addRunTodo({ id: r.g.id, name: r.name }, run, task).catch(e => console.warn('No to-do for the run', e));
         ctx.closeModal();
         toggled.set(run.id, true);
         ctx.openCard?.(r.g.id);

@@ -1,16 +1,16 @@
 // A card's chat: you and the card's agents in one conversation. Each agent keeps its own Claude Code session
 // (a run, lib/agents.js), so it remembers what you two said; what others said since is told to it with your
-// next message. A to-do's agent answers here too. Pure: no chrome.*. Storage and sending: chat-run.js.
+// next message. An agent you delegated to answers here too. Pure: no chrome.*. Storage and sending: chat-run.js.
 //
 // Stored in chrome.storage.local:
 //   cardChats: { [work item id]: chat }           the chat you have open on the card
 //   cardChatsOld: { [work item id]: [chat] }      its earlier ones (History), newest first
-//   chat: { id, since, reopened, closed, cutAt, told: { [run id]: hash of the tabs it has }, heard: { [run id]: [ids of messages it was told] }, msgs: [msg] }
-//     yours:       { id, at, from: 'you', text, agentId, agentName, edit, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo,
-//                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote }, got: { msgs, images, tabs, todos, again } (what a new agent was given) }
+//   chat: { id, since, reopened, closed, resolved (when you resolved it), cutAt, told: { [run id]: hash of the tabs it has }, heard: { [run id]: [ids of messages it was told] }, msgs: [msg] }
+//     yours:       { id, at, from: 'you', text, agentId, agentName, edit, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo (the task of an agent you delegated to),
+//                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote }, got: { msgs, images, tabs, again } (what a new agent was given) }
 //     an agent's:  { id: '<run>:<n>', at, from: 'agent', runId, agentId, name, text, error, stopped, startedAt, count, steps, level }
 
-import { LIVE, MAX_RUNNING, contextLines } from './agents.js';
+import { LIVE, MAX_RUNNING, contextLines, isResolved } from './agents.js';
 import { factsOf, withoutFacts } from './guide.js';
 import { runningNow, editorIn, newId } from './work.js';
 import { plain } from './markdown.js';
@@ -58,13 +58,12 @@ export const wantsEdit = (msg, parts) => msg.level === 'read' && (/\b(?:allow|pe
 
 /**
  * The runs that talk in a chat, oldest first: those started from it, and, in the card's open chat, those started
- * from its to-dos since it was opened.
+ * with Delegate since it was opened.
  */
 export const runsOfChat = (chat, item, runs) => {
-  const todos = new Set((item?.todos || []).map(t => t.runId).filter(Boolean));
   const own = new Set((chat?.msgs || []).map(m => m.runId).filter(Boolean));
   const here = r => own.has(r.id) || (r.chatId ? r.chatId === chat?.id : !chat?.closed && (r.created || 0) >= (chat?.since || 0));
-  return (item ? runs : []).filter(r => (r.itemId === item.id || todos.has(r.id)) && here(r)).sort((a, b) => (a.created || 0) - (b.created || 0));
+  return (item ? runs : []).filter(r => r.itemId === item.id && here(r)).sort((a, b) => (a.created || 0) - (b.created || 0));
 };
 
 /** A run's finished answers. Runs from an older helper have one: their result. */
@@ -91,10 +90,9 @@ export function syncChat(chat, item, runs, now = Date.now()) {
   };
   for (const run of runsOfChat(was, item, runs)) {
     if (!msgs.some(m => m.runId === run.id)) {
-      // Started from a to-do or with Delegate: say what it was asked. (A chat's own run is still being written down.)
+      // Started with Delegate: say what it was asked. (A chat's own run is still being written down.)
       if (run.chat || (run.created || 0) <= (was.cutAt || 0)) continue;
-      const todo = item.todos.find(t => t.runId === run.id);
-      put({ id: `${run.id}:task`, at: run.created || now, from: 'you', todo: true, text: todo?.text || run.task || '', agentId: run.agentId, agentName: run.name, state: 'sent', runId: run.id });
+      put({ id: `${run.id}:task`, at: run.created || now, from: 'you', todo: true, text: run.task || '', agentId: run.agentId, agentName: run.name, state: 'sent', runId: run.id });
     }
     for (const a of answersOf(run)) {
       // Already here, or from before what this chat still keeps.
@@ -124,8 +122,39 @@ export function switchChat({ now: open, old = [] }, id = '', at = Date.now()) {
   if (!next) return { now: open, old };
   const { closed, ...chat } = next;
   const rest = old.filter(c => c.id !== id);
-  // Runs started from to-dos from now on belong here.
+  // Runs you delegate from now on belong here.
   return { now: id ? { ...chat, since: at, reopened: at } : chat, old: open?.msgs.length ? [closeChat(open, at), ...rest].slice(0, MAX_OLD) : rest };
+}
+/** You resolved it, and nothing was said in it since: writing in it opens it again by itself. */
+export const chatResolved = c => !!c?.resolved && (c.msgs.at(-1)?.at || 0) <= c.resolved;
+/** Can a chat be resolved? Once an agent has said something and none works, and no message of yours is on its way. */
+export const canResolve = (chat, item, runs) => !chatResolved(chat) && chat.msgs.some(m => m.from === 'agent')
+  && !chat.msgs.some(m => m.state === 'queued' || m.state === 'sending') && !runsOfChat(chat, item, runs).some(r => LIVE.has(r.status));
+/**
+ * What resolving clears off a card: { runs, chats } as ids. All it has finished, except, from inside a chat (only: that chat),
+ * a question an agent asked in another one. Nothing that still works.
+ */
+export function toResolve({ now: open, old = [] }, item, runs, { only = '' } = {}) {
+  const chats = [open, ...old].filter(c => c?.id), here = only && chats.find(c => c.id === only);
+  const mine = new Set(here ? runsOfChat(here, item, runs).map(r => r.id) : []);
+  const go = runs.filter(r => !LIVE.has(r.status) && !isResolved(r) && (!only || mine.has(r.id) || r.status !== 'needs_you')).map(r => r.id);
+  const left = new Set(runs.filter(r => !isResolved(r) && !go.includes(r.id)).map(r => r.id));
+  return {
+    runs: go,
+    chats: chats.filter(c => canResolve(c, item, runs) && !runsOfChat(c, item, runs).some(r => left.has(r.id))).map(c => c.id),
+  };
+}
+/** Mark chats resolved; the open one goes under History, and the card gets an empty one. */
+export function resolveChats({ now: open, old = [] }, ids, at = Date.now()) {
+  const mark = c => (c && ids.includes(c.id) ? { ...c, resolved: Math.max(at, c.msgs.at(-1)?.at || 0) } : c);
+  const s = { now: mark(open), old: old.some(c => ids.includes(c.id)) ? old.map(mark) : old };
+  return open && ids.includes(open.id) ? switchChat(s, '', at) : s;
+}
+/** Take that back. was: the chat that was open; it opens again unless you wrote in the new one by now. */
+export function unresolveChats({ now: open, old = [] }, ids, was = null) {
+  const clear = c => { if (!ids.includes(c.id)) return c; const { resolved, ...x } = c; return x; };
+  if (!was || open?.msgs.length || !ids.includes(was.id)) return { now: open, old: old.map(clear) };
+  return { now: clear(was), old: old.filter(c => c.id !== was.id).map(clear) };
 }
 /** Lower case, without accents ("tim kiem" finds "tìm kiếm"). */
 const fold = s => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase();
@@ -157,14 +186,14 @@ export function sessionFor(chat, item, runs, agentId) {
 export const levelFor = (msg, agent, run) => (msg.keep && run?.level ? run.level : !msg.edit ? 'read' : agent.level === 'read' ? 'edit' : agent.level);
 
 /** Why a message can't go yet: { why, text }, or null when it can. */
-export function chatWait(msg, { chat, item, items, runs, agents }) {
+export function chatWait(msg, { chat, item, runs, agents }) {
   const agent = agents.find(a => a.id === msg.agentId);
   if (!agent) return null; // sending says what's wrong
   const mine = chat.msgs.filter(m => m.from === 'you' && m.agentId === msg.agentId && (m.state === 'queued' || m.state === 'sending'));
   if (mine[0] && mine[0].id !== msg.id) return { why: 'turn', text: 'Next in line' };
   const run = sessionFor(chat, item, runs, msg.agentId), live = !!run && LIVE.has(run.status), level = levelFor(msg, agent, run);
   if (live) return level === run.level ? null : { why: 'level', text: `${agent.name} gets this after its answer, since it changes what it may do` };
-  const busy = runningNow(items, runs, agents);
+  const busy = runningNow(runs);
   if (busy.length >= MAX_RUNNING) return { why: 'full', text: `Waiting: ${MAX_RUNNING} agents are already working` };
   const other = level !== 'read' && !msg.anyway && editorIn(busy, run?.folder || item.folder);
   return other ? { why: 'folder', text: `Waiting for ${other.name}, which is editing in the same folder` } : null;
@@ -172,7 +201,7 @@ export function chatWait(msg, { chat, item, items, runs, agents }) {
 /** The next message to send, oldest first: { itemId, msg }, or null. chats: [[item id, chat]], earlier chats too. */
 export function nextToSend(chats, { items, runs, agents }) {
   return chats.flatMap(([itemId, chat]) => (items[itemId] ? chat.msgs.filter(m => m.state === 'queued').map(msg => ({ itemId, msg, chat })) : []))
-    .sort((a, b) => a.msg.at - b.msg.at).find(x => !chatWait(x.msg, { chat: x.chat, item: items[x.itemId], items, runs, agents })) || null;
+    .sort((a, b) => a.msg.at - b.msg.at).find(x => !chatWait(x.msg, { chat: x.chat, item: items[x.itemId], runs, agents })) || null;
 }
 
 const clip = (s, n) => { const t = String(s || '').trim(); return t.length > n ? `${t.slice(0, n)}… (cut)` : t; };
@@ -199,7 +228,7 @@ const INLINE = 6000; // characters of the chat that go in the prompt itself; a l
 const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
 
 /**
- * The prompt for a message: { text, told, heard, files, got }. The first one to an agent carries the card (stage, tabs, notes, to-dos) and the
+ * The prompt for a message: { text, told, heard, files, got }. The first one to an agent carries the card (stage, tabs) and the
  * whole chat; later ones only what it hasn't seen, and the tabs when they changed.
  * told, heard: what to remember it was given. files: [{ name, text } | { name, image: id, show }], where show puts the image in front of the
  * model and the others are there to open; "tabdesk-file:<name>" in the text becomes the path. got: what a new agent was given, to show you.
@@ -211,14 +240,9 @@ export function chatPrompt({ item, msg, chat, run = null, stage = '', items = []
   const out = [msg.text.trim() || (images.length ? `Look at the ${images.length === 1 ? 'image' : 'images'}.` : 'Look at this page.')];
   for (const i of images) files.push({ name: fileOf(i), image: i.id, show: true });
   if (msg.about) out.push('', '# The page I mean', sayAbout(msg.about));
-  const todos = run ? [] : item.todos.filter(t => t.state !== 'done').slice(-15);
   if (!run) {
     out.push('', `(My message in the chat of the card “${item.name}”${stage ? `, stage ${stage}` : ''}. I read your answer there, shown as Markdown, and can ask more.)`);
-    const notes = (item.notes || []).slice(-8);
     if (tabs.length) out.push('', '# The card’s tabs and links', ...tabs);
-    if (todos.length) out.push('', '# Its open to-dos', ...todos.map(t => `- ${t.agentId ? `${t.agentName}: ` : ''}${clip(t.text || 'Work on this card', 200)}`));
-    // The chat below says what its agents found; notes are for what it doesn't have.
-    if (notes.length && !said.length) out.push('', '# What agents found here before', ...notes.map(n => `- ${n.who}: ${n.text}`));
   } else if (chat.told?.[run.id] !== key && tabs.length) out.push('', '# The card’s tabs now', ...tabs);
   const again = !run && said.some(m => m.from === 'agent' && m.agentId === msg.agentId);
   const pics = said.flatMap(m => m.images || []).slice(-10);
@@ -236,7 +260,7 @@ export function chatPrompt({ item, msg, chat, run = null, stage = '', items = []
       out.push(`(All ${said.length} messages, word for word: tabdesk-file:chat.md. Read that file first. The last ${last.length}:)`, '', last.join('\n\n'));
     }
   }
-  return { text: out.join('\n'), told: key, heard: said.map(m => m.id), files, got: !run && said.length ? { msgs: said.length, images: pics.length, tabs: tabs.length, todos: todos.length, again } : null };
+  return { text: out.join('\n'), told: key, heard: said.map(m => m.id), files, got: !run && said.length ? { msgs: said.length, images: pics.length, tabs: tabs.length, again } : null };
 }
 
 /* ---------- what the composer starts from ---------- */
@@ -246,19 +270,10 @@ export function defaultAgent(chat, agents) {
   const last = [...(chat?.msgs || [])].reverse().find(m => agents.some(a => a.id === m.agentId));
   return agents.find(a => a.id === last?.agentId) || agents.find(a => a.id === ASSISTANT) || agents[0] || null;
 }
-/** May it change files? As in your last message to that agent; an agent started from a to-do goes on with what it may do. */
+/** May it change files? As in your last message to that agent; one you delegated to goes on with what it may do. */
 export function defaultEdit(chat, agentId, run) {
   const last = [...(chat?.msgs || [])].reverse().find(m => m.from === 'you' && m.agentId === agentId);
   return last && !last.todo && !last.keep ? !!last.edit : !!run && run.level !== 'read';
-}
-
-/** An answer as one line for a to-do: its heading, else its first sentence that says something ("Done." doesn't). */
-export function todoText(body) {
-  const head = /^#{1,6}\s+(.+)$/m.exec(body || '')?.[1];
-  const words = plain(head || body || '').split(/(?<=[.!?])\s+/);
-  let out = words.shift() || '';
-  while (out.length < 20 && words.length) out += ` ${words.shift()}`;
-  return out.length > 140 ? `${out.slice(0, 138).trim()}…` : out;
 }
 
 /** Up to three questions to start a chat, from the card's tabs. c: contextOfTabs(). */
