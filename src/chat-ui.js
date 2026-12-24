@@ -283,11 +283,12 @@ function composer(r, { chat, item, agent, live }) {
         ${stop ? `<button class="ch-send stop" data-act="ch-stop" data-run="${esc(stop.id)}" type="button" title="Stop ${esc(stop.name)}" aria-label="Stop ${esc(stop.name)}">${ICO.stop}</button>` : `<button class="ch-send" data-act="ch-send" type="button" title="Send (Enter)" aria-label="Send">${ICO.send}</button>`}</div></div><div class="ch-foot">${usageHtml(chatUsage(chat, item, AG.allRuns(), agent.id))}<p class="ch-keys">Enter sends. ${ALT}+Enter starts a new line. ${PASTE} pastes an image.</p></div></div>`;
 }
 /** Under the message box: how much of its context the agent you write to has in use, and what this chat has cost. */
-function usageHtml({ cost, now }) {
+function usageHtml({ cost, now, run }) {
   const esc = ctx.esc, high = now?.full >= 0.75, pct = Math.round((now?.full || 0) * 100);
   const why = now && `${now.window ? `${now.name} has ${pct}% of its context in use` : `${now.name} has ${tokens(now.context)} tokens in its context`}: what was said in this chat, and what it read for it. It reads all of that again with every message, so a larger one costs more. New chat starts empty.`;
-  if (!now && !cost) return '';
-  return `<p class="ch-usage">${now ? `<span class="ch-ctx${high ? ' high' : ''}" title="${esc(why)}">${now.window ? `<i class="ch-meter" aria-hidden="true"><i style="width:${Math.max(4, pct)}%"></i></i>` : ''}Context ${tokens(now.context)}${now.window ? ` of ${tokens(now.window)}` : ''}${high ? ', nearly full' : ''}</span> ` : ''}${cost ? `<span title="What this chat’s agents have used so far, at API prices, as Claude Code counts it after each answer. On a Claude plan you don’t pay this; it counts toward your plan’s limits.">${money(cost)} so far</span>` : ''}</p>`;
+  const open = AG.sessionLink(run);
+  if (!now && !cost && !open) return '';
+  return `<p class="ch-usage">${now ? `<span class="ch-ctx${high ? ' high' : ''}" title="${esc(why)}">${now.window ? `<i class="ch-meter" aria-hidden="true"><i style="width:${Math.max(4, pct)}%"></i></i>` : ''}Context ${tokens(now.context)}${now.window ? ` of ${tokens(now.window)}` : ''}${high ? ', nearly full' : ''}</span> ` : ''}${cost ? `<span title="What this chat’s agents have used so far, at API prices, as Claude Code counts it after each answer. On a Claude plan you don’t pay this; it counts toward your plan’s limits.">${money(cost)} so far</span> ` : ''}${open}</p>`;
 }
 const MAC = /Mac/.test(navigator.platform), ALT = MAC ? 'Option' : 'Alt', PASTE = MAC ? '⌘V' : 'Ctrl+V';
 const menuList = () => matchAgents(menu.query, AG.agentList());

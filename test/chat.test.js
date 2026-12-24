@@ -175,6 +175,8 @@ test('what a chat has cost, and how full the context of the agent you write to i
   assert.deepEqual(u.now, { name: 'Assistant', context: 48000, window: 200000, full: 0.24 });
   assert.deepEqual(chatUsage(chat, item(), runs, 'ci-fixer').now, { name: 'CI fixer', context: 9000, window: 0, full: 0 }, 'no window before its first answer');
   assert.equal(chatUsage(chat, item(), runs, 'investigator').now, null, 'an agent that isn’t in the chat yet has read nothing');
-  assert.deepEqual(chatUsage({ msgs: [] }, item(), [], 'assistant'), { cost: 0, now: null });
+  assert.deepEqual(chatUsage({ msgs: [] }, item(), [], 'assistant'), { cost: 0, now: null, run: null });
+  assert.equal(u.run.agentId, 'assistant', 'the session to open in a terminal is the one of the agent you write to');
+  assert.equal(chatUsage(chat, item(), runs, 'investigator').run, null);
   assert.equal(syncChat({ msgs: [you()] }, item(), [run({ answers: [answer(1, 'Hi', { cost: 0.4 })] })], 30).msgs.at(-1).cost, 0.4);
 });

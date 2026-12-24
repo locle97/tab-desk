@@ -103,9 +103,13 @@ try {
   await idle(1);
   step('a suggested question asks for the folder once, then the agent answers');
 
-  assert.match(await page.textContent('.ch-usage'), /^Context \d+k of 200k\s*\$0\.12 so far$/);
+  assert.match(await page.textContent('.ch-usage'), /^Context \d+k of 200k\s*\$0\.12 so far\s*Open in terminal$/);
   assert.match(await page.getAttribute('.ch-ctx', 'title'), /^Assistant has \d+% of its context in use/);
   await shot('usage');
+  assert.match(await page.getAttribute('.ch-usage [data-act=ag-term]', 'title'), /Assistant’s session[\s\S]*\/context[\s\S]*\/usage[\s\S]*claude --resume \S+$/);
+  await page.click('.ch-usage [data-act=ag-term]');
+  await page.waitForFunction(() => /\/context or \/usage|claude --resume/.test(document.querySelector('.toast')?.textContent || ''));
+  await shot('terminal');
   // Once the run has settled nothing else writes it, so its context can be set (under the lock the app uses).
   await until('the run settles', async () => (await chrome.storage.local.get('agentRuns')).agentRuns.every(r => r.status === 'done'));
   const setContext = n => page.evaluate(n => navigator.locks.request('tabdesk-runs', async () => {

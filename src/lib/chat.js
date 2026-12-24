@@ -184,14 +184,15 @@ export function sessionFor(chat, item, runs, agentId) {
 }
 /**
  * What a chat has cost so far (in dollars, by Claude Code's count), and how full the context of the agent you write to is:
- * { cost, now: { name, context, window, full (0 to 1; 0 while the window isn't known) } }. now is null until that agent has read something.
+ * { cost, now: { name, context, window, full (0 to 1; 0 while the window isn't known) }, run }. now is null until that agent has read something.
+ * run is that agent's session in this chat (null before its first message).
  */
 export function chatUsage(chat, item, runs, agentId) {
   const mine = runsOfChat(chat, item, runs), kept = new Set(mine.map(r => r.id));
   // Only the newest runs are kept: the answers of the others still say what they cost.
   const cost = mine.reduce((n, r) => n + (r.costUsd || 0), 0) + (chat?.msgs || []).reduce((n, m) => n + (kept.has(m.runId) ? 0 : m.cost || 0), 0);
   const r = sessionFor(chat, item, runs, agentId);
-  return { cost, now: r?.context ? { name: r.name, context: r.context, window: r.window || 0, full: r.window ? Math.min(1, r.context / r.window) : 0 } : null };
+  return { cost, now: r?.context ? { name: r.name, context: r.context, window: r.window || 0, full: r.window ? Math.min(1, r.context / r.window) : 0 } : null, run: r };
 }
 /** What an agent may do for a message: only look, or what it's set up for (an agent that only reads may edit when you allow it). */
 export const levelFor = (msg, agent, run) => (msg.keep && run?.level ? run.level : !msg.edit ? 'read' : agent.level === 'read' ? 'edit' : agent.level);
