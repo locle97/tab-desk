@@ -9,7 +9,7 @@
 //   workLinks: { [tab group id]: item id }
 
 import { UNTITLED } from './model.js';
-import { LIVE, isResolved } from './agents.js';
+import { LIVE, isResolved, waitsForYou } from './agents.js';
 
 export const ITEMS_KEY = 'workItems';
 export const LINKS_KEY = 'workLinks';
@@ -87,7 +87,7 @@ export const editorIn = (busy, folder) => { const f = normFolder(folder); return
 export function teamState(agents, runs) {
   return agents.map(agent => {
     const mine = runs.filter(r => r.agentId === agent.id && !isResolved(r));
-    const ask = mine.filter(r => r.status === 'needs_you').length, live = mine.filter(r => LIVE.has(r.status)).length;
+    const ask = mine.filter(waitsForYou).length, live = mine.filter(r => LIVE.has(r.status)).length;
     return { agent, state: ask ? 'ask' : live ? 'working' : 'ready', count: ask || live };
   });
 }

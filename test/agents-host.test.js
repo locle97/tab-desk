@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  permissionArgs, agentArgs, stepOfTool, foldEvent, settle, needsYouOf, agentState, repoOfRemote, expandFolder, whereText,
+  permissionArgs, askOf, ruleText, cleanRules, agentAnswer, agentArgs, stepOfTool, foldEvent, settle, needsYouOf, agentState, repoOfRemote, expandFolder, whereText,
   agentStart, agentStatus, agentReply, agentSay, agentStop, agentRemove, agentFolder, handle,
 } from '../native-host/tab-desk-claude-host.mjs';
 
@@ -35,6 +35,66 @@ test('permission levels: read can’t edit or push, edit can’t push, push can�
   assert.match(deny, /git push \* main/);
   assert.match(deny, /gh pr merge/);
   assert.match(deny, /gh api \*\/merge\*/, 'nor merge through the API');
+});
+
+test('with Tab Desk there to ask, other tools are asked about, and what is refused stays refused', () => {
+  const read = permissionArgs('read', true), push = permissionArgs('push', true);
+  for (const a of [read, push]) {
+    assert.equal(a[a.indexOf('--permission-prompt-tool') + 1], 'stdio');
+    assert.match(a[a.indexOf('--disallowedTools') + 1], /AskUserQuestion.*gh pr merge \*.*git push --force \*.*git push \* main/);
+  }
+  assert.equal(read[read.indexOf('--permission-mode') + 1], 'default');
+  assert.match(read[read.indexOf('--disallowedTools') + 1], /^Edit,Write,NotebookEdit,.*git push \*.*git commit \*/);
+  assert.ok(!permissionArgs('read').includes('--permission-prompt-tool'), 'an extension that can’t show questions gets none');
+});
+
+test('the rules of "always": as Claude Code writes them, never every command or an edit', () => {
+  assert.equal(ruleText({ toolName: 'Bash', ruleContent: 'npm test *' }), 'Bash(npm test *)');
+  assert.equal(ruleText({ toolName: 'Bash', ruleContent: 'python3 -c "print(1, 2)"' }), 'Bash(python3 -c "print\\(1, 2\\)")');
+  for (const r of [{ toolName: 'Bash' }, { toolName: 'Bash', ruleContent: '*' }, { toolName: 'Bash', ruleContent: ':*' }, { toolName: 'Edit' }, { toolName: 'Bash', ruleContent: 'a\nb' }, {}]) assert.equal(ruleText(r), '');
+  assert.deepEqual(cleanRules(['Bash(npm test *)', 'Bash', 'Bash(*)', 'Write', 'mcp__jira', 'mcp__jira', 'x y', 5, 'Bash(a\nb)']), ['Bash(npm test *)', 'mcp__jira', '5']);
+  const suggest = rules => [{ type: 'addRules', behavior: 'allow', rules }, { type: 'setMode', mode: 'acceptEdits' }];
+  const a = askOf('q1', { tool_name: 'Bash', input: { command: 'npm test && rm x' }, permission_suggestions: suggest([{ toolName: 'Bash', ruleContent: 'npm test *' }, { toolName: 'Bash', ruleContent: '*' }]) }, 5);
+  assert.deepEqual(a, { id: 'q1', tool: 'Bash', name: 'Bash', server: '', at: 5, cmd: 'npm test && rm x', rules: [], serverRule: '' }, 'a part that can’t be kept: no "always"');
+  const m = askOf('q2', { tool_name: 'mcp__claude_ai_Jira__search', display_name: 'Search', mcp_server: { name: 'claude.ai Jira' }, input: { q: 'x', n: 5 }, permission_suggestions: suggest([{ toolName: 'mcp__claude_ai_Jira__search' }]) }, 5);
+  assert.deepEqual([m.args, m.rules, m.serverRule], [[['q', 'x'], ['n', '5']], ['mcp__claude_ai_Jira__search'], 'mcp__claude_ai_Jira']);
+});
+
+test('an agent asks, waits, and goes on with the answer; "always" isn’t asked again; a message instead means no', async () => {
+  const { root, repo } = makeRepo();
+  process.env.TABDESK_AGENTS_DIR = join(root, 'agents');
+  process.env.TABDESK_CLAUDE = fakeClaude();
+  process.env.FAKE_CLAUDE_LOG = join(root, 'claude.log');
+  const answer = (ask, say, wide) => agentAnswer('perm0001', { ask, say, wide });
+  await agentStart({ id: 'perm0001', folder: repo, level: 'read', system: '', task: 'jira', minutes: 5, asks: true, allow: [] });
+  let st = await until('perm0001', s => s.asks?.length);
+  assert.equal(st.status, 'running');
+  assert.equal(st.asks[0].serverRule, 'mcp__jira');
+  assert.equal(answer('nope', 'once').code, 'answered');
+  assert.equal(answer(st.asks[0].id, 'maybe').code, 'bad-request');
+  assert.deepEqual(answer(st.asks[0].id, 'always', true).run.asks, []);
+  st = await until('perm0001', s => s.asks?.[0]?.tool === 'Bash');
+  assert.equal(answer(st.asks[0].id, 'no').ok, true);
+  st = await until('perm0001', s => s.status === 'done');
+  assert.match(st.result, /I searched Jira and did not run the tests\./);
+  assert.deepEqual(st.answers[0].steps.filter(s => ['ok', 'no'].includes(s.kind)).map(s => s.text), ['You always allow this: jira, Search Issues', 'You said no: npm test -- checkout']);
+  assert.equal(st.answers[0].steps.find(s => /npm test/.test(s.text)).denied, true);
+  assert.deepEqual(st.asks, []);
+
+  await agentSay('perm0001', { id: 'm2', text: 'jira again', asks: true, allow: ['mcp__jira', 'Bash(*)'] });
+  st = await until('perm0001', s => s.asks?.length);
+  assert.equal(st.asks[0].cmd, 'npm test -- checkout', 'Jira is allowed, and "every command" is not');
+  await agentSay('perm0001', { id: 'm3', text: 'skip the tests' });
+  st = await until('perm0001', s => s.status === 'done' && s.answered === 2);
+  assert.match(st.result, /did not run the tests\.[\s\S]*skip the tests/);
+  const calls = readFileSync(process.env.FAKE_CLAUDE_LOG, 'utf8').trim().split('\n').map(l => JSON.parse(l).args);
+  assert.ok(!calls[0].includes('--settings') && calls[1].includes('--settings'));
+
+  await agentSay('perm0001', { id: 'm4', text: 'jira', allow: [] });
+  await until('perm0001', s => s.asks?.length);
+  agentStop('perm0001');
+  st = await until('perm0001', s => s.status === 'stopped');
+  assert.deepEqual(st.asks, [], 'nothing to answer once it stopped');
 });
 
 test('agentArgs: a new session gets its id and name, a reply resumes it; effort and budget pass through', () => {

@@ -1318,6 +1318,19 @@ body.panel .b-dhead { padding: 10px 8px 4px 14px; } body.panel .b-views { paddin
 .ch-box.bad { background: color-mix(in srgb, var(--danger) 9%, var(--surface)); }
 .ch-box.ask { background: color-mix(in srgb, var(--g-orange) 11%, var(--surface)); }
 .ch-box.ask > b { color: color-mix(in srgb, var(--g-orange) 72%, var(--ink)); }
+.ch-box.perm { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; border: 1px solid var(--g-orange); }
+.ch-box.perm > b { margin: 0; font-size: 14px; color: var(--ink); }
+.ch-box.perm p { margin: 0; } .ch-box.perm .s { font-size: 12.5px; color: var(--muted); }
+.ch-box.perm pre { margin: 0; padding: 8px 10px; max-height: 200px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ch-box.perm dl { margin: 0; display: grid; gap: 3px; max-height: 200px; overflow-y: auto; font-size: 13px; }
+.ch-box.perm dl div { display: flex; gap: 8px; } .ch-box.perm dt { flex: none; color: var(--muted); } .ch-box.perm dd { margin: 0; min-width: 0; white-space: pre-wrap; }
+.ch-box.perm label { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; cursor: pointer; } .ch-box.perm input { flex: none; width: 15px; height: 15px; margin: 2px 0 0; }
+.ch-told { margin: 0; padding: 0; display: grid; gap: 4px; list-style: none; font-size: 13px; color: var(--muted); }
+.ch-told li { display: flex; gap: 7px; min-width: 0; } .ch-told li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-told svg { flex: none; margin-top: 2px; width: 15px; height: 15px; } .ch-told .ok svg { color: var(--g-green); } .ch-told .no svg { color: var(--danger); }
+.pm-list { margin: 0; padding: 0; list-style: none; } .pm-list li { display: flex; align-items: center; gap: 14px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.pm-list li > span { flex: 1; min-width: 0; display: grid; gap: 1px; } .pm-list b { font-size: 13.5px; font-weight: 550; overflow-wrap: anywhere; } .pm-list span span { font-size: 12px; color: var(--muted); }
+.pm-never { margin: 0; padding-left: 18px; font-size: 13.5px; line-height: 1.7; }
 .ch-learned { font-size: 12.5px; color: var(--muted); }
 .ch-acts { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
 .ch-acts .btn { height: auto; min-height: 32px; white-space: normal; text-align: left; }

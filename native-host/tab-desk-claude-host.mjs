@@ -14,7 +14,8 @@
 //            { id, type: 'gh', kind: 'workflow', repo, file: 'ci.yml', branch? }  (a workflow's latest run, read like a run)
 //            { id, type: 'agent-start', run }  (start an agent: a long Claude Code session with tools, in the background)
 //            { id, type: 'agent-status', ids }  { id, type: 'agent-reply', id, text }  { id, type: 'agent-stop', run }
-//            { id, type: 'agent-say', run, msg: { id, text, level, model, files } }  (a chat message: given to the agent while it works, or continues it)
+//            { id, type: 'agent-say', run, msg: { id, text, level, model, files, asks, allow } }  (a chat message: given to the agent while it works, or continues it)
+//            { id, type: 'agent-answer', run, answer: { ask, say: 'once' | 'always' | 'no', wide } }  (the person's answer to a permission question)
 //            { id, type: 'agent-remove', run }  { id, type: 'agent-folder', folder }   (see "Agents" below)
 // Responses: { id, ok: true, version, claude: { path, version }, gh: { path, version } | null }  (ping)
 //            { id, ok: true, data }                                        (gh: what `gh … --json` printed, trimmed)
@@ -33,7 +34,7 @@ import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.10.0';
+export const VERSION = '1.11.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -352,6 +353,7 @@ export async function handle(msg) {
     else if (msg.type === 'agent-status') res = agentStatus(msg.ids);
     else if (msg.type === 'agent-reply') res = await agentReply(msg.run, msg.text);
     else if (msg.type === 'agent-say') res = await agentSay(msg.run, msg.msg);
+    else if (msg.type === 'agent-answer') res = agentAnswer(msg.run, msg.answer);
     else if (msg.type === 'agent-stop') res = agentStop(msg.run);
     else if (msg.type === 'agent-remove') res = await agentRemove(msg.run);
     else if (msg.type === 'agent-folder') res = await agentFolder(msg.folder);
@@ -376,6 +378,8 @@ export async function handle(msg) {
 //   files/       what came with the messages: pasted images, and a long chat as chat.md (see saveFiles)
 //   inbox/       messages the person sent since, one file each. The runner gives them to the working session
 //                (Claude Code reads one after its current step), or continues the session with them once it ended
+//   answers/     the person's answers to its permission questions, one file each (see "Permission questions")
+//   settings.json what the person always allows, as Claude Code settings
 //   events.jsonl Claude Code's stream, as it printed it
 //   state.json   what Tab Desk shows (see agentState)
 //   stop         written by agent-stop, so the runner (or a later status) knows it was stopped on purpose
@@ -418,29 +422,89 @@ export function expandFolder(f, home = homedir()) {
 const isDir = p => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
 /**
- * What the agent may do without asking, as Claude Code flags. Print mode can't ask, so anything not
- * allowed is denied and shows up as a denied step. Claude Code's rules match commands as written: a
- * guard against mistakes, not a sandbox.
+ * What the agent may do without asking, as Claude Code flags. asks: Tab Desk can show its questions, so
+ * Claude Code asks us about anything else (see "Permission questions"); without it that is denied. What's
+ * on --disallowedTools is refused either way, never asked, whatever the person always allows. Claude Code's
+ * rules match commands as written: a guard against mistakes, not a sandbox.
  */
-export function permissionArgs(level) {
+export function permissionArgs(level, asks = false) {
   const READ_CMDS = ['gh pr view *', 'gh pr diff *', 'gh pr checks *', 'gh pr list *', 'gh run view *', 'gh run list *', 'gh issue view *', 'gh issue list *',
     'git log *', 'git diff *', 'git show *', 'git status *', 'git branch *', 'git fetch *', 'git blame *', 'ls *', 'cat *', 'head *', 'tail *', 'wc *', 'find *', 'grep *', 'rg *'];
-  if (level === 'read') {
-    return ['--permission-mode', 'dontAsk', '--allowedTools', ['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch', 'TodoWrite', ...READ_CMDS.map(c => `Bash(${c})`)].join(','),
-      '--disallowedTools', 'Edit,Write,NotebookEdit'];
-  }
   const always = ['gh pr merge *', 'gh api */merge*', 'gh api *mergePullRequest*', 'gh repo delete *', 'gh release *', 'git push --force *', 'git push -f *', 'git push * --force*', 'git push * -f', 'git push * +*',
     'git push * main', 'git push * master', 'git push * HEAD:main', 'git push * HEAD:master', 'git push * *:main', 'git push * *:master', 'rm -rf /*', 'rm -rf ~*'];
+  // Its own question tool has nobody behind it here: agents ask in their answer (NEEDS YOU).
+  const ask = asks ? ['--permission-prompt-tool', 'stdio'] : [], no = asks ? ['AskUserQuestion'] : [];
+  if (level === 'read') {
+    const never = asks ? [...always, 'git push *', 'git push', 'git commit *', 'gh pr close *'].map(c => `Bash(${c})`) : [];
+    return ['--permission-mode', asks ? 'default' : 'dontAsk', ...ask, '--allowedTools', ['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch', 'TodoWrite', ...READ_CMDS.map(c => `Bash(${c})`)].join(','),
+      '--disallowedTools', ['Edit', 'Write', 'NotebookEdit', ...no, ...never].join(',')];
+  }
   const deny = level === 'push' ? always : [...always, 'git push *', 'git push', 'gh pr close *'];
-  return ['--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Grep,Glob,Edit,Write,NotebookEdit,WebFetch,WebSearch,TodoWrite,Task,Bash',
-    '--disallowedTools', deny.map(c => `Bash(${c})`).join(',')];
+  return ['--permission-mode', 'acceptEdits', ...ask, '--allowedTools', 'Read,Grep,Glob,Edit,Write,NotebookEdit,WebFetch,WebSearch,TodoWrite,Task,Bash',
+    '--disallowedTools', [...no, ...deny.map(c => `Bash(${c})`)].join(',')];
+}
+
+/* ---------- Permission questions ---------- */
+// With --permission-prompt-tool stdio, Claude Code sends a "control_request" (can_use_tool) for a tool that isn't
+// allowed yet, and waits. The runner puts it in state.json as an ask, Tab Desk shows it, and `agent-answer` leaves
+// the person's answer in answers/. "Always" also counts for the rest of this session; Tab Desk keeps the list and
+// sends it with every message (allow), and it goes to Claude Code as settings.json.
+
+const EDIT_TOOLS = /^(?:Edit|MultiEdit|Write|NotebookEdit)$/;
+/** A rule as Claude Code writes it: "Bash(npm test *)", "mcp__jira__search". '' when we don't let one be kept: every command, or every edit. */
+export function ruleText({ toolName, ruleContent } = {}) {
+  const t = String(toolName || '');
+  if (!/^[A-Za-z0-9_-]{1,200}$/.test(t) || EDIT_TOOLS.test(t)) return '';
+  const c = ruleContent === undefined ? '' : String(ruleContent).trim();
+  if (t === 'Bash' && /^[*:\s]*$/.test(c)) return '';
+  if (c.length > 400 || /[\r\n\0]/.test(c)) return '';
+  return c ? `${t}(${c.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')})` : t;
+}
+const RULE_RE = /^([A-Za-z0-9_-]{1,200})(?:\(([^\r\n\0]{1,900})\))?$/;
+/** The rules Tab Desk sent, without anything that isn't one we would have offered. */
+export const cleanRules = list => [...new Set((Array.isArray(list) ? list : []).map(String))].filter(r => { const m = RULE_RE.exec(r); return m && !EDIT_TOOLS.test(m[1]) && !(m[1] === 'Bash' && /^[*:\s]*$/.test(m[2] || '')); }).slice(0, 500);
+
+/**
+ * A can_use_tool request as Tab Desk shows it: { id, tool, name, server, cmd | args: [[name, value]], rules (what "always" would allow;
+ * none when Claude Code suggests nothing safe), serverRule (all of an MCP server), at }.
+ */
+export function askOf(id, q, now = Date.now()) {
+  const input = q.input && typeof q.input === 'object' ? q.input : {}, tool = String(q.tool_name || '');
+  const say = v => { const s = typeof v === 'string' ? v : JSON.stringify(v) ?? ''; return s.length > 600 ? `${s.slice(0, 600)}… (cut)` : s; };
+  const all = (q.permission_suggestions || []).filter(s => s?.type === 'addRules' && s.behavior === 'allow').flatMap(s => s.rules || []);
+  const rules = all.map(ruleText);
+  const server = tool.startsWith('mcp__') ? String(q.mcp_server?.name || tool.split('__')[1] || '') : '';
+  const own = `mcp__${server.replace(/[^A-Za-z0-9_-]/g, '_')}`, cmd = tool === 'Bash' ? String(input.command || '') : '';
+  return { id: String(id), tool, name: String(q.display_name || tool).slice(0, 80), server: server.slice(0, 80), at: now,
+    ...(tool === 'Bash' ? { cmd: cmd.length > 4000 ? `${cmd.slice(0, 4000)}… (cut, ${cmd.length} characters in all)` : cmd } : { args: Object.entries(input).slice(0, 12).map(([k, v]) => [k.slice(0, 60), say(v)]) }),
+    // Part of it can't be kept: then "always" would still ask, so it isn't offered.
+    rules: rules.every(Boolean) ? [...new Set(rules)].slice(0, 10) : [],
+    serverRule: server && tool.startsWith(`${own}__`) ? own : '' };
+}
+/** What an answered question was about, for the steps. */
+const askedFor = a => cut1(a.tool === 'Bash' ? a.cmd : a.server ? `${a.server}, ${a.name}` : a.name, 140);
+const NOT_ALLOWED = 'Not allowed: the person said no to this. Go on without it, don’t look for a way around it, and say in your answer what you couldn’t do because of it.';
+const WROTE_INSTEAD = 'Not allowed: instead of saying yes, the person wrote you a message. You get it next. Do what it says.';
+
+/** The person's answer to a question of a working run. answer: { ask, say: 'once' | 'always' | 'no', wide (everything of its MCP server) }. */
+export function agentAnswer(id, answer) {
+  const st = readState(id);
+  if (!st) return { ok: false, code: 'gone', message: 'The helper no longer has this run.' };
+  const ask = String(answer?.ask || ''), say = answer?.say;
+  if (!['once', 'always', 'no'].includes(say)) return { ok: false, code: 'bad-request', message: 'Bad answer.' };
+  if (!LIVE.has(st.status) || !(st.asks || []).some(a => a.id === ask)) return { ok: false, code: 'answered', message: 'It isn’t waiting for this answer any more.' };
+  const box = join(runDir(id), 'answers');
+  mkdirSync(box, { recursive: true });
+  writeJson(join(box, `${Date.now()}-${process.pid}-${said++}.json`), { ask, say, wide: !!answer.wide });
+  return { ok: true, run: { ...st, asks: st.asks.filter(a => a.id !== ask) } };
 }
 
 /** The `claude` arguments for a run (first start) or a reply (resume). */
-export function agentArgs({ model, effort, sessionId, resume = false, systemFile, budget = 0, name = '', level = 'edit' }) {
+export function agentArgs({ model, effort, sessionId, resume = false, systemFile, budget = 0, name = '', level = 'edit', asks = false, settingsFile = '' }) {
   if (!EFFORTS.includes(effort)) effort = DEFAULT_EFFORT;
   const args = ['-p', '--model', model, '--effort', effort, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages',
-    resume ? '--resume' : '--session-id', sessionId, '--append-system-prompt-file', systemFile, ...permissionArgs(level)];
+    resume ? '--resume' : '--session-id', sessionId, '--append-system-prompt-file', systemFile, ...permissionArgs(level, asks)];
+  if (settingsFile) args.push('--settings', settingsFile);
   if (budget > 0) args.push('--max-budget-usd', String(Math.round(budget * 100) / 100));
   if (name && !resume) args.push('--name', String(name).replace(/[\r\n"]/g, ' ').slice(0, 80));
   return args;
@@ -584,7 +648,7 @@ function readState(id) {
   if (!st) return null;
   if (LIVE.has(st.status) && !alive(st.pid) && Date.now() - (st.updatedAt || 0) > 5000) {
     const stopped = existsSync(join(dir, 'stop'));
-    const out = { ...st, status: stopped ? 'stopped' : 'failed', error: stopped ? 'Stopped by you.' : 'The agent’s process ended unexpectedly (was the computer restarted?). Reply to continue it.', now: '', endedAt: Date.now(), pid: 0 };
+    const out = { ...st, status: stopped ? 'stopped' : 'failed', error: stopped ? 'Stopped by you.' : 'The agent’s process ended unexpectedly (was the computer restarted?). Reply to continue it.', now: '', endedAt: Date.now(), pid: 0, asks: [] };
     writeJson(join(dir, 'state.json'), out);
     return out;
   }
@@ -683,16 +747,18 @@ export function saveFiles(dir, text, files) {
   return { text, images };
 }
 
-/** Messages waiting in a run's inbox, oldest first, taken out of it. */
-function takeInbox(dir) {
-  const box = join(dir, 'inbox');
+/** What waits in a run's inbox/ (messages) or answers/, oldest first, taken out of it. */
+function takeFrom(dir, name) {
+  const box = join(dir, name);
   let names = [];
   try { names = readdirSync(box).filter(f => f.endsWith('.json')).sort(); } catch {}
-  return names.map(f => { const m = readJson(join(box, f)); rmSync(join(box, f), { force: true }); return m; }).filter(m => m?.text);
+  return names.map(f => { const m = readJson(join(box, f)); rmSync(join(box, f), { force: true }); return m; }).filter(Boolean);
 }
+const takeInbox = dir => takeFrom(dir, 'inbox').filter(m => m.text);
 
 /**
- * Start a run. run: { id, folder, model, effort, level, branch (the PR's), others (agents in the same folder), system, task, minutes, usd, name }.
+ * Start a run. run: { id, folder, model, effort, level, branch (the PR's), others (agents in the same folder), system, task, minutes, usd, name,
+ * asks (Tab Desk can show its permission questions), allow (the rules the person always allows) }.
  * Writes the run's files and starts the runner in the folder. Replies { ok, run: state }.
  */
 export async function agentStart(r) {
@@ -717,7 +783,7 @@ export async function agentStart(r) {
   const minutes = Math.min(24 * 60, Math.max(1, Math.round(+r.minutes || 60)));
   const usd = Math.min(1000, Math.max(0, +r.usd || 0));
   const effort = EFFORTS.includes(r.effort) ? r.effort : DEFAULT_EFFORT;
-  const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now(), system: String(r.system || ''), others };
+  const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now(), system: String(r.system || ''), others, asks: !!r.asks, allow: cleanRules(r.allow) };
   writeRun(dir, rec);
   const first = saveFiles(dir, task, r.files);
   writeFileSync(join(dir, 'prompt.txt'), first.text, 'utf8');
@@ -742,6 +808,7 @@ let said = 0;
  * Something the person says to an agent. msg: { id, text, level }. A working agent gets it after its current
  * step; otherwise its session continues with it. level: what it may do from now on (only when it isn't working).
  * others: the agents working in the folder now. files: images and longer texts that go with it (saveFiles).
+ * asks, allow: as for agentStart; they count from its next answer on.
  */
 export async function agentSay(id, msg) {
   const t = String(msg?.text || '').trim();
@@ -769,9 +836,9 @@ export async function agentSay(id, msg) {
   try { if (Date.now() - statSync(lock).mtimeMs > 10000) rmSync(lock, { recursive: true, force: true }); } catch {}
   try { mkdirSync(lock); } catch { return { ok: true, run: st, joined: true }; }
   try { rmSync(join(dir, 'stop'), { force: true }); } catch {}
-  writeRun(dir, { ...rec, level, model, others: Array.isArray(msg.others) ? msg.others.map(String) : rec.others });
+  writeRun(dir, { ...rec, level, model, asks: msg.asks === undefined ? !!rec.asks : !!msg.asks, allow: msg.allow ? cleanRules(msg.allow) : rec.allow, others: Array.isArray(msg.others) ? msg.others.map(String) : rec.others });
   const now = Date.now();
-  const next = { ...st, status: 'starting', now: '', error: '', question: '', final: undefined, level, endedAt: 0, updatedAt: now, turnAt: now, costBefore: st.costUsd || 0, turnsBefore: st.turns || 0,
+  const next = { ...st, status: 'starting', now: '', error: '', question: '', final: undefined, asks: [], level, endedAt: 0, updatedAt: now, turnAt: now, costBefore: st.costUsd || 0, turnsBefore: st.turns || 0,
     steps: [...(st.steps || []), { at: now, kind: 'you', text: cut1(t, 200) }].slice(-MAX_STEPS) };
   writeJson(join(dir, 'state.json'), next);
   const pid = spawnRunner(dir, { reply: true });
@@ -812,7 +879,7 @@ export async function agentRemove(id) {
     if (w.code !== 0) kept = rec.worktree;
   }
   try {
-    if (kept) { for (const f of ['run.json', 'system.txt', 'prompt.txt', 'events.jsonl', 'state.json', 'stop', 'runner.log', 'prompt-images.json', 'files']) rmSync(join(dir, f), { recursive: true, force: true }); }
+    if (kept) { for (const f of ['run.json', 'system.txt', 'prompt.txt', 'events.jsonl', 'state.json', 'stop', 'runner.log', 'prompt-images.json', 'files', 'inbox', 'answers', 'settings.json']) rmSync(join(dir, f), { recursive: true, force: true }); }
     else rmSync(dir, { recursive: true, force: true });
   } catch {}
   return { ok: true, kept, branch: rec?.branch || '' };
@@ -876,27 +943,66 @@ export async function runAgent(dir, { reply = false } = {}) {
   /** One claude process: the first messages, then whatever comes in while it works. Ends once it has answered. */
   const session = async (first, resume) => {
     err = '';
-    const args = agentArgs({ model: rec.model, effort: rec.effort, sessionId: st.sessionId || rec.sessionId, resume, systemFile: join(dir, 'system.txt'), budget: rec.usd, name: `Tab Desk · ${rec.name}`, level: rec.level });
+    const allow = rec.asks ? cleanRules(rec.allow) : [], settingsFile = allow.length ? join(dir, 'settings.json') : '';
+    if (settingsFile) writeJson(settingsFile, { permissions: { allow } });
+    const args = agentArgs({ model: rec.model, effort: rec.effort, sessionId: st.sessionId || rec.sessionId, resume, systemFile: join(dir, 'system.txt'), budget: rec.usd, name: `Tab Desk · ${rec.name}`, level: rec.level, asks: !!rec.asks, settingsFile });
     child = spawnStreaming(claude, args, { cwd: rec.cwd });
     st = { ...st, claudePid: child.pid || 0 };
     const waiting = []; // messages it was given and hasn't read yet, in order
-    let open = true;
+    let open = true, closing = null;
     const give = m => { waiting.push(m.id); child.stdin.write(userLine(dir, m)); };
     give({ id: '', ...first });
     if (stopped) killTree(child);
-    const limit = setTimeout(() => stop(`It reached its ${rec.minutes} min limit and was stopped.`), rec.minutes * 60000);
-    limit.unref();
+    const asking = new Map(); // questions it waits on: request id → { input, ask }
+    const setAsks = (p = {}) => { st = { ...st, ...p, asks: [...asking.values()].map(a => a.ask), updatedAt: Date.now() }; save(true); };
+    const answer = (id, say, wide, why = NOT_ALLOWED) => {
+      const q = asking.get(id);
+      if (!q) return;
+      asking.delete(id);
+      const { ask } = q, rules = say !== 'always' ? [] : wide && ask.serverRule ? [{ toolName: ask.serverRule }] : q.rules;
+      const response = say === 'no' ? { behavior: 'deny', message: why }
+        : { behavior: 'allow', updatedInput: q.input, ...(rules.length ? { updatedPermissions: [{ type: 'addRules', rules, behavior: 'allow', destination: 'session' }] } : {}) };
+      child.stdin.write(`${JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: id, response } })}\n`);
+      const text = `${say === 'no' ? 'You said no' : say === 'always' ? 'You always allow this' : 'You allowed it once'}: ${askedFor(ask)}`;
+      setAsks({ steps: [...(st.steps || []), { at: Date.now(), kind: say === 'no' ? 'no' : 'ok', text }].slice(-MAX_STEPS) });
+    };
+    /** Claude Code asks whether it may use a tool, or takes a question back. Anything else it asks us, we can't do. */
+    const onControl = ev => {
+      if (ev.type === 'control_cancel_request') { if (asking.delete(String(ev.request_id))) setAsks(); return; }
+      const id = String(ev.request_id), q = ev.request || {};
+      if (q.subtype !== 'can_use_tool') { child.stdin.write(`${JSON.stringify({ type: 'control_response', response: { subtype: 'error', request_id: id, error: 'Not supported' } })}\n`); return; }
+      const ask = askOf(id, q);
+      const rules = ask.rules.length ? q.permission_suggestions.filter(s => s?.type === 'addRules' && s.behavior === 'allow').flatMap(s => s.rules || []) : [];
+      asking.set(id, { input: q.input || {}, ask, rules });
+      setAsks();
+    };
+    // Its time limit doesn't run while it waits for the person, or while the computer sleeps.
+    let left = rec.minutes * 60000, last = Date.now();
     // A stop request written while we were starting, and messages sent meanwhile.
     const poll = setInterval(() => {
+      const now = Date.now();
+      if (!asking.size) left -= Math.min(5000, now - last);
+      last = now;
       if (existsSync(join(dir, 'stop'))) stop('Stopped by you.');
-      else if (open && !stopped) takeInbox(dir).forEach(give);
+      else if (left <= 0) stop(`It reached its ${rec.minutes} min limit and was stopped.`);
+      if (!open || stopped) return;
+      for (const a of takeFrom(dir, 'answers')) answer(a.ask, a.say, a.wide);
+      // A message instead of an answer: it says what to do, so what it asked for is off.
+      const more = takeInbox(dir);
+      // The message first, so the agent reads it together with that.
+      more.forEach(give);
+      if (more.length) for (const id of [...asking.keys()]) answer(id, 'no', false, WROTE_INSTEAD);
     }, 300);
     const onEvent = ev => {
+      if (/^control_/.test(ev?.type)) { if (ev.type !== 'control_response') onControl(ev); return; }
       // Claude Code repeats each of our messages at the moment it reads it.
       if (isOurs(ev) && waiting.length) { taken([waiting.shift()]); st = { ...st, updatedAt: Date.now() }; save(true); }
       st = foldEvent(st, ev);
-      // It answered. Close its input: it still reads what it was given, then ends. Later messages continue the session.
-      if (ev.type === 'result' && open) { open = false; child.stdin.end(); }
+      // It answered. Close its input, and it ends. Later messages continue the session. A message it was given and hasn't
+      // read yet gets a turn of its own first, which may need the input for a question.
+      clearTimeout(closing);
+      const close = () => { if (open) { open = false; child.stdin.end(); } };
+      if (ev.type === 'result') { if (waiting.length) closing = setTimeout(close, 10000); else close(); }
       save(ev.type === 'result');
     };
     let buf = '';
@@ -917,7 +1023,9 @@ export async function runAgent(dir, { reply = false } = {}) {
     child.stderr.on('data', d => { if (err.length < 64 * 1024) err += d; });
     code = await new Promise(res => { child.on('close', c => res(c)); child.on('error', e => { err += String(e.message || e); res(-1); }); });
     if (buf.trim()) { try { appendFileSync(events, `${lean(buf.trim())}\n`); } catch {} try { onEvent(JSON.parse(buf.trim())); } catch {} }
-    clearTimeout(limit); clearInterval(poll);
+    clearInterval(poll); clearTimeout(closing);
+    st = { ...st, asks: [] };
+    rmSync(join(dir, 'answers'), { recursive: true, force: true });
     taken(waiting);
   };
 

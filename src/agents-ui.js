@@ -5,7 +5,7 @@
 import * as AR from './lib/agent-runs.js';
 import {
   AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, LEVELS, LEVEL_SHORT, MODELS, MINUTES, MAX_AGENTS, MAX_TASK, MAX_INSTRUCTIONS, COLORS, DEFAULT_AGENTS,
-  STATUS_LABEL, cleanAgents, runMeta, terminalCommand, money, runsOfGroup, isResolved, finishOf, groupChipText, groupChipShort, folderBusy, MAX_RUNNING,
+  STATUS_LABEL, cleanAgents, runMeta, terminalCommand, money, runsOfGroup, isResolved, finishOf, groupChipText, groupChipShort, folderBusy, MAX_RUNNING, askOf,
 } from './lib/agents.js';
 import { factsOf } from './lib/guide.js';
 import { markdown } from './lib/markdown.js';
@@ -24,7 +24,7 @@ let poll = null;
 const OS = /Win/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'win' : /Mac/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'mac' : 'linux';
 const BOT = '<svg class="ag-bot" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="5" width="11" height="8" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="6" cy="9" r="1.1" fill="currentColor"/><circle cx="10" cy="9" r="1.1" fill="currentColor"/><path d="M8 5V2.5M6.5 2.5h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 export const botIcon = () => BOT;
-const STEP_ICON = { read: 'R', edit: 'E', run: '$', search: '?', web: 'W', plan: '•', say: '“', you: '›', other: '·' };
+const STEP_ICON = { read: 'R', edit: 'E', run: '$', search: '?', web: 'W', plan: '•', say: '“', you: '›', ok: '✓', no: '✕', other: '·' };
 const CHIP = { starting: 'run', running: 'run', done: 'done', needs_you: 'ask', failed: 'fail', stopped: 'stop' };
 const ago = at => { const s = Math.max(0, Math.round((Date.now() - at) / 1000)); return s < 60 ? 'now' : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`; };
 
@@ -87,8 +87,8 @@ export function rowChip(name) {
   const tip = `${list.slice(0, 5).map(one).join('\n\n')}${list.length > 5 ? `\n\n+${list.length - 5} more` : ''}\nClick to see what ${list.length > 1 ? 'they' : 'it'} did.`;
   const who = agents.find(a => a.id === r.agentId) || { name: r.name, color: 'grey' };
   const working = list.filter(x => LIVE.has(x.status)).length;
-  const lead = working > 1 && LIVE.has(r.status) ? '<span class="ai-spin" aria-hidden="true"></span>' : avatar(who);
-  return `<button class="ag-chip st-${CHIP[r.status] || 'stop'}" data-act="b-open" type="button" title="${esc(tip)}" aria-label="${esc(groupChipText(list))}">${lead}<span>${esc(groupChipShort(list))}</span></button>`;
+  const lead = working > 1 && LIVE.has(r.status) && !askOf(r) ? '<span class="ai-spin" aria-hidden="true"></span>' : avatar(who);
+  return `<button class="ag-chip st-${askOf(r) ? 'ask' : CHIP[r.status] || 'stop'}" data-act="b-open" type="button" title="${esc(tip)}" aria-label="${esc(groupChipText(list))}">${lead}<span>${esc(groupChipShort(list))}</span></button>`;
 }
 
 /** The button on a row that opens the card's chat. */
@@ -390,7 +390,7 @@ export function agentsPanelHtml() {
     <p class="ai-muted ai-small">Hand a task to an agent from a task’s <b>Delegate</b> button. Each run is a Claude Code session on this computer, through the Claude Code helper (Settings › General › Cloud), with your Claude Code sign-in. It works right in the folder you pick (switching to the pull request’s branch when the checkout is clean), keeps going with Chrome closed, and notifies you when it’s done or needs you. A task can have several agents working at once (up to 5 in all). Usage counts toward that Claude account.</p>
     <div class="ag-list" id="agList"></div>
     <div class="wp-foot"><button class="link ai-small" id="agAdd" type="button">+ Add an agent</button><button class="link ai-small" id="agReset" type="button">Add the starter agents</button></div>
-    <p class="ai-muted ai-small">What it may do is enforced with Claude Code’s own permission rules: a guard against mistakes, not a sandbox. Anything not allowed is refused, never asked (nobody is there to answer).</p>`;
+    <p class="ai-muted ai-small">What it may do is enforced with Claude Code’s own permission rules: a guard against mistakes, not a sandbox. For anything else the agent asks you in the chat; what you always allow is under <b>Permissions</b>.</p>`;
 }
 
 /** Wire the editor. Returns { collect() → { agents } | { error }, changed() }. */

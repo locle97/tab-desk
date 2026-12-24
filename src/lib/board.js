@@ -3,6 +3,7 @@
 // Pure functions only, so they can be tested without Chrome; board-ui.js draws and stores.
 
 import { cleanLanes, DEFAULT_STAGES } from './lanes.js';
+import { waitsForYou } from './agents.js';
 
 // The current stages (Settings › Stages). setLanes() refills these in place, so importers see the current ones.
 export const LANES = [];
@@ -142,7 +143,7 @@ setLanes(null);
  * 'agent' (purple) while an agent works on it, 'watch' (blue) while something is watched, else ''.
  */
 export function cardState(watchers = [], runs = []) {
-  if (runs.some(r => r.status === 'needs_you')) return 'ask';
+  if (runs.some(waitsForYou)) return 'ask';
   if (watchers.some(w => w.state === 'met' && !w.seen) || runs.some(r => r.status === 'done' && !r.seen)) return 'done';
   if (runs.some(r => r.status === 'starting' || r.status === 'running')) return 'agent';
   if (watchers.some(w => w.state === 'on')) return 'watch';
@@ -151,7 +152,7 @@ export function cardState(watchers = [], runs = []) {
 
 /** True when this task card needs you: an agent waits on you, or a watcher changed / an agent finished and you haven't seen it. */
 export function cardNeedsYou(watchers = [], runs = []) {
-  return runs.some(r => r.status === 'needs_you')
+  return runs.some(waitsForYou)
     || watchers.some(w => w.state === 'met' && !w.seen)
     || runs.some(r => r.status === 'done' && !r.seen);
 }

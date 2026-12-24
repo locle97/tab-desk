@@ -11,6 +11,7 @@
 import { CLAUDE_EFFORTS } from './ai-core.js';
 import { withoutFacts } from './guide.js';
 import { plain } from './markdown.js';
+import { askWords } from './allowed.js';
 
 export const AGENTS_KEY = 'agents';
 export const RUNS_KEY = 'agentRuns';
@@ -30,6 +31,10 @@ export const MODEL_RE = /^[A-Za-z0-9._:\[\]-]{1,80}$/;
 export const COLORS = ['ink', 'purple', 'cyan', 'green', 'orange', 'blue', 'pink', 'red', 'yellow'];
 export const LIVE = new Set(['starting', 'running']);
 export const SETTLED = ['done', 'needs_you', 'failed', 'stopped'];
+/** What a working agent waits for: its first permission question (see allowed.js), or null. */
+export const askOf = r => (LIVE.has(r?.status) && r.asks?.[0]) || null;
+/** Does it wait for you, with a question in its answer or a permission question? */
+export const waitsForYou = r => r?.status === 'needs_you' || !!askOf(r);
 export const LEVELS = {
   read: { label: 'Read only', sub: 'Read files, search, and run gh and git commands that only read. Good for “find out why…”.' },
   edit: { label: 'Edit and run', sub: 'Also edit files and run any command (tests, builds), and commit. It can’t push.' },
@@ -134,6 +139,7 @@ export function mergeState(run, st) {
   const pick = ['status', 'sessionId', 'cwd', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'context', 'window', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
   const out = { ...run };
   for (const k of pick) if (st[k] !== undefined) out[k] = st[k];
+  out.asks = st.asks || [];
   if (!st.level) out.level = run.level; // an older helper doesn't say
   if (Array.isArray(st.steps)) out.steps = st.steps.slice(-80).map(s => ({ at: s.at, kind: s.kind, text: String(s.text || '').slice(0, 200), ...(s.failed ? { failed: true } : {}), ...(s.denied ? { denied: true } : {}) }));
   return out;
@@ -147,20 +153,21 @@ export function trimRuns(list) {
 }
 
 const RANK = { needs_you: 0, starting: 1, running: 1, failed: 2, done: 3, stopped: 4 };
+const rank = r => (askOf(r) ? 0 : RANK[r.status] ?? 5);
 /** You resolved it, and it hasn't worked since: its card says nothing about it any more. Going on with it brings it back by itself. */
 export const isResolved = r => !!r.resolvedAt && !LIVE.has(r.status) && (r.endedAt || 0) <= r.resolvedAt;
 
 /** A task's runs, several at once: the ones that need you first, then the working ones, then the rest; newest first within each. */
 export function runsOfGroup(runs, group) {
   return (runs || []).filter(r => r.group === group)
-    .sort((a, b) => (RANK[a.status] ?? 5) - (RANK[b.status] ?? 5) || (b.created || 0) - (a.created || 0));
+    .sort((a, b) => rank(a) - rank(b) || (b.created || 0) - (a.created || 0));
 }
 
 /** One line for a card with several runs: what waits for you first, then "2 agents working", else the latest. */
 export function groupChipText(list) {
   if (!list?.length) return '';
   const working = list.filter(r => LIVE.has(r.status)).length;
-  return LIVE.has(list[0].status) && working > 1 ? `${working} agents working` : chipText(list[0]);
+  return LIVE.has(list[0].status) && !askOf(list[0]) && working > 1 ? `${working} agents working` : chipText(list[0]);
 }
 
 /** The same in a few words, for a narrow card: what the agent is doing, or how it ended. */
@@ -168,6 +175,7 @@ export function groupChipShort(list) {
   if (!list?.length) return '';
   const working = list.filter(r => LIVE.has(r.status)).length;
   const head = list[0];
+  if (askOf(head)) return 'Needs your OK';
   if (LIVE.has(head.status)) return working > 1 ? `${working} agents working` : doingOf(head);
   return { needs_you: 'Needs you', done: head.talk ? 'Answered' : 'Done', failed: 'Failed', limit: 'Hit its limit', stopped: 'Stopped' }[head.status] || STATUS_LABEL[head.status] || '';
 }
@@ -234,7 +242,7 @@ function toolWord(name) {
 /** The latest step of the turn a run is in: a tool it used, not its words or yours. */
 function stepNow(run) {
   const from = run.answers?.at(-1)?.at || 0;
-  return (run.steps || []).findLast(x => x.at > from && x.kind !== 'you' && x.kind !== 'say');
+  return (run.steps || []).findLast(x => x.at > from && !['you', 'say', 'ok', 'no'].includes(x.kind));
 }
 /**
  * What a working agent is doing, in a few words: "Running tests", "Editing retry.ts", "Using Jira".
@@ -244,6 +252,7 @@ export function doingOf(run) {
   if (!LIVE.has(run?.status)) return '';
   if (/^Stopping/.test(run.now || '')) return 'Stopping';
   if (run.status === 'starting') return 'Starting';
+  if (askOf(run)) return 'Waiting for your OK';
   const s = stepNow(run);
   if (!s) return 'Thinking';
   const text = String(s.text || '');
@@ -272,13 +281,15 @@ const lower = s => s[0].toLowerCase() + s.slice(1);
 /** The row chip's words: "CI fixer · running tests", "CI fixer needs you". */
 export function chipText(run) {
   const n = run.name || 'Agent';
+  if (askOf(run)) return `${n} needs your OK`;
   if (LIVE.has(run.status)) return `${n} · ${lower(doingOf(run))}`;
   return { done: run.talk ? `${n} answered` : `${n} done`, needs_you: `${n} needs you`, failed: `${n} failed`, stopped: `${n} stopped` }[run.status] || n;
 }
 
 /** A notification's title and message for a run that settled. */
 export function notification(run) {
-  const where = run.group ? ` · ${run.group}` : '';
+  const where = run.group ? ` · ${run.group}` : '', ask = askOf(run);
+  if (ask) return { title: `${run.name} needs your OK${where}`.slice(0, 120), message: askWords(ask, run.name).line.slice(0, 300) };
   const notDone = run.status === 'done' ? finishOf(run.result).notDone : '';
   if (notDone) return { title: `${run.name} couldn’t finish${where}`.slice(0, 120), message: notDone.slice(0, 300) };
   const title = { done: `${run.name} ${run.talk ? 'answered' : 'finished'}${where}`, needs_you: `${run.name} needs you${where}`, failed: `${run.name} failed${where}`, stopped: `${run.name} stopped${where}` }[run.status] || `${run.name}${where}`;

@@ -1,7 +1,7 @@
 // Toolbar badge: how many task cards need you (board.js needsYouCount). Empty when 0.
 import { needsYouCount } from './board.js';
 import { WATCH_KEY } from './watch.js';
-import { RUNS_KEY, isResolved } from './agents.js';
+import { RUNS_KEY, isResolved, waitsForYou } from './agents.js';
 import { parsePrUrl, faviconCi } from './pr.js';
 import { UNTITLED } from './model.js';
 
@@ -16,7 +16,7 @@ const ciFails = ci => (ci && typeof ci === 'object' ? ci.state : ci) === 'fail';
 export function cardReason(card = {}) {
   const watchers = card.watchers || [], runs = card.runs || [];
   if (ciFails(card.ci)) return 'CI failed';
-  if (runs.some(r => r.status === 'needs_you')) return 'agent needs you';
+  if (runs.some(waitsForYou)) return 'agent needs you';
   if (watchers.some(w => w.state === 'met' && !w.seen)) return 'watcher changed';
   if (runs.some(r => r.status === 'done' && !r.seen)) return 'agent finished';
   return '';
@@ -30,7 +30,7 @@ export function badgeState(cards = []) {
   const counted = [];
   for (const c of cards) { const reason = c && cardReason(c); if (reason) counted.push({ group: c.group, reason, c }); }
   const red = counted.some(x => ciFails(x.c.ci));
-  const orange = counted.some(x => (x.c.runs || []).some(r => r.status === 'needs_you'));
+  const orange = counted.some(x => (x.c.runs || []).some(waitsForYou));
   return {
     count: counted.length,
     color: red ? COLOR_RED : orange ? COLOR_ORANGE : COLOR_BLUE,
@@ -46,7 +46,7 @@ export function waitingSince(card = {}) {
   const t = [];
   if (ciFails(card.ci)) t.push(firstNum(card.ciAt, card.ci?.at, card.ci?.since));
   for (const r of card.runs || []) {
-    if (r.status === 'needs_you' || (r.status === 'done' && !r.seen)) t.push(firstNum(r.status === 'done' ? r.endedAt : null, r.updatedAt, r.endedAt, r.startedAt));
+    if (waitsForYou(r) || (r.status === 'done' && !r.seen)) t.push(firstNum(r.status === 'done' ? r.endedAt : null, r.updatedAt, r.endedAt, r.startedAt));
   }
   for (const w of card.watchers || []) if (w.state === 'met' && !w.seen) t.push(firstNum(w.lastChange, w.metAt, w.updatedAt));
   const known = t.filter(x => x != null);
@@ -75,7 +75,7 @@ export const BADGE_KEYS = [WATCH_KEY, RUNS_KEY, PR_KEY];
 export function nextTarget(card, groups = []) {
   if (!card) return null;
   const runs = card.runs || [];
-  const run = runs.find(r => r.status === 'needs_you') || runs.find(r => r.status === 'done' && !r.seen);
+  const run = runs.find(waitsForYou) || runs.find(r => r.status === 'done' && !r.seen);
   if (run && /^[a-z0-9]+$/.test(String(run.id))) return `agent=${run.id}`;
   const g = (groups || []).find(x => (x.title || UNTITLED) === card.group);
   return g ? `group=${g.id}` : '';
