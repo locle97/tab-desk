@@ -22,6 +22,10 @@ export const MAX_INSTRUCTIONS = 4000;
 export const MAX_TASK = 8000;
 export const MAX_MESSAGE = 8000;
 export const MODELS = ['sonnet', 'opus', 'haiku'];
+/** What each is good for, in the chat's model picker (cheapest first). */
+export const MODEL_SUBS = { haiku: 'Fastest and cheapest. Good for quick questions.', sonnet: 'Good for most work.', opus: 'The strongest of the three. Costs the most.' };
+/** A model as you read it: "Sonnet", or a full name without its "claude-". */
+export const modelName = m => (MODELS.includes(m) ? m[0].toUpperCase() + m.slice(1) : String(m || '').replace(/^claude-/, ''));
 export const MODEL_RE = /^[A-Za-z0-9._:\[\]-]{1,80}$/;
 export const COLORS = ['ink', 'purple', 'cyan', 'green', 'orange', 'blue', 'pink', 'red', 'yellow'];
 export const LIVE = new Set(['starting', 'running']);

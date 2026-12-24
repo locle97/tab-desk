@@ -89,6 +89,8 @@ try {
   await row('Webhook retries').waitFor();
   await row('Webhook retries').locator('.b-name').click();
   await page.waitForSelector('.ch-empty button:has-text("#139")');
+  assert.match(await page.textContent('.ch-mode'), /Can change files/, 'a new chat may change files');
+  assert.equal((await page.textContent('.ch-model')).trim(), 'Sonnet', 'a new chat starts on the agent’s model');
   await shot('empty');
   await page.click('.ch-empty button >> nth=0');
   await page.waitForSelector('#chMsg-x, .ch-compose .wk-ask-folder');
@@ -102,9 +104,13 @@ try {
   await idle(1);
   step('a suggested question asks for the folder once, then the agent answers');
 
-  assert.match(await page.textContent('.ch-usage'), /^Context \d+k of 200k\s*\$0\.12 so far$/);
+  assert.match(await page.textContent('.ch-usage'), /^Context \d+k of 200k\s*\$0\.12 so far\s*Open in terminal$/);
   assert.match(await page.getAttribute('.ch-ctx', 'title'), /^Assistant has \d+% of its context in use/);
   await shot('usage');
+  assert.match(await page.getAttribute('.ch-usage [data-act=ag-term]', 'title'), /Assistant’s session[\s\S]*\/context[\s\S]*\/usage[\s\S]*claude --resume \S+$/);
+  await page.click('.ch-usage [data-act=ag-term]');
+  await page.waitForFunction(() => /\/context or \/usage|claude --resume/.test(document.querySelector('.toast')?.textContent || ''));
+  await shot('terminal');
   // Once the run has settled nothing else writes it, so its context can be set (under the lock the app uses).
   await until('the run settles', async () => (await chrome.storage.local.get('agentRuns')).agentRuns.every(r => r.status === 'done'));
   const setContext = n => page.evaluate(n => navigator.locks.request('tabdesk-runs', async () => {
@@ -118,6 +124,8 @@ try {
   await page.waitForSelector('.ch-ctx:not(.high)');
   step('under the message box: how full the agent’s context is, and what the chat has cost; a nearly full one stands out');
 
+  await page.click('.ch-mode');
+  await page.waitForSelector('.ch-mode:not(.on)');
   await ask('Why is it slow? Look at the check');
   await page.waitForSelector('.ch-msg .ch-tools:has-text("so far")');
   await page.locator('.ch-field textarea').pressSequentially('and look at the pric');
@@ -159,6 +167,13 @@ try {
   await idle(3);
 
   /* "Fix it" lets it change files; "Look only" was kept until then. */
+  await page.click('.ch-model');
+  await page.waitForSelector('.ch-menu.models p:has-text("at full price")');
+  assert.deepEqual(await page.$$eval('.ch-menu.models b', ns => ns.map(n => n.textContent)), ['Haiku', 'Sonnet now', 'Opus']);
+  await shot('models');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.ch-model').textContent.trim() === 'Opus' && !document.querySelector('.ch-menu'));
   await ask('why again');
   await idle(4);
   await page.click('.ch-acts [data-act=ch-fix]');
@@ -168,8 +183,9 @@ try {
   let all = await runs();
   assert.equal(all.length, 1, 'one session for the whole talk');
   assert.equal(all[0].level, 'push');
-  assert.deepEqual((await chat()).filter(m => m.from === 'agent').map(m => m.level), ['read', 'read', 'read', 'read', 'push']);
-  step('follow-up buttons, and Fix it, which lets it change files in the same session');
+  assert.equal(all[0].model, 'opus', 'the model you picked, kept for the next message');
+  assert.deepEqual((await chat()).filter(m => m.from === 'agent').map(m => m.level), ['push', 'read', 'read', 'read', 'push']);
+  step('follow-up buttons, another model, and Fix it, which lets it change files in the same session');
 
   /* Another agent joins with @, and knows what was said. */
   await page.locator('.ch-field textarea').pressSequentially('@inv');
@@ -255,6 +271,11 @@ try {
   await page.reload();
   await row('Webhook retries').locator('.b-name').click();
   await page.waitForSelector('.ch-empty');
+  // Two chats that may change files take turns in the folder; one that only looks works on beside the other.
+  assert.match(await page.textContent('.ch-mode'), /Can change files/, 'so may the next new chat');
+  assert.equal((await page.textContent('.ch-model')).trim(), 'Sonnet', 'and it is back on the default model');
+  await page.click('.ch-mode');
+  await page.waitForSelector('.ch-mode:not(.on)');
   await ask('sleep on a second topic');
   await page.waitForSelector('.ch-now');
   await page.click('.b-views [data-act=ch-history]');
@@ -338,6 +359,7 @@ try {
   await panel.waitForTimeout(500);
   if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'panel.png') });
   assert.equal(await panel.isVisible('.ch-usage'), true);
+  assert.equal(await panel.evaluate(() => { const n = document.querySelector('.ch-row'), s = n.querySelector('.ch-send'), m = n.querySelector('.ch-model span'); return m.scrollWidth <= m.clientWidth && n.scrollWidth <= n.clientWidth && s.getBoundingClientRect().right <= n.getBoundingClientRect().right + 1; }), true, 'the row under the field fits');
   assert.equal(await panel.evaluate(() => { const n = document.querySelector('.b-detail'); return n.scrollWidth <= n.clientWidth && document.querySelector('.ch-in').scrollWidth <= document.querySelector('.ch-in').clientWidth; }), true);
   step('the side panel has the same chat, and nothing sticks out');
 

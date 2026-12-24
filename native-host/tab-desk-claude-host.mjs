@@ -14,7 +14,7 @@
 //            { id, type: 'gh', kind: 'workflow', repo, file: 'ci.yml', branch? }  (a workflow's latest run, read like a run)
 //            { id, type: 'agent-start', run }  (start an agent: a long Claude Code session with tools, in the background)
 //            { id, type: 'agent-status', ids }  { id, type: 'agent-reply', id, text }  { id, type: 'agent-stop', run }
-//            { id, type: 'agent-say', run, msg: { id, text, level, files } }  (a chat message: given to the agent while it works, or continues it)
+//            { id, type: 'agent-say', run, msg: { id, text, level, model, files } }  (a chat message: given to the agent while it works, or continues it)
 //            { id, type: 'agent-remove', run }  { id, type: 'agent-folder', folder }   (see "Agents" below)
 // Responses: { id, ok: true, version, claude: { path, version }, gh: { path, version } | null }  (ping)
 //            { id, ok: true, data }                                        (gh: what `gh … --json` printed, trimmed)
@@ -33,7 +33,7 @@ import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.9.0';
+export const VERSION = '1.10.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -755,6 +755,9 @@ export async function agentSay(id, msg) {
   if (!isDir(rec.cwd)) return { ok: false, code: 'folder', message: `Its folder ${rec.cwd} is gone, so it can’t continue.` };
   const level = AGENT_LEVELS.includes(msg.level) ? msg.level : rec.level;
   if (LIVE.has(st.status) && level !== rec.level) return { ok: false, code: 'busy', message: 'What an agent may do can only change between two answers. Wait for this one.' };
+  const model = String(msg.model || rec.model).trim();
+  if (!MODEL_RE.test(model)) return { ok: false, code: 'model', message: 'That model name isn’t valid. Try “sonnet”.' };
+  if (LIVE.has(st.status) && model !== rec.model) return { ok: false, code: 'busy', message: 'An agent’s model can only change between two answers. Wait for this one.' };
   const file = join(dir, 'inbox', `${Date.now()}-${String(said++).padStart(4, '0')}-${process.pid}.json`);
   mkdirSync(join(dir, 'inbox'), { recursive: true });
   writeJson(file, { id: String(msg.id || '').slice(0, 60), ...saveFiles(dir, t, msg.files) });
@@ -766,7 +769,7 @@ export async function agentSay(id, msg) {
   try { if (Date.now() - statSync(lock).mtimeMs > 10000) rmSync(lock, { recursive: true, force: true }); } catch {}
   try { mkdirSync(lock); } catch { return { ok: true, run: st, joined: true }; }
   try { rmSync(join(dir, 'stop'), { force: true }); } catch {}
-  writeRun(dir, { ...rec, level, others: Array.isArray(msg.others) ? msg.others.map(String) : rec.others });
+  writeRun(dir, { ...rec, level, model, others: Array.isArray(msg.others) ? msg.others.map(String) : rec.others });
   const now = Date.now();
   const next = { ...st, status: 'starting', now: '', error: '', question: '', final: undefined, level, endedAt: 0, updatedAt: now, turnAt: now, costBefore: st.costUsd || 0, turnsBefore: st.turns || 0,
     steps: [...(st.steps || []), { at: now, kind: 'you', text: cut1(t, 200) }].slice(-MAX_STEPS) };

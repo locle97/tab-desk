@@ -106,6 +106,9 @@ export function cardSection(name, told = new Set()) {
 /** For the steps of an answer: go on with its session in a terminal. */
 export const terminalLink = r => (r && terminalCommand(r, OS) ? `<div class="ch-tools" data-run="${ctx.esc(r.id)}"><button class="link" data-act="ag-term" type="button" title="Copy: ${ctx.esc(terminalCommand(r, OS))}">Open in terminal</button></div>` : '');
 
+/** Under the message box: the same for the session of the agent you write to, to look into it with Claude Code's own commands. */
+export const sessionLink = r => (r && terminalCommand(r, OS) ? `<button class="link" data-act="ag-term" data-run="${ctx.esc(r.id)}" type="button" title="${ctx.esc(`Copies the command that opens ${r.name}’s session in a terminal. There, /context shows what fills its context and /usage what it used.\n${terminalCommand(r, OS)}`)}">Open in terminal</button>` : '');
+
 /** One run: who, how it's going, the task, its steps, the result or question, and what you can do. */
 function runHtml(r, open, { fold = false } = {}) {
   const esc = ctx.esc;
@@ -170,7 +173,7 @@ export function handleAgentAction(a, el, e, r) {
     }
     case 'ag-term': {
       const cmd = terminalCommand(run, OS);
-      navigator.clipboard.writeText(cmd).then(() => ctx.toast(`Copied. Paste it in a terminal to take over the session.${run && LIVE.has(run.status) ? ' Stop the agent first, so two don’t work at once.' : ''}`), () => ctx.toast(esc(cmd)));
+      navigator.clipboard.writeText(cmd).then(() => ctx.toast(`Copied. Paste it in a terminal to open the session. Type /context or /usage there to see what it uses.${run && LIVE.has(run.status) ? ' Stop the agent first, so two don’t work at once.' : ''}`), () => ctx.toast(esc(cmd)));
       return true;
     }
     case 'ag-pr': if (run?.prUrl) chrome.tabs.create({ url: run.prUrl, active: true }); return true;

@@ -6,7 +6,7 @@
 //   cardChats: { [work item id]: chat }           the chat you have open on the card
 //   cardChatsOld: { [work item id]: [chat] }      its earlier ones (History), newest first
 //   chat: { id, since, reopened, closed, resolved (when you resolved it), cutAt, told: { [run id]: hash of the tabs it has }, heard: { [run id]: [ids of messages it was told] }, msgs: [msg] }
-//     yours:       { id, at, from: 'you', text, agentId, agentName, edit, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo (the task of an agent you delegated to),
+//     yours:       { id, at, from: 'you', text, agentId, agentName, edit, model, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo (the task of an agent you delegated to),
 //                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote }, got: { msgs, images, tabs, again } (what a new agent was given) }
 //     an agent's:  { id: '<run>:<n>', at, from: 'agent', runId, agentId, name, text, error, stopped, startedAt, count, steps, level }
 
@@ -184,17 +184,21 @@ export function sessionFor(chat, item, runs, agentId) {
 }
 /**
  * What a chat has cost so far (in dollars, by Claude Code's count), and how full the context of the agent you write to is:
- * { cost, now: { name, context, window, full (0 to 1; 0 while the window isn't known) } }. now is null until that agent has read something.
+ * { cost, now: { name, context, window, full (0 to 1; 0 while the window isn't known) }, run }. now is null until that agent has read something.
+ * run is that agent's session in this chat (null before its first message).
  */
 export function chatUsage(chat, item, runs, agentId) {
   const mine = runsOfChat(chat, item, runs), kept = new Set(mine.map(r => r.id));
   // Only the newest runs are kept: the answers of the others still say what they cost.
   const cost = mine.reduce((n, r) => n + (r.costUsd || 0), 0) + (chat?.msgs || []).reduce((n, m) => n + (kept.has(m.runId) ? 0 : m.cost || 0), 0);
   const r = sessionFor(chat, item, runs, agentId);
-  return { cost, now: r?.context ? { name: r.name, context: r.context, window: r.window || 0, full: r.window ? Math.min(1, r.context / r.window) : 0 } : null };
+  return { cost, now: r?.context ? { name: r.name, context: r.context, window: r.window || 0, full: r.window ? Math.min(1, r.context / r.window) : 0 } : null, run: r };
 }
 /** What an agent may do for a message: only look, or what it's set up for (an agent that only reads may edit when you allow it). */
 export const levelFor = (msg, agent, run) => (msg.keep && run?.level ? run.level : !msg.edit ? 'read' : agent.level === 'read' ? 'edit' : agent.level);
+
+/** The model that answers a message; one from before you could pick goes on with its session's. */
+export const modelFor = (msg, agent, run) => msg.model || run?.model || agent.model;
 
 /** Why a message can't go yet: { why, text }, or null when it can. */
 export function chatWait(msg, { chat, item, runs, agents }) {
@@ -203,7 +207,8 @@ export function chatWait(msg, { chat, item, runs, agents }) {
   const mine = chat.msgs.filter(m => m.from === 'you' && m.agentId === msg.agentId && (m.state === 'queued' || m.state === 'sending'));
   if (mine[0] && mine[0].id !== msg.id) return { why: 'turn', text: 'Next in line' };
   const run = sessionFor(chat, item, runs, msg.agentId), live = !!run && LIVE.has(run.status), level = levelFor(msg, agent, run);
-  if (live) return level === run.level ? null : { why: 'level', text: `${agent.name} gets this after its answer, since it changes what it may do` };
+  if (live && level !== run.level) return { why: 'level', text: `${agent.name} gets this after its answer, since it changes what it may do` };
+  if (live) return modelFor(msg, agent, run) === run.model ? null : { why: 'model', text: `${agent.name} gets this after its answer, since the model changes` };
   const busy = runningNow(runs);
   if (busy.length >= MAX_RUNNING) return { why: 'full', text: `Waiting: ${MAX_RUNNING} agents are already working` };
   const other = level !== 'read' && !msg.anyway && editorIn(busy, run?.folder || item.folder);
@@ -281,10 +286,18 @@ export function defaultAgent(chat, agents) {
   const last = [...(chat?.msgs || [])].reverse().find(m => agents.some(a => a.id === m.agentId));
   return agents.find(a => a.id === last?.agentId) || agents.find(a => a.id === ASSISTANT) || agents[0] || null;
 }
-/** May it change files? As in your last message to that agent; one you delegated to goes on with what it may do. */
-export function defaultEdit(chat, agentId, run) {
-  const last = [...(chat?.msgs || [])].reverse().find(m => m.from === 'you' && m.agentId === agentId);
-  return last && !last.todo && !last.keep ? !!last.edit : !!run && run.level !== 'read';
+/**
+ * May it change files? As in your last message to that agent; one you delegated to goes on with what it may do.
+ * To start with, yes, unless you set the agent up as read only.
+ */
+export function defaultEdit(chat, agent, run) {
+  const last = [...(chat?.msgs || [])].reverse().find(m => m.from === 'you' && m.agentId === agent.id);
+  return last && !last.todo && !last.keep ? !!last.edit : (run || agent).level !== 'read';
+}
+/** The model your next message goes to: as in your last one to that agent in this chat. A new chat starts on the agent's own (Settings › Agents). */
+export function defaultModel(chat, agent, run) {
+  const last = [...(chat?.msgs || [])].reverse().find(m => m.from === 'you' && m.agentId === agent.id && m.model);
+  return last?.model || run?.model || agent.model;
 }
 
 /** Up to three questions to start a chat, from the card's tabs. c: contextOfTabs(). */

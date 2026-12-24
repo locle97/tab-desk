@@ -1,9 +1,9 @@
 // The chat on an open card: you and the card's agents. Messages, what an agent is doing now, its answers
-// (formatted: lib/markdown.js), and the composer: "@" picks an agent, "Look only" or "Can change files", images you paste.
+// (formatted: lib/markdown.js), and the composer: "@" picks an agent, its model, "Look only" or "Can change files", images you paste.
 // History lists the card's earlier chats.
 // Rules: lib/chat.js. Storage: lib/chat-run.js. The background page sends the messages.
 
-import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, chatUsage, findChats, chatResolved, canResolve, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, starters } from './lib/chat.js';
+import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, chatUsage, findChats, chatResolved, canResolve, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, defaultModel, starters } from './lib/chat.js';
 import * as CR from './lib/chat-run.js';
 import * as IM from './lib/images.js';
 import * as WR from './lib/work-run.js';
@@ -11,7 +11,7 @@ import * as AR from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
 import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
-import { LIVE, LEVELS, MAX_MESSAGE, money, tokens, doingOf, doingDetail } from './lib/agents.js';
+import { LIVE, LEVELS, MAX_MESSAGE, MODEL_SUBS, modelName, money, tokens, doingOf, doingDetail } from './lib/agents.js';
 import { parseMention, mentionAt, matchAgents } from './lib/work.js';
 import { markdown, plain } from './lib/markdown.js';
 import { prKey } from './lib/pr.js';
@@ -22,13 +22,14 @@ let older = {};                // item id → its earlier chats
 let prCache = {};
 const pickedAgent = new Map(); // group id → the agent you picked for the next message
 const pickedEdit = new Map();  // group id → may it change files, when you switched it
+const pickedModel = new Map(); // group id → { agent id: the model you picked for it in this chat }
 const stepsOpen = new Set();   // answers (or runs that work) with their steps shown
 const waiting = new Map();     // group id → a message that waits for you to give a folder
 const answered = new Set();    // answers whose buttons you used or put away
 const listing = new Set();     // groups whose chat shows its History
 const added = new Map();       // group id → { images, about } that go with the next message
 const given = new Set();       // messages whose "See what it got" is open
-let menu = null;               // { gid, query, i, at } the open agent picker
+let menu = null;               // { gid, query, i, at } the open agent picker, or { gid, model: true, i } the model picker
 let toBottom = true;           // the next draw goes to the end of the chat
 
 const SVG = (d, w = 1.7) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -54,7 +55,7 @@ export async function initChat(c) {
   WK.fields.chat = { input: onInput, key: onKey };
   // You're marking text in an answer: the redraw waits until you let go of it.
   document.addEventListener('selectionchange', () => { if (held && !selecting()) { held = false; ctx.renderBoardIfShown(); } });
-  document.addEventListener('pointerdown', e => { if (menu && !e.target.closest('.ch-menu, .ch-who')) { menu = null; document.querySelector('.ch-menu')?.remove(); } });
+  document.addEventListener('pointerdown', e => { if (menu && !e.target.closest('.ch-menu, .ch-who, .ch-model')) { menu = null; document.querySelector('.ch-menu')?.remove(); } });
   document.addEventListener('paste', onPaste);
   document.addEventListener('change', e => { if (e.target.matches?.('[data-chpics]')) { const r = rowOfEl(e.target); if (r) addImages(r, [...e.target.files]); } });
   setInterval(watching, 5000);
@@ -95,7 +96,8 @@ export function watching() {
 }
 
 const targetOf = (r, chat) => AG.agentList().find(a => a.id === pickedAgent.get(r.g.id)) || defaultAgent(chat, AG.agentList());
-const editOf = (r, chat, item, agent) => pickedEdit.get(r.g.id) ?? (agent ? defaultEdit(chat, agent.id, item && sessionFor(chat, item, AG.allRuns(), agent.id)) : false);
+const editOf = (r, chat, item, agent) => pickedEdit.get(r.g.id) ?? (agent ? defaultEdit(chat, agent, item && sessionFor(chat, item, AG.allRuns(), agent.id)) : false);
+const modelOf = (r, chat, item, agent) => pickedModel.get(r.g.id)?.[agent.id] || defaultModel(chat, agent, item && sessionFor(chat, item, AG.allRuns(), agent.id));
 
 /* ---------- drawing ---------- */
 
@@ -266,7 +268,7 @@ function theirs(m, { repo, last, r, chat, item }) {
 function composer(r, { chat, item, agent, live }) {
   const esc = ctx.esc, id = r.g.id, key = `chMsg-${id}`;
   if (!agent) return `<div class="ch-compose"><p class="ch-aside">You have no agents. <button class="link" data-act="ch-agents" type="button">Add one in Settings</button></p></div>`;
-  const draft = WK.draftOf(key), allow = editOf(r, chat, item, agent);
+  const draft = WK.draftOf(key), allow = editOf(r, chat, item, agent), model = modelOf(r, chat, item, agent);
   const lv = agent.level === 'read' ? 'edit' : agent.level;
   const working = live.some(x => x.agentId === agent.id);
   const plus = addedTo(id), full = !!(plus.images.length || plus.about);
@@ -274,23 +276,35 @@ function composer(r, { chat, item, agent, live }) {
   const stop = live.length === 1 && !draft.trim() && !full ? live[0] : null;
   return `<div class="ch-compose" data-gid="${id}">
     ${waiting.has(id) ? `<div class="wk-ask-folder"><label for="chFolder-${id}">Which folder on this computer should it work in? You’re asked once per card.</label><div class="wk-line"><input type="text" id="chFolder-${id}" data-wk="chat" data-chf list="chFolders" spellcheck="false" placeholder="~/code/app" value="${esc(WK.draftOf(`chFolder-${id}`))}">${btn('folder', 'Use this folder', { cls: 'btn sm primary' })}</div>${WK.folderOptions('chFolders')}</div>` : ''}
-    ${menu?.gid === id ? menuHtml(agent) : ''}
+    ${menu?.gid === id ? (menu.model ? modelsHtml(r, chat, item, agent) : menuHtml(agent)) : ''}
     <div class="ch-field${plus.images.length ? ' has' : ''}">${addedHtml(id)}<textarea id="${key}" data-wk="chat" rows="2" maxlength="${MAX_MESSAGE}" placeholder="${esc(hint)}" aria-label="Message to ${esc(agent.name)}">${esc(draft)}</textarea>
-      <div class="ch-row"><button class="ch-who" data-act="ch-who" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id}" title="Who gets your message. You can also type @">${AG.avatar(agent)}<span>${esc(agent.name)}</span>${ICO.down}</button>
-        <button class="ch-mode${allow ? ' on' : ''}" data-act="ch-mode" type="button" aria-pressed="${allow}" title="${esc(allow ? `${LEVELS[lv].sub} Click for Look only.` : 'It reads and searches, and changes nothing. Click to let it change files.')}">${allow ? ICO.pen : ICO.eye}<span>${allow ? 'Can change files' : 'Look only'}</span></button>
+      <div class="ch-row"><button class="ch-who" data-act="ch-who" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id && !menu.model}" title="Who gets your message. You can also type @">${AG.avatar(agent)}<span>${esc(agent.name)}</span>${ICO.down}</button>
+        <button class="ch-model" data-act="ch-model" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id && !!menu.model}" title="The model that answers your next message" aria-label="Model: ${esc(modelName(model))}"><span>${esc(modelName(model))}</span>${ICO.down}</button>
+        <button class="ch-mode${allow ? ' on' : ''}" data-act="ch-mode" type="button" aria-pressed="${allow}" title="${esc(allow ? `${LEVELS[lv].sub} Click for Look only.` : 'It reads and searches, and changes nothing. Click to let it change files.')}">${allow ? ICO.pen : ICO.eye}${allow ? '<span class="long">Can change files</span><span class="short">Can edit</span>' : '<span>Look only</span>'}</button>
         <label class="ch-add" title="Add an image. ${esc(PASTE)} pastes one.">${ICO.img}<input type="file" data-chpics accept="image/png,image/jpeg,image/gif,image/webp" multiple aria-label="Add an image"></label>
         <span class="grow"></span>
         ${stop ? `<button class="ch-send stop" data-act="ch-stop" data-run="${esc(stop.id)}" type="button" title="Stop ${esc(stop.name)}" aria-label="Stop ${esc(stop.name)}">${ICO.stop}</button>` : `<button class="ch-send" data-act="ch-send" type="button" title="Send (Enter)" aria-label="Send">${ICO.send}</button>`}</div></div><div class="ch-foot">${usageHtml(chatUsage(chat, item, AG.allRuns(), agent.id))}<p class="ch-keys">Enter sends. ${ALT}+Enter starts a new line. ${PASTE} pastes an image.</p></div></div>`;
 }
 /** Under the message box: how much of its context the agent you write to has in use, and what this chat has cost. */
-function usageHtml({ cost, now }) {
+function usageHtml({ cost, now, run }) {
   const esc = ctx.esc, high = now?.full >= 0.75, pct = Math.round((now?.full || 0) * 100);
   const why = now && `${now.window ? `${now.name} has ${pct}% of its context in use` : `${now.name} has ${tokens(now.context)} tokens in its context`}: what was said in this chat, and what it read for it. It reads all of that again with every message, so a larger one costs more. New chat starts empty.`;
-  if (!now && !cost) return '';
-  return `<p class="ch-usage">${now ? `<span class="ch-ctx${high ? ' high' : ''}" title="${esc(why)}">${now.window ? `<i class="ch-meter" aria-hidden="true"><i style="width:${Math.max(4, pct)}%"></i></i>` : ''}Context ${tokens(now.context)}${now.window ? ` of ${tokens(now.window)}` : ''}${high ? ', nearly full' : ''}</span> ` : ''}${cost ? `<span title="What this chat’s agents have used so far, at API prices, as Claude Code counts it after each answer. On a Claude plan you don’t pay this; it counts toward your plan’s limits.">${money(cost)} so far</span>` : ''}</p>`;
+  const open = AG.sessionLink(run);
+  if (!now && !cost && !open) return '';
+  return `<p class="ch-usage">${now ? `<span class="ch-ctx${high ? ' high' : ''}" title="${esc(why)}">${now.window ? `<i class="ch-meter" aria-hidden="true"><i style="width:${Math.max(4, pct)}%"></i></i>` : ''}Context ${tokens(now.context)}${now.window ? ` of ${tokens(now.window)}` : ''}${high ? ', nearly full' : ''}</span> ` : ''}${cost ? `<span title="What this chat’s agents have used so far, at API prices, as Claude Code counts it after each answer. On a Claude plan you don’t pay this; it counts toward your plan’s limits.">${money(cost)} so far</span> ` : ''}${open}</p>`;
 }
 const MAC = /Mac/.test(navigator.platform), ALT = MAC ? 'Option' : 'Alt', PASTE = MAC ? '⌘V' : 'Ctrl+V';
-const menuList = () => matchAgents(menu.query, AG.agentList());
+const menuList = () => (menu.model ? modelsFor(rowById(menu.gid)) : matchAgents(menu.query, AG.agentList()));
+const rowById = id => ctx.rowsNow().find(r => r.g.id === id);
+/** What you can pick for the agent you write to: the three, and a full model name it's set up with or uses now. */
+function modelsFor(r) {
+  const { item, chat } = r ? chatOf(r) : {}, agent = r && targetOf(r, chat);
+  return agent ? [...new Set([...Object.keys(MODEL_SUBS), agent.model, modelOf(r, chat, item, agent)])].map(id => ({ id })) : [];
+}
+function modelsHtml(r, chat, item, agent) {
+  const esc = ctx.esc, now = modelOf(r, chat, item, agent), run = item && sessionFor(chat, item, AG.allRuns(), agent.id);
+  return `<div class="ch-menu models" role="listbox" aria-label="Models">${modelsFor(r).map((m, i) => `<button type="button" role="option" tabindex="-1" data-act="ch-pick" data-model="${esc(m.id)}" aria-selected="${i === menu.i}"><span><b>${esc(modelName(m.id))}${m.id === now ? ' <i>now</i>' : m.id === agent.model ? ' <i>default</i>' : ''}</b>${MODEL_SUBS[m.id] ? `<span>${esc(MODEL_SUBS[m.id])}</span>` : ''}</span></button>`).join('')}${run?.context ? `<p>Another model reads this chat again from the start, once, at full price (${tokens(run.context)} tokens).</p>` : ''}</div>`;
+}
 function menuHtml(agent) {
   const esc = ctx.esc, list = menuList();
   if (!list.length) return '';
@@ -356,7 +370,7 @@ function onKey(e, el) {
   const newLine = e.key === 'Enter' && (e.shiftKey || e.altKey);
   if (list.length) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { menu.i = (menu.i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length; ctx.renderMain(); return true; }
-    if ((e.key === 'Enter' && !newLine) || e.key === 'Tab') { pick(rowOfEl(el), list[menu.i].id); return true; }
+    if ((e.key === 'Enter' && !newLine) || e.key === 'Tab') { (menu.model ? pickModel : pick)(rowOfEl(el), list[menu.i].id); return true; }
   }
   if (menu && e.key === 'Escape') { menu = null; ctx.renderMain(); return true; }
   // As typed, so Undo and the cursor stay right. (Shift+Enter makes a new line by itself.)
@@ -374,6 +388,13 @@ function pick(r, agentId) {
   menu = null;
   if (targetOf(r, chatOf(r).chat)?.id !== agentId) pickedEdit.delete(id);
   pickedAgent.set(id, agentId);
+  focus(id);
+}
+/** The model for your next messages to the agent you write to, in this chat. */
+function pickModel(r, model) {
+  const id = r.g.id;
+  menu = null;
+  pickedModel.set(id, { ...pickedModel.get(id), [targetOf(r, chatOf(r).chat).id]: model });
   focus(id);
 }
 function focus(id) { ctx.renderMain(); requestAnimationFrame(() => document.getElementById(`chMsg-${id}`)?.focus({ preventScroll: true })); }
@@ -395,17 +416,18 @@ const fail = e => ctx.toast(ctx.esc(e?.message || String(e)));
 export function sendMessage(r, text, { agent, edit = false, keep = false, images = [], about = null }) {
   const ok = AI.requestNativeAccess();
   const item = WK.itemOf(r), id = r.g.id;
+  const model = modelOf(r, chatOf(r).chat, item, agent);
   toBottom = true;
   const back = () => { if (!WK.draftOf(`chMsg-${id}`)) WK.setDraft(`chMsg-${id}`, text); if (images.length || about) setAdded(id, { images, about }); ctx.renderMain(); };
   return (async () => {
     if (!(await ok)) { back(); throw new Error(NATIVE_NO); }
     if (!WR.folderFor(item, agent, AG.folderMap(), WR.repoOf(contextOf(r)))) {
-      waiting.set(id, { text, agent, edit, keep, images, about });
+      waiting.set(id, { text, agent, edit, model, keep, images, about });
       ctx.renderMain();
       requestAnimationFrame(() => document.getElementById(`chFolder-${id}`)?.focus());
       return;
     }
-    await CR.say(groupOf(r), { text, agent, edit, keep, images, about }).catch(e => { back(); throw e; });
+    await CR.say(groupOf(r), { text, agent, edit, model, keep, images, about }).catch(e => { back(); throw e; });
   })().catch(fail);
 }
 
@@ -440,7 +462,7 @@ export function handleChatAction(a, el, e, r) {
       focus(id);
       return true;
     }
-    case 'ch-idea': sendMessage(r, el.textContent.trim(), { agent: target, edit: false }); return true;
+    case 'ch-idea': sendMessage(r, el.textContent.trim(), { agent: target, edit: editOf(r, chat, item, target) }); return true;
     case 'ch-next': reply(el.textContent.trim()); return true;
     case 'ch-fix': reply('Fix it.', true); return true;
     case 'ch-allow': reply('Yes, you may change files now. Go ahead.', true); return true;
@@ -454,8 +476,9 @@ export function handleChatAction(a, el, e, r) {
     }
     case 'ch-no': answered.add(m.id); ctx.renderMain(); return true;
     case 'ch-mode': pickedEdit.set(id, !editOf(r, chat, item, target)); focus(id); return true;
-    case 'ch-who': menu = menu?.gid === id ? null : { gid: id, query: '', i: Math.max(0, agents.findIndex(x => x.id === target?.id)) }; focus(id); return true;
-    case 'ch-pick': pick(r, el.dataset.agent); return true;
+    case 'ch-who': menu = menu?.gid === id && !menu.model ? null : { gid: id, query: '', i: Math.max(0, agents.findIndex(x => x.id === target?.id)) }; focus(id); return true;
+    case 'ch-model': menu = menu?.gid === id && menu.model ? null : { gid: id, model: true, i: Math.max(0, modelsFor(r).findIndex(x => x.id === modelOf(r, chat, item, target))) }; focus(id); return true;
+    case 'ch-pick': if (el.dataset.model) pickModel(r, el.dataset.model); else pick(r, el.dataset.agent); return true;
     case 'ch-stop': { const x = AG.allRuns().find(y => y.id === el.dataset.run); if (x) AR.stopRun(x.id).then(() => ctx.toast(`Stopping ${ctx.esc(x.name)}…`), fail); return true; }
     case 'ch-steps': stepsOpen.has(el.dataset.key) ? stepsOpen.delete(el.dataset.key) : stepsOpen.add(el.dataset.key); ctx.renderMain(); return true;
     case 'ch-again': CR.resend(item.id, m.id).catch(fail); return true;
@@ -508,7 +531,7 @@ export function handleChatAction(a, el, e, r) {
   async function done(o) {
     toBottom = true;
     const undo = await CR.resolve(groupOf(r), item, o);
-    pickedAgent.delete(id); pickedEdit.delete(id);
+    pickedAgent.delete(id); pickedEdit.delete(id); pickedModel.delete(id);
     return () => { toBottom = true; undo().catch(fail); };
   }
   /** Show another chat of this card: an earlier one, a new one, or (from History) the one that's open. */
@@ -516,7 +539,7 @@ export function handleChatAction(a, el, e, r) {
     listing.delete(id); WK.setDraft(`chFind-${id}`, '');
     toBottom = true;
     if (!chatId && !fresh) return '';
-    pickedAgent.delete(id); pickedEdit.delete(id);
+    pickedAgent.delete(id); pickedEdit.delete(id); pickedModel.delete(id);
     const left = await CR.openChat(item.id, chatId);
     ({ all: chats, old: older } = await CR.loadChats());
     return left;

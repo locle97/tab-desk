@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerParts, canFix, chatLine, chatUsage, findChats, MAX_MSGS, runsOfChat, switchChat, canResolve, chatResolved, resolveChats, toResolve, unresolveChats, unheard, chatPrompt, chatWait, defaultAgent, defaultEdit, levelFor, nextToSend, sessionFor, starters, syncChat, yesNo } from '../src/lib/chat.js';
+import { answerParts, canFix, chatLine, chatUsage, findChats, MAX_MSGS, runsOfChat, switchChat, canResolve, chatResolved, resolveChats, toResolve, unresolveChats, unheard, chatPrompt, chatWait, defaultAgent, defaultEdit, defaultModel, levelFor, modelFor, nextToSend, sessionFor, starters, syncChat, yesNo } from '../src/lib/chat.js';
 
 const agents = [
   { id: 'assistant', name: 'Assistant', level: 'push' }, { id: 'investigator', name: 'Investigator', level: 'read' }, { id: 'ci-fixer', name: 'CI fixer', level: 'push' },
@@ -48,8 +48,24 @@ test('what an agent may do follows the switch, and stays as it was for an agent 
   assert.equal(levelFor(you({ edit: true }), agents[0]), 'push');
   assert.equal(levelFor(you({ edit: true }), agents[1]), 'edit');
   assert.equal(levelFor(you({ keep: true }), agents[0], run({ level: 'push' })), 'push');
-  assert.equal(defaultEdit({ msgs: [you({ edit: true })] }, 'assistant', run()), true);
-  assert.equal(defaultEdit({ msgs: [] }, 'investigator', null), false);
+  assert.equal(defaultEdit({ msgs: [you({ edit: true })] }, agents[0], run()), true);
+  assert.equal(defaultEdit({ msgs: [you({ edit: false })] }, agents[0], null), false, 'as you left it');
+  assert.equal(defaultEdit({ msgs: [] }, agents[0], null), true, 'a new chat may change files');
+  assert.equal(defaultEdit({ msgs: [] }, agents[1], null), false, 'an agent set up as read only starts that way');
+});
+
+test('a new chat starts on the agent’s model, and what you pick stays for that agent in that chat', () => {
+  const a = { ...agents[0], model: 'sonnet' }, used = run({ model: 'opus' });
+  assert.equal(defaultModel({ msgs: [] }, a, null), 'sonnet');
+  assert.equal(defaultModel({ msgs: [you()] }, a, used), 'opus', 'a chat from before you could pick goes on as it was');
+  assert.equal(defaultModel({ msgs: [you({ model: 'haiku' }), you({ agentId: 'ci-fixer', model: 'opus' })] }, a, used), 'haiku');
+  assert.equal(modelFor(you({ model: 'haiku' }), a, used), 'haiku');
+  assert.equal(modelFor(you(), a, used), 'opus');
+  assert.equal(modelFor(you(), a, null), 'sonnet');
+  const live = run({ status: 'running', model: 'sonnet' }), next = you({ id: 'm2', state: 'queued', runId: '' });
+  const wait = model => chatWait({ ...next, model }, { chat: { msgs: [you()], runs: ['r1'] }, item: item(), runs: [live], agents });
+  assert.equal(wait('sonnet'), null, 'joins the answer');
+  assert.equal(wait('opus').why, 'model');
 });
 
 test('the chat goes on with its last agent, else the Assistant, in a session in the same folder', () => {
@@ -173,6 +189,8 @@ test('what a chat has cost, and how full the context of the agent you write to i
   assert.deepEqual(u.now, { name: 'Assistant', context: 48000, window: 200000, full: 0.24 });
   assert.deepEqual(chatUsage(chat, item(), runs, 'ci-fixer').now, { name: 'CI fixer', context: 9000, window: 0, full: 0 }, 'no window before its first answer');
   assert.equal(chatUsage(chat, item(), runs, 'investigator').now, null, 'an agent that isn’t in the chat yet has read nothing');
-  assert.deepEqual(chatUsage({ msgs: [] }, item(), [], 'assistant'), { cost: 0, now: null });
+  assert.deepEqual(chatUsage({ msgs: [] }, item(), [], 'assistant'), { cost: 0, now: null, run: null });
+  assert.equal(u.run.agentId, 'assistant', 'the session to open in a terminal is the one of the agent you write to');
+  assert.equal(chatUsage(chat, item(), runs, 'investigator').run, null);
   assert.equal(syncChat({ msgs: [you()] }, item(), [run({ answers: [answer(1, 'Hi', { cost: 0.4 })] })], 30).msgs.at(-1).cost, 0.4);
 });

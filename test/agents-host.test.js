@@ -183,6 +183,7 @@ test('a chat: a message while it works joins its turn, a later one continues it,
   assert.equal((await agentStart({ id: 'chat0001', folder: repo, level: 'read', branch: 'fix/retry', system: 'Be brief.', task: 'slow look', minutes: 5 })).ok, true);
   await until('chat0001', s => s.steps.length >= 4);
   assert.equal((await agentSay('chat0001', { id: 'm2', text: 'x', level: 'edit' })).code, 'busy', 'not in the middle of an answer');
+  assert.equal((await agentSay('chat0001', { id: 'm2', text: 'x', level: 'read', model: 'opus' })).code, 'busy', 'nor its model');
   const joined = await agentSay('chat0001', { id: 'm2', text: 'look at the tests too', level: 'read' });
   assert.equal(joined.joined, true);
   let st = await until('chat0001', s => s.status === 'done');
@@ -194,7 +195,8 @@ test('a chat: a message while it works joins its turn, a later one continues it,
   const sys = () => readFileSync(join(root, 'agents', 'chat0001', 'system.txt'), 'utf8');
   assert.match(sys(), /^Be brief\.[\s\S]*you may only look[\s\S]*git show origin\/fix\/retry/);
 
-  assert.equal((await agentSay('chat0001', { id: 'm3', text: 'why?', level: 'push' })).ok, true);
+  assert.equal((await agentSay('chat0001', { id: 'm3', text: 'why?', level: 'push', model: 'x; rm' })).code, 'model');
+  assert.equal((await agentSay('chat0001', { id: 'm3', text: 'why?', level: 'push', model: 'opus' })).ok, true);
   st = await until('chat0001', s => s.status === 'done' && s.answered === 2);
   assert.match(st.answers[1].text, /\| SAVE10 \+ SHIP5 \|/, 'the whole answer, line breaks and all');
   assert.equal(st.answers[1].level, 'push');
@@ -202,6 +204,7 @@ test('a chat: a message while it works joins its turn, a later one continues it,
   assert.match(sys(), /git push origin HEAD:fix\/retry/);
   const calls = readFileSync(process.env.FAKE_CLAUDE_LOG, 'utf8').trim().split('\n').map(l => JSON.parse(l).args);
   assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(c => c[c.indexOf('--model') + 1]), ['sonnet', 'opus'], 'the same session goes on with another model');
   assert.equal(calls[0][calls[0].indexOf('--permission-mode') + 1], 'dontAsk');
   assert.equal(calls[1][calls[1].indexOf('--permission-mode') + 1], 'acceptEdits');
 
