@@ -303,17 +303,35 @@ try {
   await page.waitForSelector('#modal', { state: 'hidden' });
   step('Settings › Stages has no Watch quick prompts');
 
-  // Right-click › Watch this tab › More options… opens Tab Desk on #watch=<tab id>: the sheet for that tab.
-  const logsId = await page.evaluate(async () => (await chrome.tabs.query({ url: '*://127.0.0.1/logs' }))[0].id);
-  const wp = await ctx.newPage(); // a new Tab Desk tab opens on this address
-  await wp.goto(`chrome-extension://${extId}/dashboard.html#watch=${logsId}`);
-  await wp.waitForSelector('.w-sheet');
-  assert.match(await wp.textContent('.dialog-head h2'), /Page \/logs/);
-  assert.match(await wp.textContent('.dialog-head p'), /A tab in Incident 4821\. Tab Desk compares the text at every check/);
-  assert.deepEqual(await wp.$$eval('.w-tabs [data-tid]:checked', ns => ns.map(n => +n.dataset.tid)), [logsId], 'only the right-clicked tab is picked');
-  await wp.close();
+  // Right-click › Watch part of this page: no submenu, one click opens the picker on that tab. (The menu itself needs a real click.)
+  const menuHas = id => sw.evaluate(id => new Promise(done => chrome.contextMenus.update(id, {}, () => done(!chrome.runtime.lastError))), id);
+  assert.equal(await menuHas('watch'), true);
+  for (const id of ['watch:pick', 'watch:page', 'watch:sel', 'watch:sep', 'watch:more']) assert.equal(await menuHas(id), false, `no ${id} under Watch`);
+  const rightClickWatch = async pickIt => {
+    await sw.evaluate(async u => {
+      // Headless Chromium can't answer the page access prompt: say yes for it.
+      self.__realReq ??= chrome.permissions.request;
+      chrome.permissions.request = async () => true;
+      const [tab] = await chrome.tabs.query({ url: u });
+      chrome.contextMenus.onClicked.dispatch({ menuItemId: 'watch', pageUrl: tab.url }, tab);
+    }, B('/logs'));
+    const tp = pageOf('/logs');
+    await tp.waitForSelector('tab-desk-picker', { timeout: 5000 });
+    await pickIt(tp);
+    await tp.waitForSelector('tab-desk-picker', { state: 'detached' });
+  };
+  const watching = () => page.evaluate(async () => (await chrome.storage.local.get('watchers')).watchers || []);
+  await rightClickWatch(tp => tp.keyboard.press('Escape'));
+  await page.waitForTimeout(300);
+  assert.equal((await watching()).length, 0, 'Esc starts nothing');
+  await rightClickWatch(async tp => { await pointAt(tp, 'h1'); await tp.mouse.down(); await tp.mouse.up(); });
+  await page.waitForFunction(async () => (await chrome.storage.local.get('watchers')).watchers?.length === 1);
+  const [rw] = await watching();
+  assert.deepEqual([rw.group, rw.pick.label, rw.url, rw.state], ['Incident 4821', 'h1: “/logs”', B('/logs'), 'on']);
+  await sw.evaluate(() => { chrome.permissions.request = self.__realReq; });
+  await page.evaluate(async id => { const W = await import('./lib/watch.js'); await W.removeWatcher(id); }, rw.id);
   await page.bringToFront();
-  step('right-click › More options… opens the Watch sheet for that tab');
+  step('right-click › Watch opens the picker at once, with no submenu; a click on a part starts its watcher, Esc starts nothing');
 
   // Closing a watched tab stops its watcher at once.
   const gone = await ctx.newPage();

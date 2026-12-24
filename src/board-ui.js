@@ -416,16 +416,6 @@ function runButton(r, i = 0) {
 
 /* ---------- watch a task ---------- */
 
-/** The Watch sheet for the task holding tab `tabId`, with that tab picked. Returns false when no task holds it. */
-export function openWatchForTab(tabId) {
-  if (!rows.length) rows = buildRows();
-  const r = rows.find(x => x.g.tabs.some(t => t.id === tabId));
-  if (!r) return false;
-  selId = r.g.id;
-  openWatch(r, null, { tabId });
-  return true;
-}
-
 /** The Delegate sheet for the task holding tab `tabId` (right-click › Delegate to an agent). Returns false when no task holds it. */
 export function openDelegateForTab(tabId, preset = '') {
   rows = buildRows();
@@ -501,19 +491,18 @@ async function quickWatch(r, t = r?.lead || r?.g.tabs[0]) {
 }
 
 /**
- * The Watch sheet: change a watcher (or start one with more options, from the right-click menu): the part
- * it reads, the tab, words to wait for, what counts, how often, when to give up, notify and repeat.
+ * The Watch sheet: change a watcher, or start a settled one again: the part it reads, the tab, words to wait for, what counts, how often, when to give up, notify and repeat.
  */
-function openWatch(r, w = null, { tabId = null } = {}) {
+function openWatch(r, w) {
   const esc = ctx.esc;
-  const settled = w && w.state !== 'on';
-  // The tab: the watcher's own, the one you clicked Watch on, else the task's most recently used tab.
-  const tab = (w && tabOfWatcher(r, w)) || r.g.tabs.find(t => t.id === tabId) || r.lead || r.g.tabs[0];
-  const every = w?.every || lastEvery;
-  const giveUp = w ? W.giveUpOf(w) : W.GIVE_UP_DEFAULT;
+  const settled = w.state !== 'on';
+  // The tab: the watcher's own, else the task's most recently used tab.
+  const tab = tabOfWatcher(r, w) || r.lead || r.g.tabs[0];
+  const every = w.every || lastEvery;
+  const giveUp = W.giveUpOf(w);
   const fmt = sec => (sec >= 3600 ? `${sec / 3600} hour${sec === 3600 ? '' : 's'}` : sec >= 60 ? `${sec / 60} min` : `${sec} s`);
   const others = r.watchers.filter(x => x !== w && x.state === 'on' && W.watchesTab(x, tab));
-  const title = !w ? 'Watch' : settled ? 'Watch again:' : 'Change a watcher on';
+  const title = settled ? 'Watch again:' : 'Change a watcher on';
   const tabName = tab ? ctx.titleOf(tab) : r.name;
   const outcome = settled ? `<p class="w-result st-${esc(w.state)}"><span class="mark" aria-hidden="true">${W_ICON[w.state] || '■'}</span><span><b>${esc(W_STATE[w.state] || w.state)}</b>${w.lastCheck ? ` ${agoText(w.lastCheck)}` : ''}${w.reason ? `: ${esc(w.reason)}` : ''} It checks no more until you start it again.</span></p>` : '';
   const othersLine = others.length ? ` ${others.length} other ${others.length === 1 ? 'watcher keeps' : 'watchers keep'} running on this tab.` : '';
@@ -523,26 +512,26 @@ function openWatch(r, w = null, { tabId = null } = {}) {
       ${access ? '' : '<p class="w-warn">Watching reads the page of this tab. Allow page access in Settings › General › Privacy first.</p>'}
       <div class="w-field"><span class="w-label">What it reads</span><div id="wRead" class="w-read" aria-live="polite"></div></div>
       ${r.g.tabs.length > 1 ? `<div class="w-field"><span class="w-label">Watch this tab</span><div class="w-tabs" role="radiogroup">${r.g.tabs.map(t => `<label><input type="radio" name="wTab" data-tid="${t.id}" ${t === tab ? 'checked' : ''}><span>${esc(ctx.titleOf(t))}</span></label>`).join('')}</div><span class="w-hint">One watcher watches one tab. To watch another tab too, press Watch on its row.</span></div>` : ''}
-      <label class="w-field"><span class="w-label">Only when it says <span class="w-opt">(optional)</span></span><input id="wMatch" type="text" maxlength="${W.MAX_MATCH}" value="${esc(w?.match || '')}" placeholder="For example: Merged, Ready, 0 failing">
+      <label class="w-field"><span class="w-label">Only when it says <span class="w-opt">(optional)</span></span><input id="wMatch" type="text" maxlength="${W.MAX_MATCH}" value="${esc(w.match || '')}" placeholder="For example: Merged, Ready, 0 failing">
         <span class="w-hint">Empty: notify on any change to the text it reads. With words: notify once the text says them (case doesn’t matter).</span></label>
       <div class="w-field"><span class="w-label">What counts</span>
-        <label class="w-check"><input type="checkbox" id="wIgnoreNum" ${w?.ignoreNumbers ? 'checked' : ''}><span>Ignore numbers and times (a clock, “5 min ago”, a counter)</span></label></div>
+        <label class="w-check"><input type="checkbox" id="wIgnoreNum" ${w.ignoreNumbers ? 'checked' : ''}><span>Ignore numbers and times (a clock, “5 min ago”, a counter)</span></label></div>
       <div class="w-grid">
         <div class="w-field"><span class="w-label">Check every</span><div class="w-seg" id="wEvery">${W.EVERY.map(x => `<button type="button" data-v="${x}" aria-pressed="${x === every}">${fmt(x)}</button>`).join('')}</div></div>
         <label class="w-field"><span class="w-label">Give up after</span><select id="wGiveUp">${W.GIVE_UP.map(x => `<option value="${x}"${x === giveUp ? ' selected' : ''}>${x ? fmt(x) : 'Never'}</option>`).join('')}</select></label>
       </div>
       <div class="w-field"><span class="w-label">When it changes</span>
-        <label class="w-check"><input type="checkbox" id="wNotify" ${w ? (w.notify ? 'checked' : '') : 'checked'}><span>Notify me (a Chrome notification, even with Tab Desk closed)</span></label>
-        <label class="w-check"><input type="checkbox" id="wRepeat" ${w?.repeat ? 'checked' : ''}><span>Keep watching after a change (notify me on every change)</span></label>
+        <label class="w-check"><input type="checkbox" id="wNotify" ${w.notify ? 'checked' : ''}><span>Notify me (a Chrome notification, even with Tab Desk closed)</span></label>
+        <label class="w-check"><input type="checkbox" id="wRepeat" ${w.repeat ? 'checked' : ''}><span>Keep watching after a change (notify me on every change)</span></label>
       </div>
-      ${w && !settled ? `<p class="w-hint">Watching since ${esc(hhmm(w.since || w.created))} · ${w.checks} ${w.checks === 1 ? 'check' : 'checks'}${w.lastCheck ? ` · last ${agoText(w.lastCheck)}` : ''}${w.reason ? ` · “${esc(w.reason)}”` : ''}${w.error ? ` · ${esc(w.error)}` : ''}</p>` : ''}
+      ${!settled ? `<p class="w-hint">Watching since ${esc(hhmm(w.since || w.created))} · ${w.checks} ${w.checks === 1 ? 'check' : 'checks'}${w.lastCheck ? ` · last ${agoText(w.lastCheck)}` : ''}${w.reason ? ` · “${esc(w.reason)}”` : ''}${w.error ? ` · ${esc(w.error)}` : ''}</p>` : ''}
     </div>
-    <div class="dialog-foot">${settled ? '<button class="btn" data-m="wseen" type="button">Dismiss</button><span class="grow"></span>' : w ? '<button class="btn" data-m="wstop" type="button">Stop watching</button><span class="grow"></span>' : ''}<button class="btn" data-m="cancel" type="button">Cancel</button><button class="btn primary" data-m="ok" type="button">${settled ? 'Watch again' : w ? 'Update' : 'Start watching'}</button></div>`,
+    <div class="dialog-foot">${settled ? '<button class="btn" data-m="wseen" type="button">Dismiss</button><span class="grow"></span>' : '<button class="btn" data-m="wstop" type="button">Stop watching</button><span class="grow"></span>'}<button class="btn" data-m="cancel" type="button">Cancel</button><button class="btn primary" data-m="ok" type="button">${settled ? 'Watch again' : 'Update'}</button></div>`,
   box => {
     const $b = q => box.querySelector(q);
     // What the watcher reads (reading.js): the part you picked, else the part saved on your page rule
     // for pages like this, else a built-in reader, else the whole page.
-    let picked = w?.pick ? cleanPick(w.pick) : null;
+    let picked = w.pick ? cleanPick(w.pick) : null;
     let pickNew = false;
     let settings = null;
     const curTab = () => r.g.tabs.find(x => x.id === +(box.querySelector('[data-tid]:checked')?.dataset.tid ?? tab?.id)) || tab;
@@ -566,7 +555,7 @@ function openWatch(r, w = null, { tabId = null } = {}) {
         line = 'The whole page.';
         btns = '<button class="link" type="button" data-rd="pick">Pick a part of the page</button>';
       }
-      const lost = w && !settled && w.pickLost && picked && !pickNew ? '<p class="w-warn">The part you picked wasn’t on the page at the last check. Pick it again.</p>' : '';
+      const lost = !settled && w.pickLost && picked && !pickNew ? '<p class="w-warn">The part you picked wasn’t on the page at the last check. Pick it again.</p>' : '';
       const save = picked && pickNew && like ? `<label class="w-check"><input type="checkbox" id="wPickRule"><span>Use this part for every watcher on pages like <code>${esc(like)}</code></span></label>` : '';
       $b('#wRead').innerHTML = `${lost}<span class="w-hint w-read-line">${line}</span><span class="w-hint">${btns}</span>${save}`;
       $b('#wRead').querySelectorAll('[data-rd]').forEach(b => b.onclick = () => (b.dataset.rd === 'clear' ? (picked = null, pickNew = false, renderRead()) : startPick()));
@@ -591,7 +580,7 @@ function openWatch(r, w = null, { tabId = null } = {}) {
     });
     box.querySelectorAll('#wEvery button').forEach(b => b.onclick = () => box.querySelectorAll('#wEvery button').forEach(x => x.setAttribute('aria-pressed', String(x === b))));
     $b('[data-m=cancel]').onclick = () => ctx.closeModal();
-    if (w && !settled) $b('[data-m=wstop]').onclick = async () => { await W.stopWatcher(w.id); ctx.closeModal(); ctx.toast(`Stopped watching “${esc(tabName)}”`); };
+    if (!settled) $b('[data-m=wstop]').onclick = async () => { await W.stopWatcher(w.id); ctx.closeModal(); ctx.toast(`Stopped watching “${esc(tabName)}”`); };
     if (settled) $b('[data-m=wseen]').onclick = async () => { await W.updateWatcher(w.id, { seen: true }); ctx.closeModal(); };
     $b('[data-m=ok]').onclick = async () => {
       const tid = +(box.querySelector('[data-tid]:checked')?.dataset.tid ?? tab?.id);
@@ -609,11 +598,11 @@ function openWatch(r, w = null, { tabId = null } = {}) {
         await AI.saveSettings({ rules });
       }
       await W.startWatcher({
-        replaces: w?.id, pick: picked, match: $b('#wMatch').value, ignoreNumbers: $b('#wIgnoreNum').checked, repeat: $b('#wRepeat').checked,
+        replaces: w.id, pick: picked, match: $b('#wMatch').value, ignoreNumbers: $b('#wIgnoreNum').checked, repeat: $b('#wRepeat').checked,
         group: r.name, groupId: r.g.id, tabId: t.id, url: urlOf(t), every, giveUp: +$b('#wGiveUp').value, notify: $b('#wNotify').checked,
       });
       ctx.closeModal();
-      ctx.toast(settled ? `Watching “${esc(ctx.titleOf(t))}” again.` : w ? 'Watcher updated.' : `Watching “${esc(ctx.titleOf(t))}” for a change.`);
+      ctx.toast(settled ? `Watching “${esc(ctx.titleOf(t))}” again.` : 'Watcher updated.');
     };
   });
 }
