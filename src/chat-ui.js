@@ -11,7 +11,7 @@ import * as AR from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
 import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
-import { LIVE, LEVELS, MAX_MESSAGE, money } from './lib/agents.js';
+import { LIVE, LEVELS, MAX_MESSAGE, money, doingOf, doingDetail } from './lib/agents.js';
 import { parseTodo, mentionAt, matchAgents } from './lib/work.js';
 import { markdown, plain } from './lib/markdown.js';
 import { prKey } from './lib/pr.js';
@@ -229,7 +229,8 @@ function working(x, several) {
   const from = Math.max(x.answers?.at(-1)?.at || 0, 0);
   const steps = (x.steps || []).filter(s => s.kind !== 'you' && s.at > from);
   const said = [...steps].reverse().find(s => s.kind === 'say');
-  return entry(agentOf(x), '', `${said ? `<p class="ch-aside">${esc(plain(said.text))}</p>` : ''}<div class="ch-now" role="status">${SPIN}<span title="${esc(x.now || '')}">${esc(x.now || (x.status === 'starting' ? 'Starting…' : 'Thinking…'))}</span></div>
+  const detail = doingDetail(x);
+  return entry(agentOf(x), '', `${said ? `<p class="ch-aside">${esc(plain(said.text))}</p>` : ''}<div class="ch-now">${SPIN}<b role="status">${esc(doingOf(x))}</b>${detail ? `<span title="${esc(detail)}">${esc(detail)}</span>` : ''}</div>
     <div class="ch-tools">${steps.length ? btn('steps', `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} so far`, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(key)}"` }) : ''}${several ? btn('stop', 'Stop', { cls: 'link', data: ` data-run="${esc(x.id)}"` }) : ''}</div>${open ? stepList(steps) : ''}`, key);
 }
 

@@ -1165,6 +1165,9 @@ button.ag-head:hover { background: color-mix(in srgb, var(--ac) 12%, var(--surfa
 .wk-agent.st-ask .s { color: var(--g-orange); font-weight: 600; }
 .wk-ready { flex: none; margin-left: 6px; font-size: 12.5px; color: var(--muted); }
 .wk-av { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--surface); font-size: 10px; font-weight: 700; }
+.ag-chip.st-run { padding-left: 2px; }
+.ag-chip.st-run .wk-av { position: relative; width: 16px; height: 16px; margin: 3px; overflow: visible; }
+.ag-chip.st-run .wk-av::after { content: ""; position: absolute; inset: -3px; border: 2px solid var(--line); border-top-color: var(--g-purple); border-radius: 50%; animation: aispin .8s linear infinite; }
 .wk-ck { width: 1em; height: 1em; flex: none; }
 
 /* A card on the board: its name, one line on how it's going, its tabs. Buttons come with the pointer, on the card's top edge so they never cover the name you're about to click. */
@@ -1350,7 +1353,8 @@ body.panel .b-dhead { padding: 10px 8px 4px 14px; } body.panel .b-views { paddin
 .ch-body header b { font-weight: 650; }
 .ch-body header span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .ch-now { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--g-purple); }
-.ch-now span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-now b { flex: none; font-size: 13px; font-weight: 600; }
+.ch-now b + span { min-width: 0; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-aside { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
 .ch-tools { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--muted); }
 .ch-tools:empty { display: none; }

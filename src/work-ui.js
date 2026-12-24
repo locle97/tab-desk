@@ -4,7 +4,7 @@
 
 import * as WR from './lib/work-run.js';
 import { ITEMS_KEY, LINKS_KEY, MAX_TEXT, findItem, parseTodo, mentionAt, matchAgents, waitReason, progressOf, toCheck, teamState } from './lib/work.js';
-import { DEFAULT_AGENTS, MAX_AGENTS, MAX_TASK, LIVE, LEVEL_SHORT, } from './lib/agents.js';
+import { DEFAULT_AGENTS, MAX_AGENTS, MAX_TASK, LIVE, LEVEL_SHORT, doingOf } from './lib/agents.js';
 import * as AR from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
 import * as AG from './agents-ui.js';
@@ -111,7 +111,7 @@ function stateOf(item, t) {
   switch (t.state) {
     case 'queued': return { cls: 'wait', label: waitReason(items, AG.allRuns(), AG.agentList(), item, t)?.text || 'Starting soon' };
     case 'starting': return { cls: 'run', label: 'Starting…' };
-    case 'working': { const r = runOf(t); return { cls: 'run', label: r?.now || 'Working…' }; }
+    case 'working': { const r = runOf(t); return { cls: 'run', label: r ? doingOf(r) : 'Working' }; }
     case 'ask': return { cls: 'ask', label: 'Needs you' };
     case 'done': return t.checked ? { cls: 'done', label: '' } : { cls: 'check', label: 'Done. Take a look' };
     case 'failed': return { cls: 'fail', label: 'Not done' };

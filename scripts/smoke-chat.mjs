@@ -107,6 +107,8 @@ try {
   await page.waitForSelector('.ch-msg .ch-tools:has-text("so far")');
   await page.locator('.ch-field textarea').pressSequentially('and look at the pric');
   await page.waitForSelector('.ch-send:not(.stop)');
+  await page.waitForFunction(() => /^(?:Reading|Searching|Running|Editing|Checking)/.test(document.querySelector('.ch-now b')?.textContent || ''));
+  assert.match(await row('Webhook retries').locator('.wk-line1 .ag-chip').textContent(), /(?:Reading|Searching|Running|Editing|Checking) /, 'the card says what the agent is doing');
   await shot('working');
   await page.waitForTimeout(1500);
   assert.equal(await page.inputValue('.ch-field textarea'), 'and look at the pric', 'what you type survives the live steps');

@@ -159,12 +159,12 @@ export function groupChipText(list) {
   return LIVE.has(list[0].status) && working > 1 ? `${working} agents working` : chipText(list[0]);
 }
 
-/** The same in a word or two, for a narrow card beside the agent's avatar. */
+/** The same in a few words, for a narrow card: what the agent is doing, or how it ended. */
 export function groupChipShort(list) {
   if (!list?.length) return '';
   const working = list.filter(r => LIVE.has(r.status)).length;
   const head = list[0];
-  if (LIVE.has(head.status)) return working > 1 ? `${working} agents working` : `${head.name}`;
+  if (LIVE.has(head.status)) return working > 1 ? `${working} agents working` : doingOf(head);
   return { needs_you: 'Needs you', done: head.talk ? 'Answered' : 'Done', failed: 'Failed', limit: 'Hit its limit', stopped: 'Stopped' }[head.status] || STATUS_LABEL[head.status] || '';
 }
 
@@ -198,14 +198,73 @@ export function runMeta(run, now = Date.now()) {
   return [ago ? `${head} ${ago}` : head, took, cost].filter(Boolean).join(' · ');
 }
 
+// What a command is for, by the word it starts with.
+const COMMANDS = [
+  [/^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|smoke|e2e)|npx\s+(?:vitest|jest|playwright|mocha)|vitest|jest|pytest|python3?\s+-m\s+(?:pytest|unittest)|node\s+--test|go\s+test|cargo\s+test|(?:\.\/)?(?:mvnw?|gradlew?)\s+.*\b(?:test|verify|check)|dotnet\s+test|make\s+(?:test|check)|rspec|phpunit)\b/, 'Running tests'],
+  [/^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:lint|typecheck|type-check|format)|npx\s+(?:eslint|tsc|prettier)|eslint|tsc|prettier|ruff|mypy)\b/, 'Checking the code'],
+  [/^(?:(?:npm|pnpm|yarn|bun)\s+(?:i|ci|install|add)|yarn$|pip3?\s+install|bundle\s+install|poetry\s+install|go\s+mod)\b/, 'Installing packages'],
+  [/^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|npx\s+(?:vite|webpack|next)\s+build|go\s+build|cargo\s+build|(?:\.\/)?(?:mvnw?|gradlew?)|dotnet\s+build|docker\s+build|make)\b/, 'Building'],
+  [/^git\s+push\b/, 'Pushing changes'],
+  [/^git\s+commit\b/, 'Committing changes'],
+  [/^git\b/, 'Checking git'],
+  [/^gh\b/, 'Checking GitHub'],
+  [/^(?:rg|grep|find|fd|ag)\b/, 'Searching files'],
+  [/^(?:ls|cat|head|tail|sed\s+-n|wc|tree|less|jq|stat|pwd)\b/, 'Reading files'],
+  [/^(?:curl|wget)\b/, 'Reading the web'],
+];
+/** A command in two or three words. What comes first counts, after moving to a folder or setting variables. */
+function commandWord(cmd) {
+  const parts = String(cmd).split(/&&|\|\||[;|\n]/).map(p => p.trim().replace(/^(?:\w+=\S*\s+)+/, '')).filter(p => p && !/^(?:cd|export|source|set|echo|sleep|timeout)\b/.test(p));
+  return COMMANDS.find(([re]) => re.test(parts[0] || ''))?.[1] || 'Running a command';
+}
+/** "mcp__claude_ai_Jira__search_issues" → "Using Jira"; a tool of Claude Code's own has no server. */
+function toolWord(name) {
+  const server = /^mcp__(.+?)__/.exec(name)?.[1];
+  if (!server) return /^(?:Task|Todo)/.test(name) ? 'Planning' : 'Working';
+  const n = server.replace(/^(?:claude_ai|plugin)_/, '').replace(/[_-]+/g, ' ').replace(/\bmcp\b/gi, '').trim() || server;
+  return `Using ${n[0].toUpperCase()}${n.slice(1)}`;
+}
+/** The latest step of the turn a run is in: a tool it used, not its words or yours. */
+function stepNow(run) {
+  const from = run.answers?.at(-1)?.at || 0;
+  return (run.steps || []).findLast(x => x.at > from && x.kind !== 'you' && x.kind !== 'say');
+}
+/**
+ * What a working agent is doing, in a few words: "Running tests", "Editing retry.ts", "Using Jira".
+ * It keeps saying so while the agent thinks between two steps of its turn; '' when it isn't working.
+ */
+export function doingOf(run) {
+  if (!LIVE.has(run?.status)) return '';
+  if (/^Stopping/.test(run.now || '')) return 'Stopping';
+  if (run.status === 'starting') return 'Starting';
+  const s = stepNow(run);
+  if (!s) return 'Thinking';
+  const text = String(s.text || '');
+  switch (s.kind) {
+    case 'read': return 'Reading files';
+    case 'search': return 'Searching files';
+    case 'edit': { const f = text.replace(/^\w+ /, '').split(/[\\/]/).at(-1); return f && f.length <= 24 ? `Editing ${f}` : 'Editing files'; }
+    case 'run': return commandWord(text.replace(/^Ran /, ''));
+    case 'web': return /^Searched/.test(text) ? 'Searching the web' : 'Reading the web';
+    case 'plan': return 'Planning';
+    default: return /^Asked a helper/.test(text) ? 'Asking a helper' : toolWord(text.replace(/^Used /, ''));
+  }
+}
+
+/** What goes beside doingOf: the command, the file, the words it searches for, or the tool. */
+export function doingDetail(run) {
+  const s = LIVE.has(run?.status) && stepNow(run);
+  if (!s) return '';
+  const text = String(s.text || '').replace(/^(?:Read|Edited|Wrote|Ran|Opened|Searched for|Looked for files|Searched the web for|Asked a helper agent:|Working on:|Used) /, '');
+  const tool = /^mcp__.+?__(.+)$/.exec(text)?.[1];
+  return tool ? tool.replace(/[_-]+/g, ' ') : text;
+}
+
+const lower = s => s[0].toLowerCase() + s.slice(1);
 /** The row chip's words: "CI fixer · running tests", "CI fixer needs you". */
 export function chipText(run) {
   const n = run.name || 'Agent';
-  if (run.status === 'starting') return `${n} · starting`;
-  if (run.status === 'running') {
-    const now = String(run.now || '').replace(/^Running /, 'running ').replace(/^Edited /, 'editing ').replace(/^Read /, 'reading ').replace(/^Thinking…$/, 'thinking');
-    return now ? `${n} · ${now.length > 40 ? `${now.slice(0, 38).trim()}…` : now}` : `${n} · working`;
-  }
+  if (LIVE.has(run.status)) return `${n} · ${lower(doingOf(run))}`;
   return { done: run.talk ? `${n} answered` : `${n} done`, needs_you: `${n} needs you`, failed: `${n} failed`, stopped: `${n} stopped` }[run.status] || n;
 }
 

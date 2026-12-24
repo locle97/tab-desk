@@ -88,7 +88,8 @@ export function rowChip(name) {
   const one = x => `${x.name}: ${STATUS_LABEL[x.status] || x.status}. ${runMeta(x)}\nTask: ${x.task}${x.question ? `\nQuestion: ${x.question}` : ''}${x.error ? `\n${x.error}` : ''}`;
   const tip = `${list.slice(0, 5).map(one).join('\n\n')}${list.length > 5 ? `\n\n+${list.length - 5} more` : ''}\nClick to see what ${list.length > 1 ? 'they' : 'it'} did.`;
   const who = agents.find(a => a.id === r.agentId) || { name: r.name, color: 'grey' };
-  const lead = LIVE.has(r.status) ? '<span class="ai-spin" aria-hidden="true"></span>' : avatar(who);
+  const working = list.filter(x => LIVE.has(x.status)).length;
+  const lead = working > 1 && LIVE.has(r.status) ? '<span class="ai-spin" aria-hidden="true"></span>' : avatar(who);
   return `<button class="ag-chip st-${CHIP[r.status] || 'stop'}" data-act="b-open" type="button" title="${esc(tip)}" aria-label="${esc(groupChipText(list))}">${lead}<span>${esc(groupChipShort(list))}</span></button>`;
 }
 
