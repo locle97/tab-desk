@@ -64,7 +64,11 @@ process.stdin.on('data', d => {
 process.stdin.on('end', () => { ended = true; wake(); });
 const delay = +process.env.FAKE_CLAUDE_DELAY || 0;
 const pause = ms => new Promise(r => setTimeout(r, ms));
-const out = async o => { process.stdout.write(JSON.stringify({ session_id: sid, ...o }) + '\n'); if (delay) await pause(delay); };
+// Usage as the real one reports it: what the model read with each message, and the model's window in the result.
+let seen = +process.env.FAKE_CLAUDE_CONTEXT || 41000;
+const withUsage = o => (o.type === 'assistant' ? { parent_tool_use_id: null, ...o, message: { ...o.message, usage: { input_tokens: 5, cache_read_input_tokens: seen, cache_creation_input_tokens: 900, output_tokens: 1 } } }
+  : o.type === 'result' ? { ...o, modelUsage: { 'claude-sonnet-5-5': { contextWindow: 200000 } } } : o);
+const out = async ev => { const o = withUsage(ev); seen += 900; process.stdout.write(JSON.stringify({ session_id: sid, ...o }) + '\n'); if (delay) await pause(delay); };
 let turns = 0;
 for (;;) {
   while (!queue.length && !ended) await new Promise(r => { wake = r; });

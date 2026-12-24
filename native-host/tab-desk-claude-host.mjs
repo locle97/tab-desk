@@ -33,7 +33,7 @@ import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.8.0';
+export const VERSION = '1.9.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -482,6 +482,10 @@ export function agentState(run, patch = {}) {
     steps: [], now: '', files: [], result: '', question: '', error: '', costUsd: 0, turns: 0, denied: 0, level: run.level || '', answers: [], answered: 0, taken: [], turnAt: Date.now(), startedAt: Date.now(), endedAt: 0, updatedAt: Date.now(), ...patch };
 }
 
+const contextOf = u => ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'].reduce((n, k) => n + Math.max(0, +u?.[k] || 0), 0);
+/** The size of the model's context, from a result's modelUsage (which also lists the small models Claude Code uses on the side). */
+const windowOf = (models, model) => +(models?.[model] || Object.values(models || {}).sort((a, b) => (+b?.costUSD || 0) - (+a?.costUSD || 0))[0])?.contextWindow || 0;
+
 /**
  * Fold one stream-json event into the run's state (returns a new state). Tool calls become steps; a tool
  * result marks its step failed when it errored; the final `result` gives the summary, cost and turns.
@@ -502,6 +506,9 @@ export function foldEvent(st, ev, now = Date.now()) {
   }
   if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
     s.status = 'running';
+    // What the model read for this message, and wrote: how much of the session's context is in use. (A helper agent has its own.)
+    const read = ev.parent_tool_use_id ? 0 : contextOf(ev.message.usage);
+    if (read) s.context = read;
     for (const c of ev.message.content) {
       if (c?.type === 'tool_use') {
         const step = stepOfTool(c.name, c.input, s.cwd);
@@ -531,10 +538,11 @@ export function foldEvent(st, ev, now = Date.now()) {
     // Claude Code's total for a resumed session includes what came before (2.1.277 on); older versions count the reply alone.
     const cost = Math.max(0, +ev.total_cost_usd || 0), before = st.costBefore || 0;
     s.costUsd = cost >= before ? cost : cost + before;
+    s.window = windowOf(ev.modelUsage, s.model) || st.window || 0;
     s.turns = s.turnsBefore = (+ev.num_turns || 0) + (st.turnsBefore || 0);
     const text = String(ev.result ?? s.lastText ?? '').slice(0, MAX_RESULT);
     s.result = text;
-    addAnswer(s, text, now);
+    addAnswer(s, text, now, '', Math.max(0, s.costUsd - before));
     s.final = { isError: !!ev.is_error, subtype: String(ev.subtype || ''), status: ev.api_error_status ?? null };
     return s;
   }
@@ -542,12 +550,12 @@ export function foldEvent(st, ev, now = Date.now()) {
 }
 
 /** Keep what the agent said at the end of a turn, whole, with the steps it took for it. */
-function addAnswer(s, text, now, error = '') {
+function addAnswer(s, text, now, error = '', cost = 0) {
   const steps = (s.steps || []).filter(x => x.at >= (s.turnAt || 0) && x.kind !== 'you');
   // The last thing it said is the answer itself.
   if (steps.at(-1)?.kind === 'say' && cut1(text, 200) === steps.at(-1).text) steps.pop();
   s.answered = (s.answered || 0) + 1;
-  s.answers = [...(s.answers || []), { n: s.answered, startedAt: s.turnAt || 0, at: now, text, error, count: steps.length, level: s.level || '',
+  s.answers = [...(s.answers || []), { n: s.answered, startedAt: s.turnAt || 0, at: now, text, error, cost, count: steps.length, level: s.level || '',
     steps: steps.slice(-ANSWER_STEPS).map(({ kind, text: t, failed, denied }) => ({ kind, text: t, ...(failed ? { failed } : {}), ...(denied ? { denied } : {}) })) }].slice(-MAX_ANSWERS);
 }
 

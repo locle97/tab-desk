@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  cleanAgent, cleanAgents, DEFAULT_AGENTS, buildTask, contextLines, newRunId, mergeState, trimRuns, terminalCommand, runMeta, chipText, doingOf, doingDetail, notification, MAX_RUNS, runsOfGroup, groupChipText, folderBusy,
+  cleanAgent, cleanAgents, DEFAULT_AGENTS, buildTask, contextLines, newRunId, mergeState, trimRuns, terminalCommand, runMeta, chipText, doingOf, doingDetail, notification, tokens, MAX_RUNS, runsOfGroup, groupChipText, folderBusy,
 } from '../src/lib/agents.js';
 
 test('agents: nothing saved gives the starter agents; an empty list stays empty; bad values are cleaned', () => {
@@ -157,4 +157,10 @@ test('what a working agent is doing, in a few words', () => {
   assert.equal(doingOf({ status: 'done', steps }), '');
   assert.equal(doingDetail({ status: 'done', steps }), '');
   assert.equal(doingDetail(run('edit', 'Edited retry.ts')), '', 'the title has the file already');
+});
+
+test('token counts read short, and a run keeps its context from the helper', () => {
+  assert.deepEqual([0, 400, 1499, 48210, 999700, 1000000, 1250000].map(tokens), ['0', '<1k', '1k', '48k', '1M', '1M', '1.3M']);
+  const r = mergeState({ id: 'a' }, { status: 'running', context: 48210, window: 200000 });
+  assert.deepEqual([r.context, r.window], [48210, 200000]);
 });

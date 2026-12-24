@@ -102,6 +102,22 @@ try {
   await idle(1);
   step('a suggested question asks for the folder once, then the agent answers');
 
+  assert.match(await page.textContent('.ch-usage'), /^Context \d+k of 200k\s*\$0\.12 so far$/);
+  assert.match(await page.getAttribute('.ch-ctx', 'title'), /^Assistant has \d+% of its context in use/);
+  await shot('usage');
+  // Once the run has settled nothing else writes it, so its context can be set (under the lock the app uses).
+  await until('the run settles', async () => (await chrome.storage.local.get('agentRuns')).agentRuns.every(r => r.status === 'done'));
+  const setContext = n => page.evaluate(n => navigator.locks.request('tabdesk-runs', async () => {
+    const { agentRuns } = await chrome.storage.local.get('agentRuns');
+    await chrome.storage.local.set({ agentRuns: agentRuns.map(r => ({ ...r, context: n })) });
+  }), n);
+  await setContext(170000);
+  await page.waitForSelector('.ch-ctx.high:has-text("170k of 200k, nearly full")');
+  await shot('usage-high');
+  await setContext(45000);
+  await page.waitForSelector('.ch-ctx:not(.high)');
+  step('under the message box: how full the agent’s context is, and what the chat has cost; a nearly full one stands out');
+
   await ask('Why is it slow? Look at the check');
   await page.waitForSelector('.ch-msg .ch-tools:has-text("so far")');
   await page.locator('.ch-field textarea').pressSequentially('and look at the pric');
@@ -321,6 +337,7 @@ try {
   await panel.waitForSelector('.md table', { timeout: 30000 });
   await panel.waitForTimeout(500);
   if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'panel.png') });
+  assert.equal(await panel.isVisible('.ch-usage'), true);
   assert.equal(await panel.evaluate(() => { const n = document.querySelector('.b-detail'); return n.scrollWidth <= n.clientWidth && document.querySelector('.ch-in').scrollWidth <= document.querySelector('.ch-in').clientWidth; }), true);
   step('the side panel has the same chat, and nothing sticks out');
 

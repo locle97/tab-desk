@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerParts, canFix, chatLine, findChats, MAX_MSGS, runsOfChat, switchChat, canResolve, chatResolved, resolveChats, toResolve, unresolveChats, unheard, chatPrompt, chatWait, defaultAgent, defaultEdit, levelFor, nextToSend, sessionFor, starters, syncChat, yesNo } from '../src/lib/chat.js';
+import { answerParts, canFix, chatLine, chatUsage, findChats, MAX_MSGS, runsOfChat, switchChat, canResolve, chatResolved, resolveChats, toResolve, unresolveChats, unheard, chatPrompt, chatWait, defaultAgent, defaultEdit, levelFor, nextToSend, sessionFor, starters, syncChat, yesNo } from '../src/lib/chat.js';
 
 const agents = [
   { id: 'assistant', name: 'Assistant', level: 'push' }, { id: 'investigator', name: 'Investigator', level: 'read' }, { id: 'ci-fixer', name: 'CI fixer', level: 'push' },
@@ -163,4 +163,16 @@ test('resolving clears what is finished on the card, and leaves what works or as
   assert.deepEqual([back.now, back.old.map(c => [c.id, chatResolved(c)])], [now, [['b', false], ['c', false]]]);
   const busy = unresolveChats({ ...s, now: { ...s.now, msgs: [you()] } }, ['a', 'c'], now);
   assert.deepEqual([busy.now.msgs.length, busy.old.map(c => c.id)], [1, ['a', 'b', 'c']], 'what you wrote since stays open');
+});
+
+test('what a chat has cost, and how full the context of the agent you write to is', () => {
+  const chat = { id: 'c1', msgs: [you(), you({ id: 'm2', runId: 'r2', agentId: 'ci-fixer' }), { id: 'gone:1', from: 'agent', runId: 'gone', cost: 0.05, steps: [] }] };
+  const runs = [run({ costUsd: 0.4, context: 48000, window: 200000 }), run({ id: 'r2', agentId: 'ci-fixer', name: 'CI fixer', costUsd: 0.1, context: 9000 }), run({ id: 'r3', itemId: 'other', costUsd: 9 })];
+  const u = chatUsage(chat, item(), runs, 'assistant');
+  assert.ok(Math.abs(u.cost - 0.55) < 1e-9, 'a run that is no longer kept still counts, by its answers');
+  assert.deepEqual(u.now, { name: 'Assistant', context: 48000, window: 200000, full: 0.24 });
+  assert.deepEqual(chatUsage(chat, item(), runs, 'ci-fixer').now, { name: 'CI fixer', context: 9000, window: 0, full: 0 }, 'no window before its first answer');
+  assert.equal(chatUsage(chat, item(), runs, 'investigator').now, null, 'an agent that isn’t in the chat yet has read nothing');
+  assert.deepEqual(chatUsage({ msgs: [] }, item(), [], 'assistant'), { cost: 0, now: null });
+  assert.equal(syncChat({ msgs: [you()] }, item(), [run({ answers: [answer(1, 'Hi', { cost: 0.4 })] })], 30).msgs.at(-1).cost, 0.4);
 });

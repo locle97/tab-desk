@@ -97,7 +97,7 @@ export function syncChat(chat, item, runs, now = Date.now()) {
     for (const a of answersOf(run)) {
       // Already here, or from before what this chat still keeps.
       if (msgs.some(m => m.id === a.id) || (a.at || now) <= (was.cutAt || 0)) continue;
-      put({ id: a.id, at: a.at || now, from: 'agent', runId: run.id, agentId: run.agentId, name: run.name, text: a.text || '', error: a.error || '', stopped: run.status === 'stopped' && !!a.error, startedAt: a.startedAt || 0, count: a.count ?? a.steps?.length ?? 0, steps: a.steps || [], level: a.level || run.level || '' });
+      put({ id: a.id, at: a.at || now, from: 'agent', runId: run.id, agentId: run.agentId, name: run.name, text: a.text || '', error: a.error || '', ...(a.cost ? { cost: a.cost } : {}), stopped: run.status === 'stopped' && !!a.error, startedAt: a.startedAt || 0, count: a.count ?? a.steps?.length ?? 0, steps: a.steps || [], level: a.level || run.level || '' });
     }
   }
   msgs = msgs.map(m => (m.state === 'sending' && now - (m.sendingAt || m.at) > SEND_LIMIT_MS ? { ...m, state: 'failed', error: 'It didn’t go through. Try again.' } : m));
@@ -181,6 +181,17 @@ export function findChats(list, query = '') {
 /** The session an agent already has in this chat, to go on with; null starts a new one. */
 export function sessionFor(chat, item, runs, agentId) {
   return runsOfChat(chat, item, runs).reverse().find(r => r.agentId === agentId && r.sessionId && !r.worktree && (!item.folder || same(r.folder, item.folder))) || null;
+}
+/**
+ * What a chat has cost so far (in dollars, by Claude Code's count), and how full the context of the agent you write to is:
+ * { cost, now: { name, context, window, full (0 to 1; 0 while the window isn't known) } }. now is null until that agent has read something.
+ */
+export function chatUsage(chat, item, runs, agentId) {
+  const mine = runsOfChat(chat, item, runs), kept = new Set(mine.map(r => r.id));
+  // Only the newest runs are kept: the answers of the others still say what they cost.
+  const cost = mine.reduce((n, r) => n + (r.costUsd || 0), 0) + (chat?.msgs || []).reduce((n, m) => n + (kept.has(m.runId) ? 0 : m.cost || 0), 0);
+  const r = sessionFor(chat, item, runs, agentId);
+  return { cost, now: r?.context ? { name: r.name, context: r.context, window: r.window || 0, full: r.window ? Math.min(1, r.context / r.window) : 0 } : null };
 }
 /** What an agent may do for a message: only look, or what it's set up for (an agent that only reads may edit when you allow it). */
 export const levelFor = (msg, agent, run) => (msg.keep && run?.level ? run.level : !msg.edit ? 'read' : agent.level === 'read' ? 'edit' : agent.level);

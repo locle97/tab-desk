@@ -1375,7 +1375,13 @@ body.panel .b-dhead { padding: 10px 8px 4px 14px; } body.panel .b-views { paddin
 .ch-add:hover { background: var(--surface-2); color: var(--ink); }
 .ch-add:focus-within { outline: 2px solid var(--focus); }
 .ch-add input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 0; }
-.ch-keys { margin: 7px 2px 0; font-size: 12.5px; color: var(--muted); }
+.ch-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 18px; margin: 7px 2px 0; font-size: 12.5px; color: var(--muted); }
+.ch-keys, .ch-usage { margin: 0; }
+.ch-usage { display: flex; flex-wrap: wrap; gap: 2px 14px; font-variant-numeric: tabular-nums; }
+.ch-ctx { display: inline-flex; align-items: center; gap: 6px; }
+.ch-ctx.high { font-weight: 600; color: color-mix(in srgb, var(--g-orange) 65%, var(--ink)); }
+.ch-meter { flex: none; width: 34px; height: 5px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--ink) 14%, var(--surface)); }
+.ch-meter > i { display: block; height: 100%; border-radius: inherit; background: currentColor; }
 .ch-hist { padding: 16px 20px 0; gap: 8px; }
 .ch-find { flex: none; display: flex; align-items: center; gap: 9px; height: 40px; padding: 0 12px; border: 1px solid var(--faint); border-radius: 10px; color: var(--muted); }
 .ch-find:focus-within { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
