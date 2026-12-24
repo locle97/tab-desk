@@ -3,8 +3,7 @@
 // Rules: lib/work.js. Storage: lib/work-run.js. Agents and their runs: agents-ui.js.
 
 import * as WR from './lib/work-run.js';
-import { ITEMS_KEY, LINKS_KEY, findItem, teamState } from './lib/work.js';
-import { LIVE, waitsForYou } from './lib/agents.js';
+import { ITEMS_KEY, LINKS_KEY, findItem, teamLine } from './lib/work.js';
 import * as AG from './agents-ui.js';
 
 let ctx = null;
@@ -68,19 +67,19 @@ export const folderOptions = id => `<datalist id="${id}">${[...new Set([...Objec
 
 /* ---------- the team strip ---------- */
 
-const TEAM_WORD = { ready: 'Ready', working: 'Working', ask: 'Needs you' };
-/** One quiet line: who needs you and who works by name, the ready ones as avatars. */
+const TEAM_SAYS = { ask: ['needs you', 'on'], done: ['is done', 'with'], working: ['is working', 'on'] };
+let readyOpen = false; // the ready agents are listed by name
+/** One quiet line: who needs you, who is done and who works, and on what; the ready ones behind a button. */
 export function teamStrip() {
   const esc = ctx.esc;
-  const team = teamState(AG.agentList(), AG.allRuns());
-  if (!team.length) return '';
-  const order = { ask: 0, working: 1, ready: 2 };
-  const ready = team.filter(x => x.state === 'ready').length;
-  return `<section class="wk-team" aria-label="Your agents">${[...team].sort((a, b) => order[a.state] - order[b.state]).map(({ agent: a, state, count }) => {
-    const word = `${TEAM_WORD[state]}${count > 1 ? ` ×${count}` : ''}`;
-    const tip = state === 'ready' ? `${a.name}: ready` : `${a.name}: ${word}. Click to see the work.`;
-    return `<button class="wk-agent st-${state}" data-act="wk-agent" data-agent="${esc(a.id)}" type="button" title="${esc(tip)}" aria-label="${esc(tip)}">${AG.avatar(a)}${state === 'ready' ? '' : `<span class="n">${esc(a.name)}</span><span class="s">${esc(word)}</span>`}</button>`;
-  }).join('')}${ready ? `<span class="wk-ready">${ready} ready</span>` : ''}<button class="link wk-guide" data-act="wk-guide" type="button" title="What every agent reads: your instructions, what your tabs are for, project context and memory">Agent guide</button></section>`;
+  const { busy, ready } = teamLine(AG.agentList(), AG.allRuns());
+  if (!busy.length && !ready.length) return '';
+  const pill = ({ agent: a, state, runs }) => {
+    const [says, on] = TEAM_SAYS[state], cards = [...new Set(runs.map(x => x.group))];
+    const where = cards.length === 1 ? cards[0] : `${cards.length} tasks`;
+    return `<button class="wk-agent st-${state}" data-act="wk-agent" data-run="${esc(runs[0].id)}" type="button" title="${esc(`${a.name} ${says} ${on} ${cards.join(', ')}. Click to see the work.`)}">${AG.avatar(a)}<span class="t"><b>${esc(a.name)}</b> <span class="s">${says}</span> ${on} ${esc(where)}</span></button>`;
+  };
+  return `<section class="wk-team" aria-label="Your agents">${busy.map(pill).join('')}${ready.length ? `<button class="wk-ready" data-act="wk-ready" type="button" aria-expanded="${readyOpen}" title="${esc(ready.map(a => a.name).join(', '))}">${ready.length} ready${ctx.ICON.chev}</button>` : ''}${readyOpen ? ready.map(a => `<span class="wk-idle">${AG.avatar(a)}${esc(a.name)}</span>`).join('') : ''}<button class="link wk-guide" data-act="wk-guide" type="button" title="What every agent reads: your instructions, what your tabs are for, project context and memory">Agent guide</button></section>`;
 }
 
 /* ---------- a card ---------- */
@@ -133,11 +132,10 @@ function stopMoving(r) {
 export function handleWorkAction(a, el, e, r) {
   if (a === 'wk-guide') { ctx.openSettings({ tab: 'guide', project: r ? itemOf(r)?.folder : '' }); return true; }
   if (a === 'wk-agent') {
-    const mine = AG.allRuns().filter(x => x.agentId === el.dataset.agent);
-    const x = mine.find(waitsForYou) || mine.find(y => LIVE.has(y.status));
-    if (!x || !ctx.openRunCard(x.id)) ctx.toast(x ? 'Its card isn’t open right now.' : `${ctx.esc(AG.agentList().find(y => y.id === el.dataset.agent)?.name || 'It')} is ready. Open a card and type @ in its chat.`);
+    if (!ctx.openRunCard(el.dataset.run)) ctx.toast('Its card isn’t open right now.');
     return true;
   }
+  if (a === 'wk-ready') { readyOpen = !readyOpen; ctx.renderMain(); document.querySelector('.wk-ready')?.focus({ preventScroll: true }); return true; }
   if (!r) return false;
   const input = () => document.getElementById(`wkFolder-${r.g.id}`);
   if (a === 'wk-refolder') {

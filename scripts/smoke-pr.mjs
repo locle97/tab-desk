@@ -1,6 +1,6 @@
 // PR badges smoke test: loads the unpacked extension into Chromium with Playwright, opens fake GitHub
 // pull request tabs in groups (one group with two PRs, one with four), gives the badges what gh would
-// have read, and checks the board, the cards, the group page and the side panel.
+// have read, and checks the board, the cards, the open card and the side panel.
 // Run with: node scripts/smoke-pr.mjs   (SHOTS_DIR=… to save screenshots)
 
 import { mkdtempSync } from 'node:fs';
@@ -196,12 +196,17 @@ try {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'pr-cards.png') });
   step('cards show the badges under the header');
 
-  // Group page.
-  await page.click('[data-nav=group]:has-text("Checkout redesign")');
-  await page.waitForSelector('.pane-prs .prd');
-  assert.equal(await page.locator('.pane-prs .prd').count(), 2);
-  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'pr-group.png') });
-  step('the group page lists its PRs');
+  // The card: each pull request unfolds on its tab, with its checks and comments.
+  await page.click('.card:has-text("Checkout redesign") .card-name');
+  await page.click('.b-views [data-view=tabs]');
+  const more = page.locator('.b-detail .b-tabrow:has(.prb .num:text("#142")) [data-act=b-prs]');
+  assert.equal(await page.locator('.b-detail .prd').count(), 0, 'folded at first');
+  await more.click();
+  assert.equal(await page.locator('.b-detail .prd').count(), 1);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'pr-card.png') });
+  await more.click();
+  assert.equal(await page.locator('.b-detail .prd').count(), 0);
+  step('a tab on the card unfolds its pull request');
 
   // Side panel: compact badges.
   const panel = await ctx.newPage();

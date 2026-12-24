@@ -91,8 +91,11 @@ try {
   const folder = async path => { await page.fill('.ch-compose [data-chf]', path); await page.keyboard.press('Enter'); };
   const open = async name => { await row(name).locator('.b-name').click(); await page.waitForFunction(n => document.querySelector('.b-detail .nm')?.textContent === n, name); };
   await row('Webhook retries').waitFor();
-  assert.equal(await page.locator('.wk-team .wk-agent').count(), 7);
+  assert.equal(await page.locator('.wk-team .wk-agent').count(), 0, 'nothing to say about ready agents');
   assert.match(await page.textContent('.wk-team'), /7 ready/);
+  await page.click('.wk-ready');
+  assert.equal(await page.locator('.wk-idle').count(), 7);
+  await page.click('.wk-ready');
   step('the team strip shows every agent, ready');
 
   await open('Webhook retries');

@@ -2,7 +2,7 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   setLanes, LANES, LANE_LABEL, stageOf, nextOf, isPlaced, canMove, moveKind, recordMove, leadTab,
-  rowButtons, sortRows, cardState, needsYouCount, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, FORGET_MS, TRAIL_MAX,
+  rowButtons, sortRows, cardState, searchMoves, needsYouCount, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel, AWAY_MS, FORGET_MS, TRAIL_MAX,
 } from '../src/lib/board.js';
 import { DEFAULT_STAGES, PRESETS } from '../src/lib/lanes.js';
 
@@ -133,4 +133,18 @@ test('needsYouCount: seen items do not count', () => {
     { watchers: [{ state: 'met', seen: true }], runs: [{ status: 'done', seen: true }] },
     { watchers: [], runs: [{ status: 'done', seen: true }, { status: 'needs_you' }] },
   ]), 1);
+});
+
+test('searchMoves: a stage at the end of a search moves the task there', () => {
+  const stages = [{ id: 'build', label: 'Build' }, { id: 'test', label: 'Test' }, { id: 'done', label: 'Done' }];
+  const tasks = [{ id: 1, name: 'Webhook retries', stage: 'build' }, { id: 2, name: 'Flaky checkout test', stage: 'build' }, { id: 3, name: 'Saved cards', stage: 'test' }];
+  assert.deepEqual(searchMoves('webhook test', tasks, stages), { stage: 'test', moves: [{ id: 1, name: 'Webhook retries', to: 'test', label: 'Test' }] });
+  assert.deepEqual(searchMoves('WEB te', tasks, stages).moves.map(m => m.to), ['test']);
+  // The words are a task's own name: no stage was meant.
+  assert.equal(searchMoves('checkout test', tasks, stages).stage, '');
+  // Already there: nothing to move.
+  assert.deepEqual(searchMoves('saved test', tasks, stages).moves, []);
+  assert.deepEqual(searchMoves('webhook', tasks, stages).moves.map(m => m.to), ['test', 'done']);
+  assert.deepEqual(searchMoves('', tasks, stages).moves, []);
+  assert.deepEqual(searchMoves('nothing here', tasks, stages).moves, []);
 });

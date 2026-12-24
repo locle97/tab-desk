@@ -2,8 +2,9 @@
 // A row is the task name, its agents, its tabs in tab-strip order (click one to switch to it) and one
 // main button: *Watch* (pick a part of its tab to watch for a change). A tab row carries what is about
 // that tab: its PR or Actions run badge and its watchers. A task moves by dragging its row to any stage.
-// Clicking a row opens its card: its stage, its agents, every tab with its own watchers and Watch button
-// (a watcher watches one tab). Watching starts only when you press Watch.
+// Clicking a row opens its card, beside the board: its name, stage and ⋯ menu, its chat, and every tab with
+// its own watchers (a watcher watches one tab), its pull request, and buttons to watch, move and close it.
+// The same card opens from the sidebar, search, Alt+1–9 and the Cards view. Watching starts only when you press Watch.
 // Stages and their rules: lib/lanes.js and lib/board.js. Watchers: lib/watch.js.
 //
 // Stored in chrome.storage.local (this device only), so every Tab Desk page shares it:
@@ -15,7 +16,7 @@
 import {
   LANES, LANE_LABEL, LANE_COLOR, STAGE, setLanes, stageOf, isPlaced, canMove, moveKind, recordMove,
   leadTab, rowButtons, sortRows, changesSince, changesLine, awayFor, forgetOld, ageLabel, awayLabel,
-  cardState, cardTabs,
+  cardState, cardTabs, searchMoves,
 } from './lib/board.js';
 import { LANES_KEY, fillTemplate, safeLink } from './lib/lanes.js';
 import * as W from './lib/watch.js';
@@ -40,6 +41,10 @@ let access = false;
 let rows = [];               // last drawn rows: { g, name, stage, lead, since, watchers, placed }
 let openId = null;           // group id whose resume card is open
 let selId = null;            // keyboard selection
+let adding = null;           // { lane, value } while you name a new task
+let naming = null;           // { id, value } while you rename a task on its card
+const openPrs = new Set();    // tab ids whose pull request or run is unfolded on the card
+let inboxOpen = null;        // group id whose card lists the Inbox, to add tabs from it
 let back = null;             // { away, since, current } while the welcome-back strip shows
 const lastNames = new Map();  // group id → the name it had at the last draw
 const allTabsOpen = new Set(); // group ids whose closed row lists every tab, not just the first ones
@@ -94,7 +99,19 @@ export async function initBoard(c) {
   });
   // A click on the empty board closes the open card.
   document.addEventListener('click', e => {
-    if (openId != null && e.target.isConnected && e.target.closest('.pane.is-board') && !e.target.closest('.b-detail, .b-row, button, a, input, select')) toggleRow(openId);
+    if (openId != null && e.target.isConnected && e.target.closest('.pane.dash') && !e.target.closest('.b-row, .card, .inbox-row, button, a, input, select')) toggleRow(openId);
+  });
+  WK.fields['new-task'] = {
+    input: el => { if (adding) adding.value = el.value; },
+    key: e => { if (e.key === 'Enter') addTask(); else if (e.key === 'Escape') cancelTask(); else return false; return true; },
+  };
+  WK.fields.name = {
+    input: el => { if (naming) naming.value = el.value; },
+    key: e => { if (e.key === 'Enter') endRename(true); else if (e.key === 'Escape') endRename(false); else return false; return true; },
+  };
+  // Leaving the name field saves it. A redraw takes the field away for a moment too: look again after it.
+  document.addEventListener('focusout', e => {
+    if (e.target.id === 'bName') setTimeout(() => { if (naming && document.activeElement?.id !== 'bName') endRename(true); });
   });
   chrome.permissions?.onAdded?.addListener(() => { AI.hasPageAccess().then(a => { access = a; }); });
   // Ages and "last check 1 min ago" move with time.
@@ -182,7 +199,27 @@ export function countsHtml() {
 }
 
 /** Call before drawing the header, so its counts are current. */
-export function prepareBoard() { rows = buildRows(); }
+export function prepareBoard() {
+  rows = buildRows();
+  if (openId != null && !rows.some(r => r.g.id === openId)) { openId = null; naming = null; full = false; }
+}
+/** Call before a redraw replaces the page: keeps your place in the card, and the field you're in. */
+export function beforeDraw() { WK.keepFocus(); CH.keepPlace(openId); }
+
+/** The id of the group whose card is open, or null. */
+export const openCardId = () => openId;
+
+/** Every task, for search: its stage, and what is going on with it in a word or two. */
+const SAY = { ask: 'Needs you', done: 'Done', agent: 'Working', watch: 'Watching' };
+export function tasksNow() {
+  rows = buildRows();
+  return rows.map(r => {
+    const state = cardState(r.watchers, AG.openRunsOf(r.name));
+    return { id: r.g.id, name: r.name, stage: r.stage, state, say: state === 'done' && !AG.openRunsOf(r.name).some(x => x.status === 'done' && !x.seen) ? 'Changed' : SAY[state] || LANE_LABEL[r.stage] };
+  });
+}
+/** The moves a search offers ("webhook test" → Webhook retries to Test). */
+export const movesFor = q => searchMoves(q, tasksNow(), [...LANES, 'done'].map(id => ({ id, label: LANE_LABEL[id] })));
 
 /* ---------- drawing ---------- */
 
@@ -242,20 +279,52 @@ function rowTabs(r) {
   return `<ul class="b-tablist mini" aria-label="Tabs in ${esc(r.name)}">${shown.map(li).join('')}${more}</ul>`;
 }
 
+/* ---------- a new task ---------- */
+
+/** The field for a new task's name, in the stage it goes to (or on its own, above the cards). */
+export function newTaskForm(lane = null) {
+  if (!adding || (lane && adding.lane !== lane)) return '';
+  return `<div class="b-newtask"><input type="text" id="bNewTask" data-wk="new-task" maxlength="80" autocomplete="off" spellcheck="false" placeholder="Name the task" aria-label="Name of the new task" value="${ctx.esc(adding.value)}">
+    <div><button class="btn sm primary" data-act="b-add-task" type="button">Add task</button><button class="btn sm ghost" data-act="b-add-cancel" type="button">Cancel</button></div></div>`;
+}
+/** Name a new task in a stage (the first one, unless you say which). */
+export function startTask(lane = LANES[0]) {
+  adding = { lane: LANES.includes(lane) ? lane : LANES[0], value: '' };
+  ctx.showDashboard();
+  const el = document.getElementById('bNewTask');
+  el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  el?.focus({ preventScroll: true });
+}
+function cancelTask() { adding = null; ctx.renderMain(); }
+/** Make the task, a group with one new tab in it (Chrome has no empty groups), and open its chat. */
+export async function addTask(name = adding?.value, lane = adding?.lane || LANES[0]) {
+  name = String(name || '').trim();
+  if (!name) { document.getElementById('bNewTask')?.focus(); return; }
+  // Stages and chats go by the group's name, so two open tasks can't share one.
+  if (buildRows().some(r => r.name === name)) { ctx.toast(`You already have a task called “${ctx.esc(name)}”.`); return; }
+  adding = null;
+  setEntry(name, recordMove({}, lane, `Added to ${LANE_LABEL[lane]}`, Date.now()));
+  const id = await ctx.newGroup(name);
+  if (id == null) return;
+  rows = buildRows();
+  const r = rowOf(id);
+  if (r) openChat(r);
+}
+
+/* ---------- the board ---------- */
+
 export function renderBoard({ columns = false } = {}) {
-  WK.keepFocus();
-  CH.keepPlace(openId);
   const ICON = ctx.ICON, esc = ctx.esc;
   const now = Date.now();
-  if (openId != null && !rows.some(r => r.g.id === openId)) openId = null;
   let h = `<div class="board${columns ? ' cols' : ''}" id="board" style="--lanes:${LANES.length}">`;
   h += backStrip();
   h += WK.teamStrip();
-  LANES.forEach((lane, li) => {
+  h += '<div class="b-lanes">';
+  LANES.forEach(lane => {
     const list = sortRows(rows.filter(r => r.stage === lane));
     const s = STAGE[lane];
     h += `<section class="b-lane" data-lane="${lane}" data-who="${s.who}" data-lane-drop="${lane}" aria-label="${esc(s.label)}">
-      <div class="b-lane-head" title="${s.who === 'agent' ? 'An agent works in this stage' : 'You work in this stage'}"><span class="b-lane-dot" aria-hidden="true"></span><span class="b-lane-name">${esc(s.label)}</span><span class="n" title="${list.length} ${list.length === 1 ? 'task' : 'tasks'}">${list.length || ''}</span></div>`;
+      <div class="b-lane-head" title="${s.who === 'agent' ? 'An agent works in this stage' : 'You work in this stage'}"><span class="b-lane-dot" aria-hidden="true"></span><span class="b-lane-name">${esc(s.label)}</span><span class="n" title="${list.length} ${list.length === 1 ? 'task' : 'tasks'}">${list.length || ''}</span><button class="icon-btn b-plus" data-act="b-new" data-to="${lane}" type="button" title="New task in ${esc(s.label)}" aria-label="New task in ${esc(s.label)}">${ICON.plus}</button></div>${newTaskForm(lane)}`;
     for (const r of list) {
       const running = r.watchers.filter(w => w.state === 'on').length;
       const btns = rowButtons(r.stage, { watching: running > 0 });
@@ -267,32 +336,73 @@ export function renderBoard({ columns = false } = {}) {
           ${watchChips(r)}
           ${WK.cardLine(r, CH.resolveOnCard(r))}
         </div>
-        <span class="b-btns">${AG.delegateButton({ compact: true })}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${running}</span>` : ''}</button>`).join('')}</span>
+        <span class="b-btns">${AG.delegateButton({ compact: true })}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${btns[i].action === 'watch' ? ' (W)' : ''}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${running}</span>` : ''}</button>`).join('')}</span>
         ${rowTabs(r)}
       </div>`;
     }
     h += '</section>';
   });
+  h += '</div>';
   const done = rows.filter(r => r.stage === 'done');
   h += `<div class="b-done" data-lane-drop="done">${done.length ? `<span class="b-done-head">${done.length} done</span>` : '<span class="b-done-head">Done · drag a task here when it’s finished</span>'}
     ${done.map(r => `<div class="b-done-row" data-bgid="${r.g.id}" draggable="true"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span><button class="link" data-act="b-move" data-to="${LANES.at(-1)}" type="button" title="Move it back to ${esc(LANE_LABEL[LANES.at(-1)])}. Or drag it to any stage.">Not done</button><button class="link" data-act="b-save-close" type="button" title="Save this group as a workspace and close its tabs">Save &amp; close</button></div>`).join('')}
   </div>`;
-  h += '</div>';
+  return h + '</div>';
+}
+
+/** The open card, beside the board (over it when there's no room), or ''. */
+export function cardHtml() {
   const open = openId != null && rows.find(r => r.g.id === openId);
-  if (open) { AG.markSeen(open.name); h += detail(open); keepScroll(); }
+  let h = '';
+  if (open) { AG.markSeen(open.name); h = detail(open); keepScroll(); }
   shownId = openId;
   return h;
+}
+
+let seenAt = ''; // the open card and its stage at the last draw
+/** After a draw: bring the open card's column into view when the card opened or changed stage. */
+export function afterDraw() {
+  const r = openId != null && rows.find(x => x.g.id === openId);
+  const at = r ? `${openId}:${r.stage}` : '';
+  if (at === seenAt) return;
+  seenAt = at;
+  if (r) reveal();
+}
+export function reveal() {
+  const row = document.querySelector(`.b-row[data-bgid="${openId}"]`);
+  if (!row) return;
+  row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const box = row.closest('.board.cols .b-lanes'), lane = row.closest('.b-lane');
+  if (box) box.scrollLeft = lane.offsetLeft - box.offsetLeft - Math.max(0, (box.clientWidth - lane.offsetWidth) / 2);
 }
 
 const CLOSE = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 const views = new Map(); // group id → the part of the open card you're on: 'chat' or 'tabs'
 let full = false;         // the open card takes the whole page
+const MORE = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
 const GROW = '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg>';
 let shownId = null; // the card the side panel showed at the last draw, so only a newly opened one slides in
 /** A redraw keeps the open card where you scrolled it. */
 function keepScroll() {
   const top = shownId === openId ? document.querySelector('.b-side')?.scrollTop || 0 : 0;
   if (top) queueMicrotask(() => { const n = document.querySelector('.b-side'); if (n) n.scrollTop = top; });
+}
+
+/** A tab's site, with the repo on GitHub. */
+function siteOf(url) {
+  try {
+    const u = new URL(url), host = u.hostname.replace(/^www\./, '');
+    const repo = host === 'github.com' && /^\/([^/]+\/[^/]+)/.exec(u.pathname)?.[1];
+    return repo ? `${host}/${repo}` : host;
+  } catch { return ''; }
+}
+/** The Inbox's tabs, to add to this task. */
+function inboxPart(r) {
+  const esc = ctx.esc, list = ctx.model().inbox;
+  if (!list.length) return '';
+  const open = inboxOpen === r.g.id;
+  return `<div class="b-inbox"><button class="b-inbox-open" data-act="b-inbox" type="button" aria-expanded="${open}">${ctx.ICON.inbox}<span>Add tabs from the Inbox</span><span class="n">${list.length}</span>${ctx.ICON.chev}</button>
+    ${open ? `<ul>${list.map(t => `<li data-tid="${t.id}">${ctx.fav(urlOf(t))}<span class="t" title="${esc(ctx.titleOf(t))}\n${esc(urlOf(t))}">${esc(ctx.titleOf(t))}</span><button class="btn sm" data-act="b-addtab" type="button" aria-label="Add ${esc(ctx.titleOf(t))}">Add</button></li>`).join('')}</ul>` : ''}</div>`;
 }
 
 /** The task's card, in a panel at the side of the board: its stage, its chat, every tab to jump to with its watchers. */
@@ -311,16 +421,17 @@ function detail(r) {
       : `${gone ? '' : '<button class="link" data-act="b-wresume" type="button" title="Start checking again, comparing from now">Watch again</button>'}<button class="link" data-act="b-wseen" type="button">Dismiss</button>`}</li>`;
   const tabLi = t => {
     const url = urlOf(t);
-    let host = ''; try { host = new URL(url).hostname.replace(/^www\./, ''); } catch {}
-    const about = GD.aboutTab(url);
+    const about = [siteOf(url), GD.aboutTab(url)].filter(Boolean).join(', ');
     const mine = r.watchers.filter(w => W.watchesTab(w, t));
     const running = mine.filter(w => w.state === 'on').length;
     const badges = ctx.PRUI ? ctx.PRUI.tabBadgesHtml(t, { compact: ctx.PANEL }) : '';
-    return `<li class="b-tabrow${mine.length ? ' watched' : ''}${t.active ? ' active' : ''}" data-tid="${t.id}"><div class="b-tabhead"><button class="b-tab" data-act="b-tab" data-tid="${t.id}" type="button" title="Switch to this tab\n${esc(url)}">
-      ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="b-tab-line"><span class="t" title="${esc(ctx.titleOf(t))}\n${esc(url)}">${esc(ctx.titleOf(t))}</span>${host ? `<span class="dom">${esc(host)}</span>` : ''}</span>${about ? `<span class="b-about">${esc(about)}</span>` : ''}</span>
+    const name = esc(ctx.titleOf(t)), more = openPrs.has(t.id);
+    return `<li class="b-tabrow${mine.length ? ' watched' : ''}${t.active ? ' active' : ''}" data-tid="${t.id}" data-dtab="${t.id}" draggable="true"><div class="b-tabhead"><button class="b-tab" data-act="b-tab" data-tid="${t.id}" type="button" title="Switch to this tab\n${name}\n${esc(url)}">
+      ${ctx.fav ? ctx.fav(url) : ''}<span class="b-tab-text"><span class="t">${name}</span>${about ? `<span class="b-about">${esc(about)}</span>` : ''}</span>
       ${t.active ? '<span class="live" title="The visible tab in its window"></span>' : ''}</button>
-      ${badges ? `<span class="b-tmarks">${badges}</span>` : ''}
-      ${`<button class="b-tabwatch${running ? ' on' : ''}" data-act="b-watch" data-tid="${t.id}" type="button" title="Pick a part of this tab to watch, and get a notification when it changes${running ? ` (${running} running)` : ''}" aria-label="Watch ${esc(ctx.titleOf(t))}">${ctx.ICON.eye || ''}<span>Watch</span></button>`}</div>
+      ${badges ? `<span class="b-tmarks">${badges}<button class="b-prmore" data-act="b-prs" type="button" aria-expanded="${more}" title="${more ? 'Hide' : 'Show'} the checks and comments" aria-label="${more ? 'Hide' : 'Show'} the checks and comments of ${name}">${ctx.ICON.chev}</button></span>` : ''}
+      <span class="b-tabacts"><button class="icon-btn b-tabwatch${running ? ' on' : ''}" data-act="b-watch" data-tid="${t.id}" type="button" title="Watch: pick a part of this tab, and get a notification when it changes${running ? ` (${running} running)` : ''}" aria-label="Watch ${name}">${ctx.ICON.eye}</button><button class="icon-btn b-tabmove" data-act="b-tabmove" type="button" title="Move to another task" aria-label="Move ${name} to another task">${ctx.ICON.move}</button><button class="icon-btn close" data-act="b-tabclose" type="button" title="Close this tab" aria-label="Close ${name}">${ctx.ICON.close}</button></span></div>
+      ${badges && more ? `<div class="b-prs">${ctx.PRUI.detailHtml([t], { label: 'sr-only' })}</div>` : ''}
       ${mine.length ? `<ul class="b-wlist">${mine.map(wLi).join('')}</ul>` : ''}</li>`;
   };
   // Watchers whose tab was closed or moved to another group: shown once, so they can be dismissed.
@@ -330,16 +441,20 @@ function detail(r) {
   const wide = full && !ctx.PANEL;
   const seg = (key, label, n = 0) => `<button type="button" role="tab" data-act="b-view" data-view="${key}" aria-selected="${view === key}">${label}${n ? ` <span class="n">${n}</span>` : ''}</button>`;
   return `<aside class="b-detail v-${view}${wide ? ' full' : ''}${shownId === r.g.id ? '' : ' enter'}" data-bgid="${r.g.id}" data-lane="${r.stage}" aria-label="${esc(r.name)}">
-    <header class="b-dhead"><h2><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span></h2>
+    <header class="b-dhead">${naming?.id === r.g.id
+    ? `<span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><input type="text" id="bName" data-wk="name" maxlength="80" autocomplete="off" spellcheck="false" aria-label="Task name" value="${esc(naming.value)}">`
+    : `<h2><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><button class="nm" data-act="b-rename" type="button" title="${esc(r.name)}\nClick to rename">${esc(r.name)}</button></h2>`}
       <div class="b-place" style="--lc:var(--g-${esc(color)})"><select id="bplace-${r.g.id}" data-bplace="${r.g.id}" aria-label="Stage"${r.stage === 'done' ? '' : ` title="In ${esc(s.label)} for ${ageLabel(now - r.since)}"`}>${[...LANES, 'done'].map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select></div>
       <span class="grow"></span>
+      <button class="icon-btn" data-act="b-menu" type="button" aria-haspopup="menu" title="Color, rename, save and close" aria-label="More for this task">${MORE}</button>
       ${ctx.PANEL ? '' : wide ? `${CH.chatLinks(r)}<button class="link" data-act="b-full" type="button">Back to the board</button>` : `<button class="icon-btn" data-act="b-full" type="button" title="Open as a full page" aria-label="Open as a full page">${GROW}</button>`}
       <button class="icon-btn" data-act="b-close" type="button" title="Close (Esc)" aria-label="Close">${CLOSE}</button></header>
     <div class="b-views"><div role="tablist" aria-label="Parts of this card">${seg('chat', 'Chat')}${seg('tabs', 'Tabs', tabs.length)}</div>${CH.chatLinks(r)}</div>
     ${CH.chatHtml(r)}
     <div class="b-side"><div class="b-part p-tabs"><div class="b-label">Tabs</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}
+        ${inboxPart(r)}
         ${lost.length ? `<div class="b-lost"><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}${AG.cardSection(r.name, new Set(CH.toldRuns(r)))}</div>
-      <footer class="b-dfoot">${WK.folderLine(r)}<button class="link" data-act="ag-delegate" type="button" title="Pick the agent, model, folder and what it gets">Delegate with options</button><button class="link" data-act="b-tabs" type="button">Open group page</button></footer></div>
+      <footer class="b-dfoot">${WK.folderLine(r)}<button class="link" data-act="ag-delegate" type="button" title="Pick the agent, model, folder and what it gets">Delegate with options</button></footer></div>
   </aside>`;
 }
 
@@ -637,12 +752,46 @@ export function handleBoardAction(a, el, e) {
     case 'b-alltabs': e.stopPropagation(); allTabsOpen.has(id) ? allTabsOpen.delete(id) : allTabsOpen.add(id); ctx.renderMain(); return true;
     case 'b-wresume': { e.stopPropagation(); const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.resumeWatcher(wid).then(x => x && ctx.toast(`Watching ${ctx.esc(x.group)} again.`)); return true; }
     case 'b-wseen': { const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.updateWatcher(wid, { seen: true }); return true; }
-    case 'b-tabs': return r && ctx.setView({ kind: 'group', id }), true;
+    case 'b-new': startTask(el.dataset.to); return true;
+    case 'b-add-task': addTask(); return true;
+    case 'b-add-cancel': cancelTask(); return true;
+    case 'b-rename': if (r) startRename(id); return true;
+    case 'b-menu': e.stopPropagation(); if (r) ctx.groupMenu(el, r.g); return true;
+    case 'b-prs': { const t = +el.closest('[data-tid]').dataset.tid; openPrs.has(t) ? openPrs.delete(t) : openPrs.add(t); ctx.renderMain(); refocus('b-prs', t); return true; }
+    case 'b-tabmove': e.stopPropagation(); ctx.moveMenu(el, [+el.closest('[data-tid]').dataset.tid]); return true;
+    case 'b-tabclose': ctx.doCloseTabs([+el.closest('[data-tid]').dataset.tid]); return true;
+    case 'b-inbox': inboxOpen = inboxOpen === id ? null : id; ctx.renderMain(); refocus('b-inbox'); return true;
+    case 'b-addtab': if (r) ctx.doMove([+el.closest('[data-tid]').dataset.tid], id); return true;
     case 'b-save-close': return r && ctx.doSaveClose(r.g), true;
     case 'b-resume': { back = null; if (r) go(r); else ctx.renderMain(); return true; }
     case 'b-back-x': back = null; ctx.renderMain(); return true;
   }
   return false;
+}
+
+/** Back on the button you pressed, after a redraw. */
+const refocus = (act, tid = null) => document.querySelector(`.b-detail ${tid == null ? '' : `[data-tid="${tid}"] `}[data-act="${act}"]`)?.focus({ preventScroll: true });
+
+/* ---------- its name ---------- */
+
+function startRename(id) {
+  const r = rowOf(id);
+  if (!r) return;
+  naming = { id, value: r.g.title };
+  ctx.renderMain();
+  const el = document.getElementById('bName');
+  el?.focus({ preventScroll: true });
+  el?.select();
+}
+function endRename(keep) {
+  const { id, value } = naming || {}, r = rowOf(id), v = (value || '').trim();
+  naming = null;
+  // An empty name keeps the old one.
+  if (keep && r && v && v !== r.g.title) {
+    if (rows.some(x => x !== r && x.name === v)) ctx.toast(`You already have a task called “${ctx.esc(v)}”.`);
+    else return ctx.doRename(r.g, v);
+  }
+  ctx.renderMain();
 }
 
 /** The Stage select on a task's card. */
@@ -651,9 +800,23 @@ export function onPlace(el) {
   setLane(id, el.value, `Moved to ${LANE_LABEL[el.value]}`);
 }
 
+/** Open a task's card, from anywhere. view: 'chat' or 'tabs' (else the part you were on). rename: name it right away. */
+export function openCard(id, { view = '', rename = false } = {}) {
+  rows = buildRows();
+  if (!rowOf(id)) return false;
+  if (view) views.set(id, view);
+  if (openId !== id) naming = null;
+  selId = openId = id;
+  ctx.showDashboard();
+  if (rename) startRename(id);
+  return true;
+}
+export function closeCard() { openId = null; naming = null; full = false; }
+
 /** Open a card on its chat, ready to type (with words in the field). */
 export function openChat(r, text = '') {
   views.set(r.g.id, 'chat');
+  naming = null;
   selId = openId = r.g.id;
   CH.compose(r, text);
 }
@@ -672,23 +835,24 @@ export function openChatAbout(groupId, about) {
 export function toggleRow(id) {
   selId = id;
   openId = openId === id ? null : id;
+  naming = null;
   if (openId == null) full = false;
   ctx.renderMain();
   document.querySelector(`.b-row[data-bgid="${id}"]`)?.focus({ preventScroll: true });
 }
 
-/** J/K move, Enter does the main button (Watch), Space opens, W watches. */
+/** J/K move, Enter or Space opens the card, W watches, N names a new task, Esc closes the card. */
 export function boardKey(e) {
+  const k = e.key;
+  if (k === 'n') { startTask(); return true; }
+  if (k === 'Escape' && openId != null) { if (full) full = false; else closeCard(); ctx.renderMain(); return true; }
   const list = [...document.querySelectorAll('.b-row')].map(n => +n.dataset.bgid);
   if (!list.length) return false;
   let i = list.indexOf(selId);
-  const k = e.key;
   if (k === 'j' || k === 'ArrowDown') i = Math.min(list.length - 1, i + 1);
   else if (k === 'k' || k === 'ArrowUp') i = Math.max(0, i < 0 ? 0 : i - 1);
-  else if (k === 'Enter' && selId != null) { runButton(rowOf(selId)); return true; }
-  else if (k === ' ' && selId != null) { toggleRow(selId); return true; }
+  else if ((k === 'Enter' || k === ' ') && i >= 0) { toggleRow(selId); return true; }
   else if (k === 'w' && selId != null) { const r = rowOf(selId); if (r) quickWatch(r); return true; }
-  else if (k === 'Escape' && openId != null) { if (full) full = false; else openId = null; ctx.renderMain(); return true; }
   else return false;
   selId = list[i];
   document.querySelectorAll('.b-row.sel').forEach(n => n.classList.remove('sel'));

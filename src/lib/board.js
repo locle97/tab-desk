@@ -161,3 +161,24 @@ export function cardNeedsYou(watchers = [], runs = []) {
 export function needsYouCount(cards = []) {
   return cards.filter(c => cardNeedsYou(c && c.watchers, c && c.runs)).length;
 }
+
+/**
+ * Moving a task from search. "webhook test" ends with the start of a stage's name, so it asks to move the
+ * task whose name has the other words there: `stage` is set and that move comes first. Without a stage,
+ * a search that finds only one or two tasks offers every stage for the first one.
+ * @param tasks {{id, name, stage}[]} @param stages {{id, label}[]}
+ * @returns {{stage: string, moves: {id, name, to, label}[]}}
+ */
+export function searchMoves(q, tasks, stages) {
+  const words = String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return { stage: '', moves: [] };
+  const has = (name, ws) => ws.every(w => name.toLowerCase().includes(w));
+  const movesOf = (t, to) => to.filter(s => s.id !== t.stage).map(s => ({ id: t.id, name: t.name, to: s.id, label: s.label }));
+  const whole = tasks.filter(t => has(t.name, words));
+  const target = !whole.length && words.length > 1 && stages.find(s => s.label.toLowerCase().startsWith(words.at(-1)));
+  if (target) {
+    const found = tasks.filter(t => has(t.name, words.slice(0, -1)));
+    return { stage: target.id, moves: found.slice(0, 3).flatMap(t => movesOf(t, [target])) };
+  }
+  return { stage: '', moves: whole.length && whole.length < 3 ? movesOf(whole[0], stages) : [] };
+}

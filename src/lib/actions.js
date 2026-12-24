@@ -93,6 +93,12 @@ export async function closeTabs(tabIds) {
  */
 export async function moveTabs(tabIds, target, model) {
   const before = (await Promise.all(tabIds.map(id => chrome.tabs.get(id).catch(() => null)))).filter(Boolean);
+  // A group goes when its last tab leaves: keep its name and color, so undo can make it again.
+  const from = new Map();
+  for (const id of new Set(before.map(t => t.groupId))) {
+    const g = id === -1 ? null : await chrome.tabGroups.get(id).catch(() => null);
+    if (g) from.set(id, { title: g.title || '', color: g.color, windowId: g.windowId });
+  }
   let groupId = null;
   if (target === 'inbox') {
     await chrome.tabs.ungroup(tabIds);
@@ -107,13 +113,29 @@ export async function moveTabs(tabIds, target, model) {
     await chrome.tabs.group({ tabIds, groupId });
   }
   const undo = async () => {
+    const again = new Map(); // a group that went → the one made in its place
     for (const t of before) {
       if (!await exists(chrome.tabs.get(t.id))) continue;
-      if (t.groupId === -1) await chrome.tabs.ungroup([t.id]);
-      else if (await exists(chrome.tabGroups.get(t.groupId))) await chrome.tabs.group({ tabIds: [t.id], groupId: t.groupId });
+      const g = from.get(t.groupId);
+      if (t.groupId === -1) { await chrome.tabs.ungroup([t.id]); continue; } // it came from the Inbox
+      const to = again.get(t.groupId) ?? (await exists(chrome.tabGroups.get(t.groupId)) ? t.groupId : null);
+      if (to != null) await chrome.tabs.group({ tabIds: [t.id], groupId: to });
+      else if (g) {
+        const id = await chrome.tabs.group({ tabIds: [t.id], createProperties: { windowId: g.windowId } });
+        await chrome.tabGroups.update(id, { title: g.title, color: g.color });
+        again.set(t.groupId, id);
+      }
     }
   };
   return { undo, groupId };
+}
+
+/** A new group for a task. Chrome has no empty groups, so it starts with one new tab, opened in the background. */
+export async function newGroup(title, { color, windowId }) {
+  const tab = await chrome.tabs.create({ windowId, active: false });
+  const groupId = await chrome.tabs.group({ tabIds: [tab.id], createProperties: { windowId: tab.windowId } });
+  await chrome.tabGroups.update(groupId, { title, color });
+  return { groupId, undo: async () => { await chrome.tabs.remove(tab.id).catch(() => {}); } };
 }
 
 const getTabs = ids => Promise.all(ids.map(id => chrome.tabs.get(id).catch(() => null))).then(ts => ts.filter(Boolean));
