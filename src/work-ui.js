@@ -4,7 +4,7 @@
 
 import * as WR from './lib/work-run.js';
 import { ITEMS_KEY, LINKS_KEY, findItem, teamState } from './lib/work.js';
-import { LIVE } from './lib/agents.js';
+import { LIVE, waitsForYou } from './lib/agents.js';
 import * as AG from './agents-ui.js';
 
 let ctx = null;
@@ -134,7 +134,7 @@ export function handleWorkAction(a, el, e, r) {
   if (a === 'wk-guide') { ctx.openSettings({ tab: 'guide', project: r ? itemOf(r)?.folder : '' }); return true; }
   if (a === 'wk-agent') {
     const mine = AG.allRuns().filter(x => x.agentId === el.dataset.agent);
-    const x = mine.find(y => y.status === 'needs_you') || mine.find(y => LIVE.has(y.status));
+    const x = mine.find(waitsForYou) || mine.find(y => LIVE.has(y.status));
     if (!x || !ctx.openRunCard(x.id)) ctx.toast(x ? 'Its card isn’t open right now.' : `${ctx.esc(AG.agentList().find(y => y.id === el.dataset.agent)?.name || 'It')} is ready. Open a card and type @ in its chat.`);
     return true;
   }

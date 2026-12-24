@@ -348,6 +348,39 @@ try {
   await card.locator('.wk-line1 button').first().waitFor({ state: 'detached' });
   step('Resolve clears the card and keeps the chat under History, Undo brings it back, and writing in it opens it again');
 
+  /* An agent asks before it uses something new. */
+  await page.click('.ch-field textarea');
+  await ask('look in jira');
+  await page.waitForSelector('.ch-box.perm:has-text("Assistant wants to use Jira")');
+  await card.locator('.ag-chip.st-ask:has-text("Needs your OK")').waitFor();
+  assert.equal(await page.getAttribute('.ch-field textarea', 'placeholder'), 'Or tell it what to do instead');
+  await shot('perm');
+  await page.check('.ch-box.perm [data-permwide]');
+  await page.click('.ch-box.perm button:has-text("Always allow")');
+  await page.waitForSelector('.toast:has-text("Everything in Jira")');
+  await page.waitForSelector('.ch-box.perm:has-text("wants to run a command")');
+  assert.match(await page.textContent('.ch-box.perm'), /npm test -- checkout[\s\S]*covers commands that start with npm test\./);
+  await page.waitForSelector('.ch-told .ok:has-text("You always allow this")');
+  await shot('perm-command');
+  if (SHOTS) { await page.emulateMedia({ colorScheme: 'dark' }); await shot('perm-dark'); await page.emulateMedia({ colorScheme: 'light' }); }
+  await page.click('.ch-box.perm button:has-text("Don’t allow")');
+  await page.waitForSelector('.ch-msg:last-of-type:has-text("I searched Jira and did not run the tests.")');
+  await ask('jira once more');
+  await page.waitForSelector('.ch-box.perm:has-text("npm test")');
+  assert.equal(await page.locator('.ch-told li').count(), 0, 'Jira isn’t asked about again');
+  await ask('skip the tests');
+  await page.waitForSelector('.ch-msg:last-of-type:has-text("Also read: skip the tests")', { timeout: 30000 });
+  await page.evaluate(() => localStorage.setItem('tabdesk.settingsTab', 'allowed'));
+  await page.evaluate(() => [...document.querySelectorAll('button')].find(b => /^\s*Settings\s*$/.test(b.textContent)).click());
+  await page.waitForSelector('.pm-list li:has-text("Everything in Jira")');
+  await shot('perm-settings');
+  await page.click('[data-pmdrop]');
+  await page.waitForSelector('[data-pmback]');
+  await page.click('.dialog-foot [data-m=ok]');
+  await until('the rule is gone', async () => (await chrome.storage.local.get('agentAllowed')).agentAllowed.length === 0);
+  await page.click('.b-views [data-act=ch-new]');
+  step('an agent asks before Jira and a command: always, no, and a message instead; Settings lists what is always allowed');
+
   const panel = await ctx.newPage();
   panel.on('pageerror', e => errors.push(e.message));
   await panel.setViewportSize({ width: 380, height: 760 });

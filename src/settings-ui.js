@@ -7,7 +7,8 @@ import { LANES_KEY } from './lib/lanes.js';
 import { agentsPanelHtml, wireAgents, botIcon } from './agents-ui.js';
 import { guidePanelHtml, wireGuide, loadGuidePanel, guideIcon } from './guide-ui.js';
 import { saveGuide, applyMemory } from './lib/guide-store.js';
-import { loadAgents, saveAgents } from './lib/agent-runs.js';
+import { loadAgents, saveAgents, loadAllowed, dropAllowed } from './lib/agent-runs.js';
+import { NEVER } from './lib/allowed.js';
 import * as AI from './lib/ai.js';
 import { claudeCodeInstallCommand } from './lib/ai-core.js';
 import { getTabStrip, saveTabStrip } from './lib/tab-strip.js';
@@ -27,10 +28,11 @@ export function initSettings(c) {
 }
 
 const esc = s => ctx.esc(s);
+const LOCK = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>';
 const CC_OK = 'tabdesk.claudeCodeOk';
 const ccWorked = () => { try { return !!localStorage.getItem(CC_OK); } catch { return false; } };
 const TAB_KEY = 'tabdesk.settingsTab';
-const TABS = ['general', 'board', 'agents', 'guide'];
+const TABS = ['general', 'board', 'agents', 'guide', 'allowed'];
 const lastTab = () => { try { const t = localStorage.getItem(TAB_KEY); return TABS.includes(t) ? t : 'general'; } catch { return 'general'; } };
 
 /** The Claude Code helper part of Settings: Test connection, and the install command for each OS. */
@@ -79,13 +81,14 @@ export async function openSettings(opts = {}) {
   const strip = await getTabStrip();
   const agentDefs = await loadAgents().catch(() => []);
   const guideDefs = await loadGuidePanel();
+  const allowed = await loadAllowed();
   const picks = (s.rules || []).filter(r => r.pick);
   const tab = TABS.includes(opts.tab) ? opts.tab : lastTab();
   const tabBtn = (id, icon, label) => `<button class="settings-tab" role="tab" id="setTab-${id}" data-tab="${id}" aria-controls="setPanel-${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" type="button">${icon}<span>${label}</span></button>`;
   ctx.openModal(`<div class="dialog-head"><h2>Settings</h2></div>
     <div class="settings-layout">
       <nav class="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
-        ${tabBtn('general', IC.gear, 'General')}${tabBtn('board', IC.lanes, 'Stages')}${tabBtn('agents', botIcon(), 'Agents')}${tabBtn('guide', guideIcon, 'Agent guide')}
+        ${tabBtn('general', IC.gear, 'General')}${tabBtn('board', IC.lanes, 'Stages')}${tabBtn('agents', botIcon(), 'Agents')}${tabBtn('guide', guideIcon, 'Agent guide')}${tabBtn('allowed', LOCK, 'Permissions')}
       </nav>
       <div class="dialog-body ai-settings settings-panels">
       <section class="settings-panel" role="tabpanel" id="setPanel-general" aria-labelledby="setTab-general" ${tab === 'general' ? '' : 'hidden'}>
@@ -130,6 +133,15 @@ export async function openSettings(opts = {}) {
       <section class="settings-panel" role="tabpanel" id="setPanel-guide" aria-labelledby="setTab-guide" ${tab === 'guide' ? '' : 'hidden'}>
       ${guidePanelHtml()}
       </section>
+
+      <section class="settings-panel" role="tabpanel" id="setPanel-allowed" aria-labelledby="setTab-allowed" ${tab === 'allowed' ? '' : 'hidden'}>
+      <h3 class="first">Allowed without asking</h3>
+      <p class="ai-muted ai-small">What you chose “Always allow” for in a chat. It counts for every agent. Remove one, and agents ask again from their next answer on.</p>
+      <div id="pmList"></div>
+      <h3>Never allowed</h3>
+      <p class="ai-muted ai-small">Agents can’t do these, and don’t ask. What each agent may push is set under Agents.</p>
+      <ul class="pm-never">${NEVER.map(t => `<li>${esc(t)}</li>`).join('')}</ul>
+      </section>
       </div>
     </div>
     <div class="dialog-foot"><button class="btn" data-m="cancel" type="button">Cancel</button><button class="btn primary" data-m="ok" type="button">Save</button></div>`,
@@ -162,6 +174,13 @@ export async function openSettings(opts = {}) {
     const lanesEd = wireLanes(box, currentLanes(), { esc, toast: ctx.toast });
     const agentsEd = wireAgents(box, agentDefs, { esc, toast: ctx.toast });
     const guideEd = wireGuide(box, guideDefs, { esc, toast: ctx.toast, agents: agentDefs, project: opts.project });
+    const dropped = new Set();
+    const drawAllowed = () => {
+      const left = allowed.filter(x => !dropped.has(x.id)).reverse(), what = { command: 'Command', server: 'MCP server', tool: 'Tool' };
+      $b('#pmList').innerHTML = `${left.length ? `<ul class="pm-list">${left.map(x => `<li><span><b>${esc(x.label)}</b><span>${what[x.kind] || 'Tool'}, since ${esc(new Date(x.at).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' }))}</span></span><button class="link ai-small" type="button" data-pmdrop="${esc(x.id)}" aria-label="Remove ${esc(x.label)}">Remove</button></li>`).join('')}</ul>` : '<p class="ai-muted ai-small">Nothing yet. Agents ask you first.</p>'}${dropped.size ? '<button class="link ai-small" type="button" data-pmback>Put back what you removed</button>' : ''}`;
+    };
+    $b('#pmList').onclick = e => { const d = e.target.closest('[data-pmdrop]'); if (d) dropped.add(d.dataset.pmdrop); else if (e.target.closest('[data-pmback]')) dropped.clear(); else return; drawAllowed(); };
+    drawAllowed();
     wireClaudeCode(box, os, extId);
     const forget = new Set();
     box.querySelectorAll('[data-m=pickdel]').forEach(b => b.onclick = () => { const li = b.closest('li'); forget.add(li.dataset.pattern); li.remove(); });
@@ -207,6 +226,7 @@ export async function openSettings(opts = {}) {
       if (lanesEd.changed()) await chrome.storage.local.set({ [LANES_KEY]: lanesOut.lanes });
       if (agentsEd.changed()) await saveAgents(agentsOut.agents);
       if (guideEd.changed()) { await saveGuide(guideOut.guide); await applyMemory(guideOut.memory); }
+      if (dropped.size) await dropAllowed([...dropped]);
       const patch = { prBadges: $b('#aiPrBadges').checked };
       if (forget.size) {
         const now = await AI.getSettings();

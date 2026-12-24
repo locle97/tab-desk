@@ -3,8 +3,9 @@
 // `claude -p --input-format stream-json --output-format stream-json --verbose --replay-user-messages`. Like the real one it
 // reads a message sent while it works after its current step, answers late ones in a turn of their own, and ends with its input. It writes notes.txt in its folder, and its arguments
 // to $FAKE_CLAUDE_LOG. The prompt picks what happens: "ask" ends with a NEEDS YOU question, "sleep" waits
-// a long time (to be stopped), "why" answers with Markdown, "slow" takes a few more steps, "fail" ends with an error result, "crash" exits without a result.
-import { writeFileSync, appendFileSync } from 'node:fs';
+// a long time (to be stopped), "why" answers with Markdown, "slow" takes a few more steps, "jira" asks whether it may search Jira and run a command,
+// "fail" ends with an error result, "crash" exits without a result.
+import { writeFileSync, appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -54,11 +55,32 @@ ASK NEXT: When did this start?`;
 const raw = new Map();
 const wordsOf = c => { if (typeof c === 'string') return c; const pics = c.filter(x => x.type === 'image'), [first, ...rest] = c[0].text.split('\n'), t = [`${first} (${pics.length} image: ${pics.map(x => x.source.media_type).join(', ')})`, ...rest].join('\n'); raw.set(t, c); return t; };
 const queue = [];
+// Permission questions, as with --permission-prompt-tool stdio: asked unless settings or an earlier "always" allow the rule.
+const answers = new Map(), at = args.indexOf('--settings');
+const allowed = new Set(at > 0 ? JSON.parse(readFileSync(args[at + 1], 'utf8')).permissions.allow : []);
+const ruleOf = r => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName);
+let asked = 0;
+async function mayI(name, input, rule, server) {
+  const id = `p${process.pid}-${++asked}`;
+  await out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+  let no = '';
+  if (!allowed.has(ruleOf(rule)) && !(server && allowed.has(`mcp__${server}`))) {
+    if (!args.includes('--permission-prompt-tool')) no = 'Permission to use this has been denied.';
+    else {
+      process.stdout.write(JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, display_name: name.split('__').at(-1).replace(/(^|_)(.)/g, (_, a, c) => (a ? ' ' : '') + c.toUpperCase()), ...(server ? { mcp_server: { name: server } } : {}), input, permission_suggestions: [{ type: 'addRules', rules: [rule], behavior: 'allow', destination: 'localSettings' }], tool_use_id: id } }) + '\n');
+      const a = await new Promise(r => answers.set(id, r));
+      if (a.behavior === 'deny') no = a.message;
+      for (const u of a.updatedPermissions || []) for (const r of u.rules) allowed.add(ruleOf(r));
+    }
+  }
+  await out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: no || 'ok', is_error: !!no }] } });
+  return !no;
+}
 let ended = false, wake = () => {}, buf = '';
 process.stdin.on('data', d => {
   buf += d;
   let nl;
-  while ((nl = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, nl); buf = buf.slice(nl + 1); if (l.trim()) queue.push(wordsOf(JSON.parse(l).message.content)); }
+  while ((nl = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, nl); buf = buf.slice(nl + 1); if (!l.trim()) continue; const m = JSON.parse(l); if (m.type === 'control_response') answers.get(m.response.request_id)?.(m.response.response); else queue.push(wordsOf(m.message.content)); }
   wake();
 });
 process.stdin.on('end', () => { ended = true; wake(); });
@@ -124,10 +146,17 @@ async function turn(input) {
   await out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't3', is_error: true, content: 'Permission to use Bash with command git push origin main has been denied.' }] } });
   await read();
   if (/slow/.test(task)) for (let i = 1; i <= 6; i++) { await out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `w${i}`, name: 'Bash', input: { command: `gh run view ${i}` } }] } }); await pause(300); await read(); }
+  const did = [];
+  if (/jira/i.test(task)) {
+    did.push(await mayI('mcp__jira__search_issues', { query: 'discount code total' }, { toolName: 'mcp__jira__search_issues' }, 'jira') ? 'searched Jira' : 'did not search Jira');
+    await read();
+    did.push(await mayI('Bash', { command: 'npm test -- checkout' }, { toolName: 'Bash', ruleContent: 'npm test *' }) ? 'ran the tests' : 'did not run the tests');
+    await read();
+  }
   if (/sleep/.test(task)) await pause(60000);
   if (/crash/.test(task)) process.exit(3);
   if (/fail/.test(task)) { await out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 529 overloaded', num_turns: 2, total_cost_usd: 0.01, api_error_status: 529 }); process.exit(1); }
-  const said = joined.length ? `\n\nAlso read: ${joined.join(' | ')}` : '';
+  const said = (did.length ? `\n\nI ${did.join(' and ')}.` : '') + (joined.length ? `\n\nAlso read: ${joined.join(' | ')}` : '');
   const result = (/\bwhy\b/i.test(task) ? MARKDOWN : /\blearn\b/.test(task) ? 'The tests run with Docker up.\n\nREMEMBER: Start Docker before npm test, or 12 tests fail.\nREMEMBER: api_key: abc123' : /\bask\b/.test(task) ? 'I fixed the test, but the e2e run needs a key.\n\nNEEDS YOU: Where should STRIPE_TEST_KEY come from?' : `Done. Wrote notes.txt for: ${input.trim().split('\n')[0]}`) + said;
   await out({ type: 'result', subtype: 'success', is_error: false, result, num_turns: 4, total_cost_usd: (args.includes('--resume') ? 0.12 : 0) + 0.12 * turns });
 }

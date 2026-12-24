@@ -6,9 +6,9 @@
 
 import * as AI from './ai.js';
 import {
-  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, MAX_AGENTS, DEFAULT_AGENTS, cleanAgents, folderBusy, buildTask, newRunId, mergeState, trimRuns, notification,
+  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, MAX_AGENTS, DEFAULT_AGENTS, cleanAgents, folderBusy, buildTask, newRunId, mergeState, trimRuns, notification, askOf, waitsForYou,
 } from './agents.js';
-
+import { ALLOWED_KEY, addAllowed, ruleFor, rulesOf } from './allowed.js';
 import { loadGuide, loadMemory, learnFrom } from './guide-store.js';
 import { explainItems, buildSystem, projectKey } from './guide.js';
 
@@ -81,7 +81,7 @@ export async function startRun(o) {
   const system = room => buildSystem(a, guide, { folder: o.folder, memory: memory[projectKey(o.folder)] || [], room });
   const reply = await ask({ type: 'agent-start', run: {
     id, folder: o.folder, model: o.model || a.model, effort, level: o.level || a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
-    system: system(HELPER_ROOM - system(0).length - task.length), task, minutes: a.minutes, usd: a.usd, name: a.name, ...(o.files?.length ? { files: o.files } : {}),
+    system: system(HELPER_ROOM - system(0).length - task.length), task, asks: true, allow: rulesOf(await loadAllowed()), minutes: a.minutes, usd: a.usd, name: a.name, ...(o.files?.length ? { files: o.files } : {}),
   } }, 240000);
   const rec = mergeState({
     id, agentId: a.id, name: a.name, color: a.color, level: o.level || a.level, group: o.group, groupId: o.groupId ?? null, task: String(o.task).trim(), folder: o.folder,
@@ -103,8 +103,8 @@ export async function notifyRun(run) {
   if (run.talk && w && w.runs?.includes(run.id) && Date.now() - w.at < 15000) return;
   const { title, message } = notification(run);
   try {
-    await chrome.notifications.create(`agent:${run.id}:${run.endedAt || 0}`, {
-      type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title, message: message || ' ', priority: run.status === 'needs_you' ? 2 : 1,
+    await chrome.notifications.create(`agent:${run.id}:${askOf(run)?.id || run.endedAt || 0}`, {
+      type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title, message: message || ' ', priority: waitsForYou(run) ? 2 : 1,
       buttons: [{ title: run.status === 'needs_you' ? 'Reply' : 'Open task' }],
     });
   } catch (e) { console.error('Notification failed', e); }
@@ -121,20 +121,38 @@ export async function refreshRuns({ ids = [], notify = true } = {}) {
   if (!want.length) { await chrome.alarms.clear(ALARM).catch(() => {}); return list; }
   let reply;
   try { reply = await ask({ type: 'agent-status', ids: want }, 30000); } catch (e) { console.warn('Agent status failed', e); return list; }
-  const settled = [];
+  const settled = [], asking = [];
   const out = await edit(cur => cur.map(r => {
     if (!want.includes(r.id)) return r;
     const st = reply.runs?.[r.id];
     if (st === null && LIVE.has(r.status)) return { ...r, status: 'failed', error: 'The helper no longer has this run.', endedAt: Date.now(), now: '' };
     if (!st || (st.updatedAt === r.updatedAt && st.status === r.status)) return r;
     const next = mergeState(r, st);
+    if (next.asks.some(a => !r.asks?.some(b => b.id === a.id))) asking.push(next);
     if (LIVE.has(r.status) && !LIVE.has(next.status)) { next.seen = false; settled.push(next); }
     return next;
   }));
   for (const r of settled) await learnFrom(r).catch(e => console.warn('Couldn’t keep what the agent learned', e));
-  if (notify) for (const r of settled) await notifyRun(r);
+  if (notify) for (const r of [...asking.filter(askOf), ...settled]) await notifyRun(r);
   if (!out.some(r => LIVE.has(r.status))) await chrome.alarms.clear(ALARM).catch(() => {});
   return out;
+}
+
+/* ---------- permission questions ---------- */
+
+/** What you always allow: [{ id, rules, label, kind, at }] (allowed.js). */
+export async function loadAllowed() { return (await chrome.storage.local.get(ALLOWED_KEY))[ALLOWED_KEY] || []; }
+const editAllowed = fn => navigator.locks.request('tabdesk-allowed', async () => chrome.storage.local.set({ [ALLOWED_KEY]: fn(await loadAllowed()) }));
+export const dropAllowed = ids => editAllowed(list => list.filter(x => !ids.includes(x.id)));
+
+/** Answer an agent's permission question. say: 'once' | 'always' | 'no'. Returns what "always" added to the list, or null. */
+export async function answerAsk(runId, q, say, wide = false) {
+  const reply = await ask({ type: 'agent-answer', run: runId, answer: { ask: q.id, say, wide } }, 30000);
+  const rule = say === 'always' ? ruleFor(q, { wide }) : null;
+  if (rule) await editAllowed(list => addAllowed(list, rule));
+  await edit(list => list.map(r => (r.id === runId ? mergeState(r, reply.run) : r)));
+  setTimeout(() => refreshRuns({ ids: [runId] }).catch(() => {}), 1000);
+  return rule;
 }
 
 export async function stopRun(id) {
@@ -161,7 +179,7 @@ export async function sayRun(id, { msgId = '', text, level = '', model = '', fil
   // An older helper would go on with the old model and not say so.
   if (model && run && model !== run.model) await needHelper(10);
   const others = folderBusy(list, run?.folder).filter(r => r.id !== id).map(r => r.name);
-  const reply = await ask({ type: 'agent-say', run: id, msg: { id: msgId, text, level, ...(model ? { model } : {}), others, ...(files.length ? { files } : {}) } }, 60000);
+  const reply = await ask({ type: 'agent-say', run: id, msg: { id: msgId, text, level, ...(model ? { model } : {}), asks: true, allow: rulesOf(await loadAllowed()), others, ...(files.length ? { files } : {}) } }, 60000);
   await edit(cur => cur.map(r => (r.id === id ? mergeState({ ...r, ...(model ? { model } : {}), talk: true, seen: false, question: '', error: '' }, reply.run) : r)));
   await ensureAlarm();
   return { joined: !!reply.joined };

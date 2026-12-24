@@ -11,7 +11,8 @@ import * as AR from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
 import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
-import { LIVE, LEVELS, MAX_MESSAGE, MODEL_SUBS, modelName, money, tokens, doingOf, doingDetail } from './lib/agents.js';
+import { LIVE, LEVELS, MAX_MESSAGE, MODEL_SUBS, modelName, money, tokens, doingOf, doingDetail, askOf } from './lib/agents.js';
+import { askWords } from './lib/allowed.js';
 import { parseMention, mentionAt, matchAgents } from './lib/work.js';
 import { markdown, plain } from './lib/markdown.js';
 import { prKey } from './lib/pr.js';
@@ -29,6 +30,8 @@ const answered = new Set();    // answers whose buttons you used or put away
 const listing = new Set();     // groups whose chat shows its History
 const added = new Map();       // group id → { images, about } that go with the next message
 const given = new Set();       // messages whose "See what it got" is open
+const wideAsks = new Set();    // permission questions with "everything of this server" ticked
+const answering = new Set();   // permission questions you just answered
 let menu = null;               // { gid, query, i, at } the open agent picker, or { gid, model: true, i } the model picker
 let toBottom = true;           // the next draw goes to the end of the chat
 
@@ -57,7 +60,7 @@ export async function initChat(c) {
   document.addEventListener('selectionchange', () => { if (held && !selecting()) { held = false; ctx.renderBoardIfShown(); } });
   document.addEventListener('pointerdown', e => { if (menu && !e.target.closest('.ch-menu, .ch-who, .ch-model')) { menu = null; document.querySelector('.ch-menu')?.remove(); } });
   document.addEventListener('paste', onPaste);
-  document.addEventListener('change', e => { if (e.target.matches?.('[data-chpics]')) { const r = rowOfEl(e.target); if (r) addImages(r, [...e.target.files]); } });
+  document.addEventListener('change', e => { if (e.target.matches?.('[data-permwide]')) { const q = e.target.closest('[data-ask]').dataset.ask; e.target.checked ? wideAsks.add(q) : wideAsks.delete(q); } if (e.target.matches?.('[data-chpics]')) { const r = rowOfEl(e.target); if (r) addImages(r, [...e.target.files]); } });
   setInterval(watching, 5000);
 }
 
@@ -105,7 +108,7 @@ const mins = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60
 const clock = at => { const d = new Date(at), t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${t}`; };
 const btn = (act, label, { cls = 'btn sm', data = '', title = '' } = {}) => `<button class="${cls}" data-act="ch-${act}" type="button"${data}${title ? ` title="${ctx.esc(title)}"` : ''}>${label}</button>`;
 const agentOf = m => AG.agentList().find(a => a.id === m.agentId) || { name: m.name || m.agentName, color: 'grey' };
-const stepList = steps => `<ol class="ch-steps">${steps.map(s => `<li class="${s.kind === 'say' ? 'say' : ''}${s.failed ? ' failed' : ''}">${ctx.esc(s.text)}${s.denied ? ' <em>not allowed</em>' : s.failed ? ' <em>failed</em>' : ''}</li>`).join('')}</ol>`;
+const stepList = steps => `<ol class="ch-steps">${steps.map(s => `<li class="${['say', 'ok', 'no'].includes(s.kind) ? s.kind : ''}${s.failed ? ' failed' : ''}">${ctx.esc(s.text)}${s.denied ? ' <em>not allowed</em>' : s.failed ? ' <em>failed</em>' : ''}</li>`).join('')}</ol>`;
 
 export function chatHtml(r) {
   const esc = ctx.esc, id = r.g.id;
@@ -230,9 +233,20 @@ function working(x, several) {
   const from = Math.max(x.answers?.at(-1)?.at || 0, 0);
   const steps = (x.steps || []).filter(s => s.kind !== 'you' && s.at > from);
   const said = [...steps].reverse().find(s => s.kind === 'say');
-  const detail = doingDetail(x);
-  return entry(agentOf(x), '', `${said ? `<p class="ch-aside">${esc(plain(said.text))}</p>` : ''}<div class="ch-now">${SPIN}<b role="status">${esc(doingOf(x))}</b>${detail ? `<span title="${esc(detail)}">${esc(detail)}</span>` : ''}</div>
+  const detail = doingDetail(x), ask = askOf(x), asks = ask && !answering.has(ask.id);
+  const told = steps.filter(s => s.kind === 'ok' || s.kind === 'no').slice(-4);
+  return entry(agentOf(x), '', `${said ? `<p class="ch-aside">${esc(plain(said.text))}</p>` : ''}${told.length ? `<ul class="ch-told">${told.map(s => `<li class="${s.kind}">${s.kind === 'ok' ? ICO.ok : ICO.x}<span>${esc(s.text)}</span></li>`).join('')}</ul>` : ''}${asks ? permHtml(x, ask) : `<div class="ch-now">${SPIN}<b role="status">${esc(ask ? 'Going on' : doingOf(x))}</b>${detail && !ask ? `<span title="${esc(detail)}">${esc(detail)}</span>` : ''}</div>`}
     <div class="ch-tools">${steps.length ? btn('steps', `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} so far`, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(key)}"` }) : ''}${several ? btn('stop', 'Stop', { cls: 'link', data: ` data-run="${esc(x.id)}"` }) : ''}</div>${open ? stepList(steps) + AG.terminalLink(x) : ''}`, key);
+}
+
+/** A working agent asks whether it may use a tool. It waits until you answer, or write to it. */
+function permHtml(x, ask) {
+  const esc = ctx.esc, w = askWords(ask, x.name), more = x.asks.length - 1;
+  const b = (say, label, cls = 'btn sm') => btn('perm', label, { cls, data: ` data-say="${say}"` });
+  return `<div class="ch-box ask perm" role="group" aria-label="${esc(w.title)}" data-run="${esc(x.id)}" data-ask="${esc(ask.id)}"><b role="status">${esc(w.title)}</b>
+    ${w.what ? `<p>${esc(w.what)}</p>` : ''}${w.cmd ? `<pre>${esc(w.cmd)}</pre>` : ''}${w.detail.length ? `<dl>${w.detail.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : ''}
+    <div class="ch-acts">${b('once', 'Allow once', 'btn sm primary')}${w.always || w.all ? b('always', 'Always allow') : ''}${b('no', 'Don’t allow')}</div>
+    ${w.scope ? `<p class="s">${esc(w.scope)}</p>` : ''}${w.all ? `<label><input type="checkbox" data-permwide${wideAsks.has(ask.id) ? ' checked' : ''}><span>${esc(w.all)}</span></label>` : ''}${more ? `<p class="s">${more === 1 ? 'One more question' : `${more} more questions`} after this.</p>` : ''}</div>`;
 }
 
 /** An agent's answer. */
@@ -272,7 +286,7 @@ function composer(r, { chat, item, agent, live }) {
   const lv = agent.level === 'read' ? 'edit' : agent.level;
   const working = live.some(x => x.agentId === agent.id);
   const plus = addedTo(id), full = !!(plus.images.length || plus.about);
-  const hint = plus.about && !working ? 'Ask about it' : working ? 'Add something while it works' : chat.msgs.length ? `Reply to ${agent.name}, or @ another agent` : 'Ask a question or say what to do. @ picks an agent.';
+  const hint = live.some(x => x.agentId === agent.id && askOf(x)) ? 'Or tell it what to do instead' : plus.about && !working ? 'Ask about it' : working ? 'Add something while it works' : chat.msgs.length ? `Reply to ${agent.name}, or @ another agent` : 'Ask a question or say what to do. @ picks an agent.';
   const stop = live.length === 1 && !draft.trim() && !full ? live[0] : null;
   return `<div class="ch-compose" data-gid="${id}">
     ${waiting.has(id) ? `<div class="wk-ask-folder"><label for="chFolder-${id}">Which folder on this computer should it work in? You’re asked once per card.</label><div class="wk-line"><input type="text" id="chFolder-${id}" data-wk="chat" data-chf list="chFolders" spellcheck="false" placeholder="~/code/app" value="${esc(WK.draftOf(`chFolder-${id}`))}">${btn('folder', 'Use this folder', { cls: 'btn sm primary' })}</div>${WK.folderOptions('chFolders')}</div>` : ''}
@@ -480,6 +494,18 @@ export function handleChatAction(a, el, e, r) {
     case 'ch-model': menu = menu?.gid === id && menu.model ? null : { gid: id, model: true, i: Math.max(0, modelsFor(r).findIndex(x => x.id === modelOf(r, chat, item, target))) }; focus(id); return true;
     case 'ch-pick': if (el.dataset.model) pickModel(r, el.dataset.model); else pick(r, el.dataset.agent); return true;
     case 'ch-stop': { const x = AG.allRuns().find(y => y.id === el.dataset.run); if (x) AR.stopRun(x.id).then(() => ctx.toast(`Stopping ${ctx.esc(x.name)}…`), fail); return true; }
+    case 'ch-perm': {
+      const box = el.closest('[data-ask]'), x = AG.allRuns().find(y => y.id === box.dataset.run), q = x?.asks?.find(y => y.id === box.dataset.ask), say = el.dataset.say;
+      if (!q) return true;
+      const wide = wideAsks.has(q.id);
+      AI.requestNativeAccess();
+      answering.add(q.id); ctx.renderMain();
+      AR.answerAsk(x.id, q, say, wide).then(rule => { if (rule) ctx.toast(`Agents won’t ask again: ${ctx.esc(short(rule.label, 90))}. The list is in Settings › Permissions.`); }, err => {
+        if (err.code === 'answered') AR.refreshRuns({ ids: [x.id] }).catch(() => {});
+        answering.delete(q.id); ctx.renderMain(); fail(err);
+      });
+      return true;
+    }
     case 'ch-steps': stepsOpen.has(el.dataset.key) ? stepsOpen.delete(el.dataset.key) : stepsOpen.add(el.dataset.key); ctx.renderMain(); return true;
     case 'ch-again': CR.resend(item.id, m.id).catch(fail); return true;
     case 'ch-anyway': CR.resend(item.id, m.id, { anyway: true }).catch(fail); return true;
