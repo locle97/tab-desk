@@ -416,8 +416,8 @@ function runButton(r, i = 0) {
 
 /* ---------- watch a task ---------- */
 
-/** The Delegate sheet for the task holding tab `tabId` (right-click › Delegate to an agent). Returns false when no task holds it. */
-export function openDelegateForTab(tabId, preset = '') {
+/** The Delegate sheet for the task holding tab `tabId` (right-click a tab › Write a task…, or an agent with no folder yet). Returns false when no task holds it. */
+function openDelegateForTab(tabId, preset = '') {
   rows = buildRows();
   if (AG.openDelegateForTab(tabId, rows, preset)) return true;
   // The right-click menu may have just put the tab in a new group: look again once the page has it.

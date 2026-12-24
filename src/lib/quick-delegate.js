@@ -1,7 +1,7 @@
-// Quick delegate: one click on a page's right-click menu (Delegate to an agent ›) hands it to an agent
+// Quick delegate: one click on a tab's right-click menu in Tab Desk (Delegate this tab to ›) hands it to an agent
 // with a preset task, e.g. "Babysit this PR" on a GitHub pull request or "Fix this failed run" on an
 // Actions run. Which presets a page gets, which agent each uses, and the task it writes. Pure: no
-// chrome.* here, so it can be unit tested in Node. The menu and starting the run live in ../background.js.
+// chrome.* here, so it can be unit tested in Node. The menu is in ../agents-ui.js, starting the run in quick-run.js.
 
 import { parsePrUrl } from './pr.js';
 import { parseActionsUrl } from './run.js';

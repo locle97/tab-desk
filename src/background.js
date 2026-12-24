@@ -8,9 +8,8 @@ import { PAGE_ORIGINS } from './lib/ai.js';
 import { pickElement } from './lib/picker.js';
 import { cleanPick } from './lib/ai-core.js';
 import { UNTITLED } from './lib/model.js';
-import { ALARM as AGENT_ALARM, refreshRuns, runOfNotification, listRuns, loadAgents, addAssistant, ensureAlarm as ensureAgentAlarm } from './lib/agent-runs.js';
-import { LIVE as AGENT_LIVE, AGENTS_KEY } from './lib/agents.js';
-import { delegateFromMenu, menuItems } from './lib/quick-run.js';
+import { ALARM as AGENT_ALARM, refreshRuns, runOfNotification, listRuns, addAssistant, ensureAlarm as ensureAgentAlarm } from './lib/agent-runs.js';
+import { LIVE as AGENT_LIVE } from './lib/agents.js';
 import { pump, groupRenamed, PUMP_KEYS } from './lib/work-run.js';
 import './lib/chat-run.js'; // sends the chats' messages in the same pump
 import { CHATS_KEY, OLD_KEY } from './lib/chat.js';
@@ -40,9 +39,8 @@ async function openDashboard({ palette = false, view = '', windowId } = {}) {
 }
 
 // Right-click menus: "Open full dashboard" on the toolbar icon; "Chat about this page" (or the words you
-// marked), which opens its card's chat in the side panel (lib/chat-menu.js); "Watch part of this page",
-// which opens the picker on it (click the part and it's watched, no AI); and "Delegate this tab to" › your
-// agents (lib/quick-run.js).
+// marked), which opens its card's chat in the side panel (lib/chat-menu.js); and "Watch part of this page",
+// which opens the picker on it (click the part and it's watched, no AI).
 const PAGE_CONTEXTS = ['page', 'frame', 'selection', 'link', 'image'];
 let menuChain = Promise.resolve();
 function buildMenus() {
@@ -54,18 +52,11 @@ function buildMenus() {
     add({ id: 'chat:page', title: 'Chat about this page', contexts: PAGE_CONTEXTS.filter(c => c !== 'selection') });
     add({ id: 'chat:words', title: 'Chat about “%s”', contexts: ['selection'] });
     add({ id: 'watch', title: 'Watch part of this page', contexts: PAGE_CONTEXTS });
-    // Delegate this tab to › your agents (one click starts it on the tab, no task to write), then Write a task….
-    // On the page and on the toolbar icon: Chrome doesn't let extensions add to the tab strip's own menu.
-    const DELEGATE_CONTEXTS = [...PAGE_CONTEXTS, 'action'];
-    add({ id: 'delegate', title: 'Delegate this tab to', contexts: DELEGATE_CONTEXTS });
-    for (const m of menuItems(await loadAgents().catch(() => []))) add({ ...m, parentId: 'delegate', contexts: DELEGATE_CONTEXTS });
   }).catch(e => console.error('Menus failed', e));
   return menuChain;
 }
 chrome.runtime.onInstalled.addListener(() => { buildMenus(); });
 chrome.runtime.onStartup.addListener(() => { buildMenus(); });
-// The delegate menu lists your agents: build it again when they change.
-chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[AGENTS_KEY]) buildMenus(); });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'open-dashboard') openDashboard({ windowId: tab?.windowId });
@@ -73,9 +64,6 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   // Chrome opens the side panel only right inside the click, so this comes before anything that waits.
   else if (String(info.menuItemId).startsWith('chat:')) chatFromMenu(info, tab).catch(e => { console.error('Chat from the menu failed', e); note('Couldn’t open the chat', e?.message || String(e)); });
   else if (info.menuItemId === 'watch') watchFromMenu(tab).catch(e => console.error('Watch from the menu failed', e));
-  else if (String(info.menuItemId).startsWith('delegate:')) {
-    delegateFromMenu(String(info.menuItemId).slice(9), tab, { note, openDashboard }).catch(e => { console.error('Delegate from the menu failed', e); note('Couldn’t start the agent', e?.message || String(e)); });
-  }
 });
 
 /** Open the card that has waited longest on you, or say nothing is waiting. */
