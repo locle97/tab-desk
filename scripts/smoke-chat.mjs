@@ -118,7 +118,7 @@ try {
   await idle(2);
   assert.equal(await page.locator('.ch-you').count(), 3);
   assert.equal(await page.locator('.ch-msg').count(), 2, 'one answer to both messages');
-  const md = page.locator('.ch-msg:last-child .md');
+  const md = page.locator('.ch-msg:last-of-type .md');
   assert.deepEqual(await md.evaluate(n => ['h4', 'table', 'ol ul', '.ln.add', '.ln.del', '.hl-s', 'blockquote', 'a[href$="/issues/139"]', 'a[href*="/actions/runs/88231"]'].map(q => !!n.querySelector(q))), Array(9).fill(true));
   assert.doesNotMatch(await page.textContent('.ch-log'), /ASK NEXT|```|\*\*/);
   assert.equal(await page.evaluate(() => { const n = document.querySelector('.b-detail'); return n.scrollWidth <= n.clientWidth && [...n.querySelectorAll('.ch-in, .ch-body, .md')].every(x => x.scrollWidth <= x.clientWidth + 1); }), true, 'wide content scrolls in its own box');
@@ -129,10 +129,10 @@ try {
   step('steps show live, a message sent meanwhile joins the answer, and the answer is formatted');
 
   /* Marking text survives; the steps and Copy work. */
-  await page.click('.ch-msg:last-child [data-act=ch-steps]');
-  await page.waitForSelector('.ch-msg:last-child .ch-steps li:has-text("Ran gh run view")');
-  await page.click('.ch-msg:last-child [data-act=ch-steps]');
-  await page.evaluate(() => { const p = document.querySelector('.ch-msg:last-child .md p'); getSelection().selectAllChildren(p); return chrome.storage.local.set({ boardGroups: {} }); });
+  await page.click('.ch-msg:last-of-type [data-act=ch-steps]');
+  await page.waitForSelector('.ch-msg:last-of-type .ch-steps li:has-text("Ran gh run view")');
+  await page.click('.ch-msg:last-of-type [data-act=ch-steps]');
+  await page.evaluate(() => { const p = document.querySelector('.ch-msg:last-of-type .md p'); getSelection().selectAllChildren(p); return chrome.storage.local.set({ boardGroups: {} }); });
   await page.waitForTimeout(500);
   assert.match(await page.evaluate(() => String(getSelection())), /real bug/);
   await page.evaluate(() => getSelection().removeAllRanges());
@@ -140,7 +140,7 @@ try {
   assert.deepEqual(await page.$$eval('.ch-acts button', ns => ns.map(n => n.textContent)), ['Fix it', 'Does it only happen with two codes?', 'When did this start?']);
   await page.click('.ch-acts button:has-text("two codes")');
   await idle(3);
-  await page.click('.ch-msg:nth-last-child(1) [data-act=ch-todo]');
+  await page.click('.ch-msg:last-of-type [data-act=ch-todo]');
   await page.waitForSelector('.b-views [data-view=todos]:has-text("1")');
 
   /* "Fix it" lets it change files; "Look only" was kept until then. */
@@ -165,7 +165,7 @@ try {
   assert.match(await page.textContent('.ch-mode'), /Look only/);
   await page.keyboard.type('please ask me something');
   await page.keyboard.press('Enter');
-  await page.waitForSelector('.ch-msg:last-child .ch-box.ask', { timeout: 30000 });
+  await page.waitForSelector('.ch-msg:last-of-type .ch-box.ask', { timeout: 30000 });
   all = await runs();
   const inv = all.find(r => r.name === 'Investigator');
   assert.match(readFileSync(join(agentsDir, inv.id, 'prompt.txt'), 'utf8'), /please ask me something[\s\S]*Webhook retries[\s\S]*acme\/payments[\s\S]*# Said in this chat so far[\s\S]*Assistant: [\s\S]*real bug/);
@@ -238,7 +238,7 @@ try {
   await page.keyboard.press('Enter');
   await idle(count + 1);
   await page.waitForFunction(() => { const i = [...document.querySelectorAll('.ch-you .ch-pic img')].at(-1); return i?.complete && i.naturalWidth === 2000; });
-  assert.match(await page.textContent('.ch-msg:last-child .md'), /look at \(1 image: image\/png\)/);
+  assert.match(await page.textContent('.ch-msg:last-of-type .md'), /look at \(1 image: image\/png\)/);
   assert.equal(await page.locator('.ch-thumbs').count(), 0);
   assert.ok(await page.locator('.ch-log').evaluate(n => n.scrollHeight - n.scrollTop - n.clientHeight) < 4, 'the chat stays at its end');
   await shot('image-sent');
@@ -283,6 +283,45 @@ try {
   await page.click('.b-views [data-act=ch-new]');
   await page.waitForSelector('.ch-empty');
   step('New chat keeps the old one; History finds it, opens it and goes on in the same session');
+
+  /* Resolve: from the chat, from the card, and what takes it back. */
+  const card = row('Webhook retries'), badge = () => ctx.serviceWorkers()[0].evaluate(() => chrome.action.getBadgeText({}));
+  await ask('@Assistant is it done?');
+  await page.waitForSelector('.ch-now');
+  assert.equal(await page.locator('[data-act=ch-resolve]').count(), 0, 'not while an agent works');
+  await idle(1);
+  await page.waitForSelector('.ch-done [data-act=ch-resolve]');
+  await card.locator('.wk-resolve').waitFor();
+  await shot('resolve');
+  await page.click('.ch-done [data-act=ch-resolve]');
+  await page.waitForSelector('.ch-empty');
+  await card.locator('.wk-line1 button').first().waitFor({ state: 'detached' });
+  assert.doesNotMatch(await card.getAttribute('class'), / cs-/);
+  await page.click('.toast [data-undo]');
+  await card.locator('.wk-resolve').waitFor();
+  await page.waitForSelector('.ch-you:has-text("is it done?")');
+  await page.click('.b-detail [data-act=b-close]');
+  await page.waitForFunction(() => !document.querySelector('.b-detail'));
+  await shot('resolve-card');
+  await card.locator('.wk-resolve').click();
+  await card.locator('.wk-line1 button').first().waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.b-detail').count(), 0, 'the card stays closed');
+  assert.equal(await badge(), '');
+  await shot('resolved');
+  await card.locator('.b-name').click();
+  await page.click('.b-views [data-act=ch-history]');
+  await page.waitForSelector('.ch-line:has-text("is it done?") .ch-ok');
+  await shot('history-resolved');
+  await page.click('.ch-line:has-text("is it done?") [data-act=ch-open]');
+  await page.waitForSelector('.ch-old:has-text("You resolved this chat")');
+  await ask('and now?');
+  await page.waitForSelector('.ch-now');
+  assert.equal(await page.locator('.ch-old').count(), 0);
+  await idle(2);
+  await card.locator('.wk-resolve').waitFor();
+  await page.click('.b-views [data-act=ch-new]');
+  await card.locator('.wk-line1 button').first().waitFor({ state: 'detached' });
+  step('Resolve clears the card and keeps the chat under History, Undo brings it back, and writing in it opens it again');
 
   const panel = await ctx.newPage();
   panel.on('pageerror', e => errors.push(e.message));

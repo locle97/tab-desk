@@ -1,7 +1,7 @@
 // Toolbar badge: how many task cards need you (board.js needsYouCount). Empty when 0.
 import { needsYouCount } from './board.js';
 import { WATCH_KEY } from './watch.js';
-import { RUNS_KEY } from './agents.js';
+import { RUNS_KEY, isResolved } from './agents.js';
 import { parsePrUrl, faviconCi } from './pr.js';
 import { UNTITLED } from './model.js';
 
@@ -81,12 +81,12 @@ export function nextTarget(card, groups = []) {
   return g ? `group=${g.id}` : '';
 }
 
-/** Group watchers and runs into task cards by group name: Map of group -> { group, watchers, runs }. */
+/** Group watchers and runs (not the resolved ones) into task cards by group name: Map of group -> { group, watchers, runs }. */
 export function cardsFromStorage(watchers = [], runs = []) {
   const by = new Map();
   const card = g => { if (!by.has(g)) by.set(g, { group: g, watchers: [], runs: [] }); return by.get(g); };
   for (const w of watchers) card(w.group).watchers.push(w);
-  for (const r of runs) card(r.group).runs.push(r);
+  for (const r of runs) if (!isResolved(r)) card(r.group).runs.push(r);
   return by;
 }
 

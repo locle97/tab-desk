@@ -5,12 +5,12 @@
 // Stored in chrome.storage.local:
 //   cardChats: { [work item id]: chat }           the chat you have open on the card
 //   cardChatsOld: { [work item id]: [chat] }      its earlier ones (History), newest first
-//   chat: { id, since, reopened, closed, cutAt, told: { [run id]: hash of the tabs it has }, heard: { [run id]: [ids of messages it was told] }, msgs: [msg] }
+//   chat: { id, since, reopened, closed, resolved (when you resolved it), cutAt, told: { [run id]: hash of the tabs it has }, heard: { [run id]: [ids of messages it was told] }, msgs: [msg] }
 //     yours:       { id, at, from: 'you', text, agentId, agentName, edit, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo,
 //                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote }, got: { msgs, images, tabs, todos, again } (what a new agent was given) }
 //     an agent's:  { id: '<run>:<n>', at, from: 'agent', runId, agentId, name, text, error, stopped, startedAt, count, steps, level }
 
-import { LIVE, MAX_RUNNING, contextLines } from './agents.js';
+import { LIVE, MAX_RUNNING, contextLines, isResolved } from './agents.js';
 import { factsOf, withoutFacts } from './guide.js';
 import { runningNow, editorIn, newId } from './work.js';
 import { plain } from './markdown.js';
@@ -126,6 +126,38 @@ export function switchChat({ now: open, old = [] }, id = '', at = Date.now()) {
   const rest = old.filter(c => c.id !== id);
   // Runs started from to-dos from now on belong here.
   return { now: id ? { ...chat, since: at, reopened: at } : chat, old: open?.msgs.length ? [closeChat(open, at), ...rest].slice(0, MAX_OLD) : rest };
+}
+/** You resolved it, and nothing was said in it since: writing in it opens it again by itself. */
+export const chatResolved = c => !!c?.resolved && (c.msgs.at(-1)?.at || 0) <= c.resolved;
+/** Can a chat be resolved? Once an agent has said something and none works, and no message of yours is on its way. */
+export const canResolve = (chat, item, runs) => !chatResolved(chat) && chat.msgs.some(m => m.from === 'agent')
+  && !chat.msgs.some(m => m.state === 'queued' || m.state === 'sending') && !runsOfChat(chat, item, runs).some(r => LIVE.has(r.status));
+/**
+ * What resolving clears off a card: { runs, chats, todos } as ids. All it has finished, except, from inside a chat (only: that chat),
+ * a question an agent asked in another one. Nothing that still works.
+ */
+export function toResolve({ now: open, old = [] }, item, runs, { only = '' } = {}) {
+  const chats = [open, ...old].filter(c => c?.id), here = only && chats.find(c => c.id === only);
+  const mine = new Set(here ? runsOfChat(here, item, runs).map(r => r.id) : []);
+  const go = runs.filter(r => !LIVE.has(r.status) && !isResolved(r) && (!only || mine.has(r.id) || r.status !== 'needs_you')).map(r => r.id);
+  const left = new Set(runs.filter(r => !isResolved(r) && !go.includes(r.id)).map(r => r.id));
+  return {
+    runs: go,
+    chats: chats.filter(c => canResolve(c, item, runs) && !runsOfChat(c, item, runs).some(r => left.has(r.id))).map(c => c.id),
+    todos: (item?.todos || []).filter(t => t.agentId && t.state === 'done' && !t.checked && !left.has(t.runId)).map(t => t.id),
+  };
+}
+/** Mark chats resolved; the open one goes under History, and the card gets an empty one. */
+export function resolveChats({ now: open, old = [] }, ids, at = Date.now()) {
+  const mark = c => (c && ids.includes(c.id) ? { ...c, resolved: Math.max(at, c.msgs.at(-1)?.at || 0) } : c);
+  const s = { now: mark(open), old: old.some(c => ids.includes(c.id)) ? old.map(mark) : old };
+  return open && ids.includes(open.id) ? switchChat(s, '', at) : s;
+}
+/** Take that back. was: the chat that was open; it opens again unless you wrote in the new one by now. */
+export function unresolveChats({ now: open, old = [] }, ids, was = null) {
+  const clear = c => { if (!ids.includes(c.id)) return c; const { resolved, ...x } = c; return x; };
+  if (!was || open?.msgs.length || !ids.includes(was.id)) return { now: open, old: old.map(clear) };
+  return { now: clear(was), old: old.filter(c => c.id !== was.id).map(clear) };
 }
 /** Lower case, without accents ("tim kiem" finds "tìm kiếm"). */
 const fold = s => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase();

@@ -262,12 +262,12 @@ export function renderBoard({ columns = false } = {}) {
       const running = r.watchers.filter(w => w.state === 'on').length;
       const btns = rowButtons(r.stage, { watching: running > 0 });
       const open = openId === r.g.id;
-      const cs = cardState(r.watchers, AG.runsOf(r.name));
+      const cs = cardState(r.watchers, AG.openRunsOf(r.name));
       h += `<div class="b-row${selId === r.g.id ? ' sel' : ''}${cs ? ` cs-${cs}` : ''}" data-bgid="${r.g.id}" draggable="true" tabindex="-1" role="button" aria-expanded="${open}" aria-label="${esc(r.name)}">
         <div class="b-main">
           <div class="b-name"><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span><span class="b-age" title="In ${esc(s.label)} since ${esc(hhmm(r.since))}">${ageLabel(now - r.since)}</span></div>
           ${watchChips(r)}
-          ${WK.cardLine(r)}
+          ${WK.cardLine(r, CH.resolveOnCard(r))}
         </div>
         <span class="b-btns">${AG.delegateButton({ compact: true })}${btns.map((b, i) => i).reverse().map(i => `<button class="b-act${i ? ' b-act2' : ''}${btns[i].action === 'watch' ? ' watch' : ''}${btns[i].on ? ' on' : ''}" data-act="b-btn" data-bi="${i}" type="button" title="${esc(buttonTip(btns[i], r))}${i ? '' : ' (Enter)'}">${btns[i].action === 'watch' ? `${ctx.ICON.eye || ''}` : ''}${esc(btns[i].label)}${btns[i].on ? ` <span class="n">${running}</span>` : ''}</button>`).join('')}</span>
         ${rowTabs(r)}

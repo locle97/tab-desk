@@ -12,7 +12,7 @@
 
 import { plain } from './markdown.js';
 import { UNTITLED } from './model.js';
-import { LIVE, MAX_RUNNING, finishOf, contextLines } from './agents.js';
+import { LIVE, MAX_RUNNING, finishOf, contextLines, isResolved } from './agents.js';
 
 export const ITEMS_KEY = 'workItems';
 export const LINKS_KEY = 'workLinks';
@@ -194,7 +194,7 @@ export const toCheck = item => (item?.todos || []).filter(t => t.agentId && t.st
 /** Each agent with how it's doing: [{ agent, state: 'ask'|'working'|'ready', count }], in your order. */
 export function teamState(agents, runs) {
   return agents.map(agent => {
-    const mine = runs.filter(r => r.agentId === agent.id);
+    const mine = runs.filter(r => r.agentId === agent.id && !isResolved(r));
     const ask = mine.filter(r => r.status === 'needs_you').length, live = mine.filter(r => LIVE.has(r.status)).length;
     return { agent, state: ask ? 'ask' : live ? 'working' : 'ready', count: ask || live };
   });

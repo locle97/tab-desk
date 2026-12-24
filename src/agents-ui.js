@@ -5,7 +5,7 @@
 import * as AR from './lib/agent-runs.js';
 import {
   AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, LEVELS, LEVEL_SHORT, MODELS, MINUTES, MAX_AGENTS, MAX_TASK, MAX_INSTRUCTIONS, COLORS, DEFAULT_AGENTS,
-  STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, finishOf, groupChipText, groupChipShort, folderBusy, MAX_RUNNING,
+  STATUS_LABEL, cleanAgents, runMeta, chipText, terminalCommand, money, runsOfGroup, isResolved, finishOf, groupChipText, groupChipShort, folderBusy, MAX_RUNNING,
 } from './lib/agents.js';
 import { factsOf } from './lib/guide.js';
 import { markdown } from './lib/markdown.js';
@@ -57,6 +57,8 @@ function schedulePoll() {
 
 /** A task's runs: the ones that need you first, then the working ones, then the rest. */
 export const runsOf = name => runsOfGroup(runs, name);
+/** Those the card still tells about: not the ones you resolved. */
+export const openRunsOf = name => runsOf(name).filter(r => !isResolved(r));
 /** Runs you opened or closed on a card, so a redraw keeps them that way. */
 const toggled = new Map();
 /** Show a run open on its card (a notification click). */
@@ -79,7 +81,7 @@ export const avatar = a => `<span class="wk-av" style="background:var(--g-${ctx.
 
 /** The agent chip on a task's row. */
 export function rowChip(name) {
-  const list = runsOf(name);
+  const list = openRunsOf(name);
   const r = list[0];
   if (!r) return '';
   const esc = ctx.esc;

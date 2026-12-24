@@ -183,4 +183,6 @@ export async function dismissRun(id) {
 /** A task was renamed: its runs follow (those of the work item, or all of that name when it had none). */
 export const renameRuns = (from, to) => edit(list => list.map(r => (r.group === from ? { ...r, group: to } : r)));
 
+/** Mark runs resolved: their card stops telling about them. on = false takes it back. */
+export const resolveRuns = (ids, on = true) => edit(list => list.map(r => (!ids.includes(r.id) || (on && LIVE.has(r.status)) ? r : { ...r, seen: true, resolvedAt: on ? Math.max(Date.now(), r.endedAt || 0) : 0 })));
 export const markSeen = id => edit(list => list.map(r => (r.id === id ? { ...r, seen: true } : r)));

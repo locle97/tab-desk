@@ -2,9 +2,9 @@
 // page sends it, after the to-dos in the same pump (work-run.js), so nothing is sent twice and a message
 // goes out even when you close Tab Desk right after. Rules and shapes: chat.js.
 
-import { CHATS_KEY, OLD_KEY, emptyChat, syncChat, nextToSend, sessionFor, levelFor, chatPrompt, switchChat, closeChat } from './chat.js';
-import { startRun, sayRun, needFiles, refreshRuns, listRuns, loadAgents, loadFolders } from './agent-runs.js';
-import { loadItems, updateItem, contextOfTabs, repoOf, folderFor, placeOf, pumpSteps } from './work-run.js';
+import { CHATS_KEY, OLD_KEY, emptyChat, syncChat, nextToSend, sessionFor, levelFor, chatPrompt, switchChat, closeChat, toResolve, resolveChats, unresolveChats } from './chat.js';
+import { startRun, sayRun, needFiles, refreshRuns, listRuns, resolveRuns, loadAgents, loadFolders } from './agent-runs.js';
+import { loadItems, updateItem, contextOfTabs, repoOf, folderFor, placeOf, pumpSteps, checkTodos } from './work-run.js';
 import { explainItems } from './guide.js';
 import { loadGuide } from './guide-store.js';
 import { newId } from './work.js';
@@ -57,6 +57,33 @@ export async function openChat(itemId, chatId = '') {
     return { all: { ...all, [itemId]: s.now }, old: { ...old, [itemId]: s.old } };
   });
   return left;
+}
+/**
+ * Resolve what a card's agents finished: the card stops telling about it, its chats are marked under History, and the card's chat starts empty.
+ * only: a chat's id, when you resolve from inside it. todos: also mark the to-dos to check as checked. Returns a function that takes it all back.
+ */
+export async function resolve(group, item, { only = '', todos = true } = {}) {
+  const runs = (await listRuns()).filter(r => r.group === group.name);
+  let what = toResolve({}, item, runs, { only }), was = null;
+  if (item) {
+    await edit(({ all, old }) => {
+      // What the agents said last may not be written down yet.
+      const now = all[item.id] && syncChat(all[item.id], item, runs);
+      what = toResolve({ now, old: old[item.id] }, item, runs, { only });
+      if (!what.chats.length) return {};
+      was = now;
+      const s = resolveChats({ now, old: old[item.id] }, what.chats);
+      return { all: { ...all, ...(s.now && { [item.id]: s.now }) }, old: { ...old, [item.id]: s.old } };
+    });
+  }
+  const checked = todos ? what.todos : [];
+  if (what.runs.length) await resolveRuns(what.runs);
+  if (checked.length) await checkTodos(group, checked, true);
+  return async () => {
+    if (what.chats.length) await edit(({ all, old }) => { const s = unresolveChats({ now: all[item.id], old: old[item.id] }, what.chats, was); return { all: { ...all, ...(s.now && { [item.id]: s.now }) }, old: { ...old, [item.id]: s.old } }; });
+    if (what.runs.length) await resolveRuns(what.runs, false);
+    if (checked.length) await checkTodos(group, checked, false);
+  };
 }
 /** Delete an earlier chat. Returns it, to put back with putBack. */
 export async function deleteChat(itemId, chatId) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerParts, canFix, chatLine, findChats, MAX_MSGS, runsOfChat, switchChat, unheard, chatPrompt, chatWait, defaultAgent, defaultEdit, levelFor, nextToSend, sessionFor, starters, syncChat, todoText, yesNo } from '../src/lib/chat.js';
+import { answerParts, canFix, chatLine, findChats, MAX_MSGS, runsOfChat, switchChat, canResolve, chatResolved, resolveChats, toResolve, unresolveChats, unheard, chatPrompt, chatWait, defaultAgent, defaultEdit, levelFor, nextToSend, sessionFor, starters, syncChat, todoText, yesNo } from '../src/lib/chat.js';
 
 const agents = [
   { id: 'assistant', name: 'Assistant', level: 'push' }, { id: 'investigator', name: 'Investigator', level: 'read' }, { id: 'ci-fixer', name: 'CI fixer', level: 'push' },
@@ -143,4 +143,30 @@ test('a very long chat drops its oldest messages for good', () => {
   assert.equal(got.msgs.length, MAX_MSGS);
   assert.equal(got.msgs.at(-1).text, 'New');
   assert.equal(syncChat(got, item(), [r], 2001), got);
+});
+
+test('a finished chat can be resolved, not one that works or has a message on its way', () => {
+  const c = { id: 'a', since: 0, msgs: [you(), ans('r1:1', 'r1', 'Assistant', 'Hi')] };
+  assert.equal(canResolve(c, item(), [run()]), true);
+  assert.equal(canResolve(c, item(), [run({ status: 'needs_you' })]), true);
+  assert.equal(canResolve(c, item(), [run({ status: 'running' })]), false);
+  assert.equal(canResolve({ ...c, msgs: [...c.msgs, you({ id: 'm2', at: 20, state: 'queued' })] }, item(), [run()]), false);
+  assert.equal(canResolve({ ...c, msgs: [you()] }, item(), [run({ status: 'stopped' })]), false);
+  assert.equal(canResolve({ ...c, resolved: 50 }, item(), [run()]), false);
+  assert.equal(chatResolved({ ...c, resolved: 50, msgs: [...c.msgs, you({ id: 'm3', at: 60 })] }), false, 'writing in it opens it again');
+});
+
+test('resolving clears what is finished on the card, and leaves what works or asks elsewhere', () => {
+  const now = { id: 'a', since: 0, msgs: [you(), ans('r1:1', 'r1', 'Assistant', 'Hi')] };
+  const old = [{ id: 'b', closed: true, msgs: [you({ id: 'm2', runId: 'r2' }), ans('r2:1', 'r2', 'Investigator', 'Which one?')] }, { id: 'c', closed: true, msgs: [you({ id: 'm3', runId: 'r3' }), ans('r3:1', 'r3', 'CI fixer', 'Done')] }];
+  const it = item({ todos: [{ id: 't1', agentId: 'ci-fixer', state: 'done', checked: false, runId: 'r3' }, { id: 't2', agentId: '', state: 'done' }] });
+  const runs = [run({ chatId: 'a' }), run({ id: 'r2', chatId: 'b', status: 'needs_you' }), run({ id: 'r3', chatId: 'c' }), run({ id: 'r4', chatId: 'd', status: 'running' }), run({ id: 'r5', chatId: 'e', resolvedAt: 9, endedAt: 5 })];
+  assert.deepEqual(toResolve({ now, old }, it, runs), { runs: ['r1', 'r2', 'r3'], chats: ['a', 'b', 'c'], todos: ['t1'] });
+  assert.deepEqual(toResolve({ now, old }, it, runs, { only: 'a' }), { runs: ['r1', 'r3'], chats: ['a', 'c'], todos: ['t1'] }, 'a question in another chat still waits');
+  const s = resolveChats({ now, old }, ['a', 'c'], 100);
+  assert.deepEqual([s.now.msgs.length, s.old.map(c => [c.id, chatResolved(c)])], [0, [['a', true], ['b', false], ['c', true]]]);
+  const back = unresolveChats(s, ['a', 'c'], now);
+  assert.deepEqual([back.now, back.old.map(c => [c.id, chatResolved(c)])], [now, [['b', false], ['c', false]]]);
+  const busy = unresolveChats({ ...s, now: { ...s.now, msgs: [you()] } }, ['a', 'c'], now);
+  assert.deepEqual([busy.now.msgs.length, busy.old.map(c => c.id)], [1, ['a', 'b', 'c']], 'what you wrote since stays open');
 });

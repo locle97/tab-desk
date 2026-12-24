@@ -124,10 +124,10 @@ const runOf = t => AG.allRuns().find(r => r.id === t.runId);
 const words = t => t.text || (t.agentId ? runOf(t)?.task || JOB[t.agentId] || 'Work on this card' : 'To-do');
 
 /** A card's one line on the board: who's on it or what waits for you, and how many to-dos are done. */
-export function cardLine(r) {
+export function cardLine(r, resolve = '') {
   const item = itemOf(r);
   const { done: n, total } = progressOf(item);
-  const runs = AG.runsOf(r.name);
+  const runs = AG.openRunsOf(r.name);
   const seen = new Set((item?.todos || []).filter(t => t.checked).map(t => t.runId));
   const check = toCheck(item).length;
   const active = runs.some(x => LIVE.has(x.status) || x.status === 'needs_you');
@@ -135,7 +135,7 @@ export function cardLine(r) {
     : check ? `<button class="ag-chip st-done" data-act="b-open" data-view="todos" type="button">${CHECK}<span>${check} to check</span></button>`
       : runs[0] && !seen.has(runs[0].id) ? AG.rowChip(r.name) : '';
   if (!say && !total) return '';
-  return `<div class="wk-line1">${say}${total ? `<span class="wk-count" title="${n} of ${total} to-dos done">${n}/${total}</span>` : ''}</div>`;
+  return `<div class="wk-line1">${say}${total ? `<span class="wk-count" title="${n} of ${total} to-dos done">${n}/${total}</span>` : ''}${say ? resolve : ''}</div>`;
 }
 const CHECK = '<svg class="wk-ck" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 

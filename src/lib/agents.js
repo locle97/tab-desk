@@ -143,6 +143,9 @@ export function trimRuns(list) {
 }
 
 const RANK = { needs_you: 0, starting: 1, running: 1, failed: 2, done: 3, stopped: 4 };
+/** You resolved it, and it hasn't worked since: its card says nothing about it any more. Going on with it brings it back by itself. */
+export const isResolved = r => !!r.resolvedAt && !LIVE.has(r.status) && (r.endedAt || 0) <= r.resolvedAt;
+
 /** A task's runs, several at once: the ones that need you first, then the working ones, then the rest; newest first within each. */
 export function runsOfGroup(runs, group) {
   return (runs || []).filter(r => r.group === group)

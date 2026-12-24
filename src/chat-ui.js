@@ -3,7 +3,7 @@
 // History lists the card's earlier chats.
 // Rules: lib/chat.js. Storage: lib/chat-run.js. The background page sends the messages.
 
-import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, findChats, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, starters, todoText } from './lib/chat.js';
+import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, findChats, chatResolved, canResolve, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, starters, todoText } from './lib/chat.js';
 import * as CR from './lib/chat-run.js';
 import * as IM from './lib/images.js';
 import * as WR from './lib/work-run.js';
@@ -36,6 +36,7 @@ const ICO = {
   send: SVG('<path d="M12 19V5M6 11l6-6 6 6"/>', 2.2), stop: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg>', down: SVG('<path d="m7 10 5 5 5-5"/>'),
   clock: SVG('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'), find: SVG('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>'), x: SVG('<path d="m6 6 12 12M18 6 6 18"/>', 2.4),
   img: SVG('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m5 17.5 5-4.5 3 2.5 3-3 4 4"/>'), page: SVG('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c3 3 3 14 0 17M12 3.5c-3 3-3 14 0 17"/>', 1.5),
+  ok: SVG('<path d="m5 12.5 4.5 4.5L19 7.5"/>', 2.2),
   eye: SVG('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>'), pen: SVG('<path d="M4 20l1-4L16.5 4.5l3 3L8 19z"/>'),
 };
 
@@ -131,9 +132,16 @@ export function chatHtml(r) {
     <p class="s">${n ? `The agent gets this card’s ${n === 1 ? 'tab, and what you noted about it' : `${n} tabs, and what you noted about them`}.` : 'Open tabs in this group, and the agent gets them too.'}</p>
     ${starters(c, { failing: p => prCache[prKey(p.repo, p.number)]?.data?.ci?.state === 'fail' }).map(q => `<button type="button" data-act="ch-idea">${esc(q)}</button>`).join('')}</div>`;
   return `<section class="ch" data-gid="${id}" aria-label="Chat">
-    <div class="ch-log" data-gid="${id}" role="log" aria-live="polite" tabindex="-1"><div class="ch-in">${chat.reopened && log.length && last.at < chat.reopened ? `<p class="ch-old">This chat is from ${esc(dayOf(last.at))}. Write a message to go on with it: the agents know what was said.</p>` : ''}${log.length ? log.join('') : empty}</div></div>
+    <div class="ch-log" data-gid="${id}" role="log" aria-live="polite" tabindex="-1"><div class="ch-in">${chat.reopened && !chatResolved(chat) && log.length && last.at < chat.reopened ? `<p class="ch-old">This chat is from ${esc(dayOf(last.at))}. Write a message to go on with it: the agents know what was said.</p>` : ''}${log.length ? log.join('') : empty}${canResolve(chat, item, runs) ? `<div class="ch-done">${btn('resolve', `${ICO.ok}Resolve`, { title: RESOLVE })}</div>` : chatResolved(chat) ? '<p class="ch-old">You resolved this chat. Write a message to open it again.</p>' : ''}</div></div>
     ${composer(r, { chat, item, agent, live })}
   </section>`;
+}
+const RESOLVE = 'You’re done with this. It leaves the card, and the chat stays under History.';
+/** Resolve on the board, once no agent works on the card. */
+export function resolveOnCard(r) {
+  const { chat } = chatOf(r);
+  if (AG.runsOf(r.name).some(x => LIVE.has(x.status)) || chat.msgs.some(m => m.state === 'queued' || m.state === 'sending')) return '';
+  return btn('resolve', `${ICO.ok}Resolve`, { cls: 'wk-resolve', title: RESOLVE, data: ` data-card aria-label="Resolve the chat on ${ctx.esc(r.name)}"` });
 }
 /** "today", "yesterday" or "18 December". */
 const dayOf = at => { const d = new Date(at), y = new Date(); if (d.toDateString() === y.toDateString()) return 'today'; y.setDate(y.getDate() - 1); return d.toDateString() === y.toDateString() ? 'yesterday' : d.toLocaleDateString([], { day: 'numeric', month: 'long', ...(d.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }); };
@@ -147,7 +155,7 @@ function historyHtml(r, item, chat) {
     <div class="ch-find">${ICO.find}<input type="search" id="${key}" data-wk="chat" data-chq value="${esc(q)}" placeholder="Search this card’s chats" aria-label="Search this card’s chats" spellcheck="false" autocomplete="off"></div>
     <div class="ch-list">${list.map(c => {
     const l = chatLine(c, q), busy = runsOfChat(c, item, runs).filter(x => LIVE.has(x.status)).map(x => x.name), open = c === chat;
-    return `<div class="ch-line"><button type="button" data-act="ch-open" data-chat="${open ? '' : esc(l.id)}"><b>${esc(l.title)}</b>${l.snip ? `<span>${esc(l.snip)}</span>` : ''}<span>${esc(cap(dayOf(l.at)))}${l.who.length ? `, with ${esc(l.who.join(' and '))}` : ''}${busy.length ? `, <em>${esc(busy.join(' and '))} ${busy.length > 1 ? 'are' : 'is'} working</em>` : ''}</span></button>${open ? '<span class="ch-open-now">Open now</span>' : btn('del', 'Delete', { cls: 'link', data: ` data-chat="${esc(l.id)}"` })}</div>`;
+    return `<div class="ch-line"><button type="button" data-act="ch-open" data-chat="${open ? '' : esc(l.id)}"><b>${esc(l.title)}</b>${l.snip ? `<span>${esc(l.snip)}</span>` : ''}<span>${chatResolved(c) ? `<i class="ch-ok">${ICO.ok}Resolved</i> ` : ''}${esc(cap(dayOf(l.at)))}${l.who.length ? `, with ${esc(l.who.join(' and '))}` : ''}${busy.length ? `, <em>${esc(busy.join(' and '))} ${busy.length > 1 ? 'are' : 'is'} working</em>` : ''}</span></button>${open ? '<span class="ch-open-now">Open now</span>' : btn('del', 'Delete', { cls: 'link', data: ` data-chat="${esc(l.id)}"` })}</div>`;
   }).join('') || `<p class="ch-aside">${q ? 'No chat on this card says that.' : 'No chats on this card yet.'}</p>`}</div>
   </section>`;
 }
@@ -483,10 +491,25 @@ export function handleChatAction(a, el, e, r) {
       CR.deleteChat(item.id, chatId).then(gone => gone && ctx.toast('Chat deleted.', () => CR.putBack(item.id, gone)), fail);
       return true;
     }
-    case 'ch-new': go('', true).then(left => { focus(id); ctx.toast('Started a new chat. The last one is under History.', () => go(left)); }, fail); return true;
+    case 'ch-resolve': {
+      e.stopPropagation();
+      done(el.dataset.card === undefined ? { only: chat.id } : {}).then(undo => ctx.toast('Resolved. The chat is under History.', undo), fail);
+      return true;
+    }
+    case 'ch-new':
+      // You're through with a finished chat when you start the next one; its to-dos still wait for your look.
+      if (canResolve(chat, item, AG.allRuns())) { listing.delete(id); done({ only: chat.id, todos: false }).then(undo => { focus(id); ctx.toast('Started a new chat. The last one is under History.', undo); }, fail); return true; }
+      go('', true).then(left => { focus(id); ctx.toast('Started a new chat. The last one is under History.', () => go(left)); }, fail); return true;
   }
   return false;
 
+  /** Resolve, and get what takes it back. */
+  async function done(o) {
+    toBottom = true;
+    const undo = await CR.resolve(groupOf(r), item, o);
+    pickedAgent.delete(id); pickedEdit.delete(id);
+    return () => { toBottom = true; undo().catch(fail); };
+  }
   /** Show another chat of this card: an earlier one, a new one, or (from History) the one that's open. */
   async function go(chatId, fresh = false) {
     listing.delete(id); WK.setDraft(`chFind-${id}`, '');

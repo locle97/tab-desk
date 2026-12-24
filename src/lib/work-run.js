@@ -86,6 +86,8 @@ export const unqueueTodo = (group, id) => updateItem(group, i => patch(i, id, t 
 export const tickTodo = (group, id, on) => updateItem(group, i => patch(i, id, t => (BUSY_STATES.has(t.state) && t.state !== 'queued' ? {}
   : on ? { state: 'done', manual: true, checked: true, error: '', doneAt: Date.now() } : { state: 'open', manual: false, checked: false, runId: '', result: '', doneAt: 0 })));
 export const checkTodo = (group, id) => updateItem(group, i => patch(i, id, { checked: true }));
+/** You checked these to-dos, or didn't after all. */
+export const checkTodos = (group, ids, checked) => updateItem(group, i => ({ ...i, todos: i.todos.map(t => (ids.includes(t.id) && t.state === 'done' ? { ...t, checked } : t)) }));
 export const removeTodo = (group, id) => updateItem(group, i => ({ ...i, todos: i.todos.filter(t => t.id !== id || t.state === 'starting' || t.state === 'working') }));
 
 /* ---------- what an agent gets from the card's tabs ---------- */

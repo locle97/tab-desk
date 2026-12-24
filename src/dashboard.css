@@ -1185,8 +1185,11 @@ button.ag-head:hover { background: color-mix(in srgb, var(--ac) 12%, var(--surfa
 .b-row .b-act.ag-deleg.icon { padding: 4px 7px; }
 .b-row .b-watches { margin-left: 0; }
 .b-row .b-name .nm { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.wk-line1 { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 5px; min-width: 0; font-size: 12.5px; }
+.wk-line1 { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 8px; margin-top: 5px; min-width: 0; font-size: 12.5px; }
 .wk-line1 .ag-chip { min-width: 0; padding: 0; background: none; font-size: 12.5px; }
+.wk-resolve { flex: none; margin: -3px -7px; display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 7px; border: 0; border-radius: 7px; background: none; font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; }
+.wk-resolve:hover { background: var(--surface-2); }
+.wk-resolve svg { width: 14px; height: 14px; }
 .wk-count { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .b-tablist.mini { margin: 0 -6px -4px; padding-top: 0; border-top: 0; }
 .b-tabrow.mini .b-tab { color: var(--muted); }
@@ -1394,6 +1397,11 @@ body.panel .b-dhead { padding: 10px 8px 4px 14px; } body.panel .b-views { paddin
 .ch-links .link { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; font-size: 13px; color: var(--muted); text-decoration: none; white-space: nowrap; }
 .ch-links .link:hover { color: var(--ink); text-decoration: underline; }
 .ch-links svg { width: 15px; height: 15px; }
+.ch-done { padding-left: 37px; }
+.ch-done .btn { display: inline-flex; align-items: center; gap: 6px; }
+.ch-done svg, .ch-ok svg { width: 14px; height: 14px; }
+.ch-ok { margin-right: 8px; font-style: normal; font-weight: 600; color: var(--g-green); }
+.ch-ok svg { margin-right: 4px; vertical-align: -2px; }
 .ch-old { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--surface-2); font-size: 13.5px; line-height: 1.5; }
 .ch-got { margin-top: -8px; font-size: 13px; color: var(--muted); }
 .ch-got .link { margin-left: 6px; font-size: 13px; }
