@@ -47,14 +47,16 @@ async function ask(msg, timeout = 60000) {
 
 export async function ensureAlarm() { await chrome.alarms.create(ALARM, { delayInMinutes: 0.1, periodInMinutes: 0.5 }); }
 
-let filesOk = false;
-/** Images and long chats go to agents as files, which the helper takes since 1.8.0. Throws when it's older. */
-export async function needFiles() {
-  if (filesOk) return;
-  const { version = '' } = await ask({ type: 'ping' }, 40000), [major, minor] = version.split('.').map(Number);
-  if (!(major > 1 || (major === 1 && minor >= 8))) throw new AgentError('This needs helper 1.8.0. Run its install script again (Settings › General › Cloud › Claude Code › Install the helper), then try again.', 'host');
-  filesOk = true;
+let helperIs = null; // [major, minor] once asked
+/** Throws when the helper is older than 1.<minor>. */
+async function needHelper(min) {
+  const fits = v => v[0] > 1 || (v[0] === 1 && v[1] >= min);
+  if (helperIs && fits(helperIs)) return;
+  helperIs = String((await ask({ type: 'ping' }, 40000)).version || '').split('.').map(Number);
+  if (!fits(helperIs)) throw new AgentError(`This needs helper 1.${min}.0. Run its install script again (Settings › General › Cloud › Claude Code › Install the helper), then try again.`, 'host');
 }
+/** Images and long chats go to agents as files, which the helper takes since 1.8.0. Throws when it's older. */
+export const needFiles = () => needHelper(8);
 
 /** Is this folder there, and which repo is it? { exists, path, git, repo, branch, message }. */
 export async function checkFolder(folder) { return ask({ type: 'agent-folder', folder }, 30000); }
@@ -152,13 +154,15 @@ export async function replyRun(id, text) {
 
 /**
  * Say something to a run from the chat: a working agent reads it after its current step, otherwise its session continues.
- * o: { msgId, text, level, files }. Returns { joined } when it joined the answer it's working on.
+ * o: { msgId, text, level, model, files }. Returns { joined } when it joined the answer it's working on.
  */
-export async function sayRun(id, { msgId = '', text, level = '', files = [] }) {
+export async function sayRun(id, { msgId = '', text, level = '', model = '', files = [] }) {
   const list = await listRuns(), run = list.find(r => r.id === id);
+  // An older helper would go on with the old model and not say so.
+  if (model && run && model !== run.model) await needHelper(10);
   const others = folderBusy(list, run?.folder).filter(r => r.id !== id).map(r => r.name);
-  const reply = await ask({ type: 'agent-say', run: id, msg: { id: msgId, text, level, others, ...(files.length ? { files } : {}) } }, 60000);
-  await edit(cur => cur.map(r => (r.id === id ? mergeState({ ...r, talk: true, seen: false, question: '', error: '' }, reply.run) : r)));
+  const reply = await ask({ type: 'agent-say', run: id, msg: { id: msgId, text, level, ...(model ? { model } : {}), others, ...(files.length ? { files } : {}) } }, 60000);
+  await edit(cur => cur.map(r => (r.id === id ? mergeState({ ...r, ...(model ? { model } : {}), talk: true, seen: false, question: '', error: '' }, reply.run) : r)));
   await ensureAlarm();
   return { joined: !!reply.joined };
 }

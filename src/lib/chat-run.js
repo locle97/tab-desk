@@ -2,7 +2,7 @@
 // page sends it (the pump, work-run.js), so nothing is sent twice and a message
 // goes out even when you close Tab Desk right after. Rules and shapes: chat.js.
 
-import { CHATS_KEY, OLD_KEY, emptyChat, syncChat, nextToSend, sessionFor, levelFor, chatPrompt, switchChat, closeChat, toResolve, resolveChats, unresolveChats } from './chat.js';
+import { CHATS_KEY, OLD_KEY, emptyChat, syncChat, nextToSend, sessionFor, levelFor, modelFor, chatPrompt, switchChat, closeChat, toResolve, resolveChats, unresolveChats } from './chat.js';
 import { startRun, sayRun, needFiles, refreshRuns, listRuns, resolveRuns, loadAgents, loadFolders } from './agent-runs.js';
 import { loadItems, contextOfTabs, repoOf, folderFor, placeOf, pumpSteps, itemFor } from './work-run.js';
 import { explainItems } from './guide.js';
@@ -36,10 +36,10 @@ const editChatOf = (itemId, id, fn) => edit(({ all, old }) => {
 });
 const patchMsg = (itemId, id, p) => editChatOf(itemId, id, c => ({ ...c, msgs: c.msgs.map(m => (m.id === id ? { ...m, ...p } : m)) }));
 
-/** Say something in a card's chat. group: { id, name }; o: { text, agent, edit (may change files), keep (as it was allowed before), images, about }. */
-export async function say(group, { text, agent, edit: allow = false, keep = false, images = [], about = null }) {
+/** Say something in a card's chat. group: { id, name }; o: { text, agent, edit (may change files), model, keep (as it was allowed before), images, about }. */
+export async function say(group, { text, agent, edit: allow = false, model = '', keep = false, images = [], about = null }) {
   const item = await itemFor(group);
-  const msg = { id: newId(), at: Date.now(), from: 'you', text: text.trim(), agentId: agent.id, agentName: agent.name, edit: allow, keep, state: 'queued', ...(images.length ? { images } : {}), ...(about ? { about } : {}) };
+  const msg = { id: newId(), at: Date.now(), from: 'you', text: text.trim(), agentId: agent.id, agentName: agent.name, edit: allow, ...(model ? { model } : {}), keep, state: 'queued', ...(images.length ? { images } : {}), ...(about ? { about } : {}) };
   await edit(({ all }) => { const c = all[item.id] || emptyChat(); return { all: { ...all, [item.id]: { ...c, id: c.id || newId(), msgs: [...c.msgs, msg] } } }; });
   return msg;
 }
@@ -121,12 +121,12 @@ async function send(itemId, msg) {
     const { groupId, tabs, stage } = await placeOf(item);
     const c = contextOfTabs(tabs, got.prBadges || {}), repo = repoOf(c), pr = c.prs[0];
     const about = explainItems(guide, [...c.prs, ...c.runs, ...c.others], msg.text);
-    const run = sessionFor(chat, item, runs, agent.id), level = levelFor(msg, agent, run);
+    const run = sessionFor(chat, item, runs, agent.id), level = levelFor(msg, agent, run), model = modelFor(msg, agent, run);
     const fresh = async () => {
       const folder = folderFor(item, agent, folders, repo);
       if (!folder) throw new Error('Pick the folder it works in, then try again.');
       const p = chatPrompt({ item, msg, chat, stage, items: about }), sent = await withFiles(p);
-      const r = await startRun({ agent, level, chat: true, chatId: chat.id, itemId, group: item.name, groupId, task: msg.text || 'Look at this', prompt: sent.text, files: sent.files, folder, branch: pr?.head && !/^(main|master)$/.test(pr.head) ? pr.head : '', repo, prUrl: pr?.url || '' });
+      const r = await startRun({ agent, level, model, chat: true, chatId: chat.id, itemId, group: item.name, groupId, task: msg.text || 'Look at this', prompt: sent.text, files: sent.files, folder, branch: pr?.head && !/^(main|master)$/.test(pr.head) ? pr.head : '', repo, prUrl: pr?.url || '' });
       return { id: r.id, p, joined: false };
     };
     let res;
@@ -134,7 +134,7 @@ async function send(itemId, msg) {
     else {
       const p = chatPrompt({ item, msg, chat, run, stage, items: about }), sent = await withFiles(p);
       // The helper may have lost the session (dismissed, another computer): start a new one, with the chat so far.
-      res = await sayRun(run.id, { msgId: msg.id, text: sent.text, files: sent.files, level }).then(r => ({ id: run.id, p, joined: r.joined }), e => { if (e.code === 'gone') return fresh(); throw e; });
+      res = await sayRun(run.id, { msgId: msg.id, text: sent.text, files: sent.files, level, model }).then(r => ({ id: run.id, p, joined: r.joined }), e => { if (e.code === 'gone') return fresh(); throw e; });
     }
     await editChatOf(itemId, msg.id, c => {
       const kept = new Set(c.msgs.map(m => m.id));

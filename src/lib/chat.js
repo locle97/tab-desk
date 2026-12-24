@@ -6,7 +6,7 @@
 //   cardChats: { [work item id]: chat }           the chat you have open on the card
 //   cardChatsOld: { [work item id]: [chat] }      its earlier ones (History), newest first
 //   chat: { id, since, reopened, closed, resolved (when you resolved it), cutAt, told: { [run id]: hash of the tabs it has }, heard: { [run id]: [ids of messages it was told] }, msgs: [msg] }
-//     yours:       { id, at, from: 'you', text, agentId, agentName, edit, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo (the task of an agent you delegated to),
+//     yours:       { id, at, from: 'you', text, agentId, agentName, edit, model, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo (the task of an agent you delegated to),
 //                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote }, got: { msgs, images, tabs, again } (what a new agent was given) }
 //     an agent's:  { id: '<run>:<n>', at, from: 'agent', runId, agentId, name, text, error, stopped, startedAt, count, steps, level }
 
@@ -197,6 +197,9 @@ export function chatUsage(chat, item, runs, agentId) {
 /** What an agent may do for a message: only look, or what it's set up for (an agent that only reads may edit when you allow it). */
 export const levelFor = (msg, agent, run) => (msg.keep && run?.level ? run.level : !msg.edit ? 'read' : agent.level === 'read' ? 'edit' : agent.level);
 
+/** The model that answers a message; one from before you could pick goes on with its session's. */
+export const modelFor = (msg, agent, run) => msg.model || run?.model || agent.model;
+
 /** Why a message can't go yet: { why, text }, or null when it can. */
 export function chatWait(msg, { chat, item, runs, agents }) {
   const agent = agents.find(a => a.id === msg.agentId);
@@ -204,7 +207,8 @@ export function chatWait(msg, { chat, item, runs, agents }) {
   const mine = chat.msgs.filter(m => m.from === 'you' && m.agentId === msg.agentId && (m.state === 'queued' || m.state === 'sending'));
   if (mine[0] && mine[0].id !== msg.id) return { why: 'turn', text: 'Next in line' };
   const run = sessionFor(chat, item, runs, msg.agentId), live = !!run && LIVE.has(run.status), level = levelFor(msg, agent, run);
-  if (live) return level === run.level ? null : { why: 'level', text: `${agent.name} gets this after its answer, since it changes what it may do` };
+  if (live && level !== run.level) return { why: 'level', text: `${agent.name} gets this after its answer, since it changes what it may do` };
+  if (live) return modelFor(msg, agent, run) === run.model ? null : { why: 'model', text: `${agent.name} gets this after its answer, since the model changes` };
   const busy = runningNow(runs);
   if (busy.length >= MAX_RUNNING) return { why: 'full', text: `Waiting: ${MAX_RUNNING} agents are already working` };
   const other = level !== 'read' && !msg.anyway && editorIn(busy, run?.folder || item.folder);
@@ -289,6 +293,11 @@ export function defaultAgent(chat, agents) {
 export function defaultEdit(chat, agent, run) {
   const last = [...(chat?.msgs || [])].reverse().find(m => m.from === 'you' && m.agentId === agent.id);
   return last && !last.todo && !last.keep ? !!last.edit : (run || agent).level !== 'read';
+}
+/** The model your next message goes to: as in your last one to that agent in this chat. A new chat starts on the agent's own (Settings › Agents). */
+export function defaultModel(chat, agent, run) {
+  const last = [...(chat?.msgs || [])].reverse().find(m => m.from === 'you' && m.agentId === agent.id && m.model);
+  return last?.model || run?.model || agent.model;
 }
 
 /** Up to three questions to start a chat, from the card's tabs. c: contextOfTabs(). */

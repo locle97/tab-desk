@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerParts, canFix, chatLine, chatUsage, findChats, MAX_MSGS, runsOfChat, switchChat, canResolve, chatResolved, resolveChats, toResolve, unresolveChats, unheard, chatPrompt, chatWait, defaultAgent, defaultEdit, levelFor, nextToSend, sessionFor, starters, syncChat, yesNo } from '../src/lib/chat.js';
+import { answerParts, canFix, chatLine, chatUsage, findChats, MAX_MSGS, runsOfChat, switchChat, canResolve, chatResolved, resolveChats, toResolve, unresolveChats, unheard, chatPrompt, chatWait, defaultAgent, defaultEdit, defaultModel, levelFor, modelFor, nextToSend, sessionFor, starters, syncChat, yesNo } from '../src/lib/chat.js';
 
 const agents = [
   { id: 'assistant', name: 'Assistant', level: 'push' }, { id: 'investigator', name: 'Investigator', level: 'read' }, { id: 'ci-fixer', name: 'CI fixer', level: 'push' },
@@ -52,6 +52,20 @@ test('what an agent may do follows the switch, and stays as it was for an agent 
   assert.equal(defaultEdit({ msgs: [you({ edit: false })] }, agents[0], null), false, 'as you left it');
   assert.equal(defaultEdit({ msgs: [] }, agents[0], null), true, 'a new chat may change files');
   assert.equal(defaultEdit({ msgs: [] }, agents[1], null), false, 'an agent set up as read only starts that way');
+});
+
+test('a new chat starts on the agent’s model, and what you pick stays for that agent in that chat', () => {
+  const a = { ...agents[0], model: 'sonnet' }, used = run({ model: 'opus' });
+  assert.equal(defaultModel({ msgs: [] }, a, null), 'sonnet');
+  assert.equal(defaultModel({ msgs: [you()] }, a, used), 'opus', 'a chat from before you could pick goes on as it was');
+  assert.equal(defaultModel({ msgs: [you({ model: 'haiku' }), you({ agentId: 'ci-fixer', model: 'opus' })] }, a, used), 'haiku');
+  assert.equal(modelFor(you({ model: 'haiku' }), a, used), 'haiku');
+  assert.equal(modelFor(you(), a, used), 'opus');
+  assert.equal(modelFor(you(), a, null), 'sonnet');
+  const live = run({ status: 'running', model: 'sonnet' }), next = you({ id: 'm2', state: 'queued', runId: '' });
+  const wait = model => chatWait({ ...next, model }, { chat: { msgs: [you()], runs: ['r1'] }, item: item(), runs: [live], agents });
+  assert.equal(wait('sonnet'), null, 'joins the answer');
+  assert.equal(wait('opus').why, 'model');
 });
 
 test('the chat goes on with its last agent, else the Assistant, in a session in the same folder', () => {

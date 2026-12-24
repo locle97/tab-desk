@@ -1330,10 +1330,14 @@ body.panel .b-dhead { padding: 10px 8px 4px 14px; } body.panel .b-views { paddin
 .ch-field textarea::placeholder { color: var(--muted); }
 .ch-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; min-width: 0; }
 .ch-row .grow { flex: 1; }
-.ch-who, .ch-mode { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 9px; border: 0; border-radius: 8px; background: var(--surface-2); font-size: 13px; font-weight: 600; white-space: nowrap; min-width: 0; }
-.ch-who span:not(.wk-av) { overflow: hidden; text-overflow: ellipsis; }
-.ch-who:hover, .ch-mode:hover { background: color-mix(in srgb, var(--ink) 11%, var(--surface)); }
+.ch-who, .ch-mode, .ch-model { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 9px; border: 0; border-radius: 8px; background: var(--surface-2); font-size: 13px; font-weight: 600; white-space: nowrap; min-width: 0; }
+.ch-who span:not(.wk-av), .ch-model span { overflow: hidden; text-overflow: ellipsis; }
+.ch-who:hover, .ch-mode:hover, .ch-model:hover { background: color-mix(in srgb, var(--ink) 11%, var(--surface)); }
 .ch-mode { flex: none; }
+.ch-model { max-width: 170px; }
+.ch-mode .short { display: none; }
+.ch-field { container-type: inline-size; }
+@container (max-width: 400px) { .ch-who span:not(.wk-av), .ch-who > svg, .ch-mode .long { display: none; } .ch-mode .short { display: inline; } .ch-model { max-width: 110px; } }
 .ch-mode.on { background: color-mix(in srgb, var(--g-orange) 14%, var(--surface)); color: color-mix(in srgb, var(--g-orange) 65%, var(--ink)); }
 .ch-send { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 10px; background: var(--primary); color: var(--primary-ink); }
 .ch-field:not(.has):has(textarea:placeholder-shown) .ch-send:not(.stop) { background: var(--faint); }
@@ -1343,6 +1347,8 @@ body.panel .b-dhead { padding: 10px 8px 4px 14px; } body.panel .b-views { paddin
 .ch-menu button[aria-selected="true"], .ch-menu button:hover { background: var(--surface-2); }
 .ch-menu .wk-av { width: 24px; height: 24px; font-size: 11px; }
 .ch-menu button > span:last-child { min-width: 0; display: grid; }
+.ch-menu.models { max-width: 320px; }
+.ch-menu p { margin: 4px 0 0; padding: 8px 10px 5px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
 .ch-menu b { font-weight: 600; } .ch-menu i { margin-left: 4px; font-style: normal; font-weight: 400; font-size: 12px; color: var(--muted); }
 .ch-menu b + span { font-size: 12.5px; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .ch-links { flex: none; display: inline-flex; align-items: center; gap: 14px; }
