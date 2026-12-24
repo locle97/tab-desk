@@ -232,17 +232,16 @@ try {
   if (SHOTS) await page.locator('body').screenshot({ path: join(SHOTS, 'board-two-done.png') });
   step('both are answered in the chat, each in its own session');
 
-  /* Right-click › Delegate this tab to › PR babysitter: starts at once with no task written (its preset on a PR), in the repo's folder, told the PR's branch. */
-  const quick = (which, url) => page.evaluate(async ([which, url]) => {
-    const { delegateFromMenu } = await import('./lib/quick-run.js');
+  /* Delegate a tab to the PR babysitter: starts at once with no task written (its preset on a PR), in the repo's folder, told the PR's branch. */
+  const quick = (agentId, url) => page.evaluate(async ([agentId, url]) => {
+    const { delegateTabTo } = await import('./lib/quick-run.js');
     const tab = (await chrome.tabs.query({})).find(t => t.url === url);
-    const seen = {};
-    const run = await delegateFromMenu(which, tab, { note: (t, m) => { seen.note = `${t}: ${m}`; }, openDashboard: o => { seen.view = o.view; } });
+    const { run, sheet } = await delegateTabTo(tab, agentId);
     const g = (await chrome.tabs.get(tab.id)).groupId;
-    return { id: run?.id || '', tabId: tab.id, ...seen, group: g >= 0 ? (await chrome.tabGroups.get(g)).title : '' };
-  }, [which, url]);
-  const q = await quick('agent:pr-babysitter', PR);
-  assert.ok(q.id, `a run started (${q.note || q.view || ''})`);
+    return { id: run?.id || '', sheet, group: g >= 0 ? (await chrome.tabGroups.get(g)).title : '' };
+  }, [agentId, url]);
+  const q = await quick('pr-babysitter', PR);
+  assert.ok(q.id, 'a run started');
   await page.waitForSelector('.ch-task:has-text("PR babysitter")');
   run = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns.find(x => x.id === q.id);
   assert.equal(run.name, 'PR babysitter');
@@ -251,7 +250,7 @@ try {
   assert.equal(run.cwd, repo, 'right in the folder');
   assert.match(readFileSync(join(agentsDir, run.id, 'system.txt'), 'utf8'), /git checkout fix\/webhook-retry/);
   assert.match(readFileSync(join(agentsDir, run.id, 'prompt.txt'), 'utf8'), /branch fix\/webhook-retry into main/);
-  step('right-click › Delegate this tab to › PR babysitter starts it at once with no task written, on the tab’s task, in the repo’s folder');
+  step('delegating a tab to the PR babysitter starts it at once with no task written, on the tab’s task, in the repo’s folder');
 
   // In Tab Desk: right-click a tab on the card › an agent.
   await page.click('.b-views [data-view=tabs]');
@@ -270,12 +269,14 @@ try {
   // A PR in a repo with no folder yet, in no group: it gets a group, and the sheet opens with the preset filled in.
   const other = 'https://github.com/acme/web/pull/12';
   { const p2 = await ctx.newPage(); await p2.goto(other); }
-  const q2 = await quick('agent:pr-babysitter', other);
+  const q2 = await quick('pr-babysitter', other);
   assert.equal(q2.id, '');
-  assert.equal(q2.view, `delegate=${q2.tabId}:pr-babysitter`);
+  assert.equal(q2.sheet, true, 'the sheet must ask for the folder');
   assert.match(q2.group, /^#12/, 'a new group named after the PR');
   await page.goto('about:blank');
-  await page.goto(`chrome-extension://${extId}/dashboard.html#${q2.view}`);
+  await page.goto(`chrome-extension://${extId}/dashboard.html`);
+  await page.click('.b-row:has(.nm:has-text("#12")) .b-tabrow .b-tab', { button: 'right' });
+  await page.click('.ag-menu [data-agent=pr-babysitter]');
   await page.waitForSelector('.ag-sheet');
   assert.equal(await page.getAttribute('[data-preset=babysit]', 'aria-pressed'), 'true');
   assert.equal(await page.getAttribute('.ag-pick:has-text("PR babysitter")', 'aria-pressed'), 'true');

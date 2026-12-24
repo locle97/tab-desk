@@ -319,6 +319,7 @@ try {
   const menuHas = id => sw.evaluate(id => new Promise(done => chrome.contextMenus.update(id, {}, () => done(!chrome.runtime.lastError))), id);
   assert.equal(await menuHas('watch'), true);
   for (const id of ['watch:pick', 'watch:page', 'watch:sel', 'watch:sep', 'watch:more']) assert.equal(await menuHas(id), false, `no ${id} under Watch`);
+  for (const id of ['delegate', 'delegate:more', 'delegate:agent:ci-fixer']) assert.equal(await menuHas(id), false, 'agents are not in the page menu: Chat and Watch only');
   const rightClickWatch = async pickIt => {
     await sw.evaluate(async u => {
       // Headless Chromium can't answer the page access prompt: say yes for it.
@@ -343,7 +344,7 @@ try {
   await sw.evaluate(() => { chrome.permissions.request = self.__realReq; });
   await page.evaluate(async id => { const W = await import('./lib/watch.js'); await W.removeWatcher(id); }, rw.id);
   await page.bringToFront();
-  step('right-click › Watch opens the picker at once, with no submenu; a click on a part starts its watcher, Esc starts nothing');
+  step('right-click › Watch opens the picker at once, with no submenu, and Delegate is gone; a click on a part starts its watcher, Esc starts nothing');
 
   // Closing a watched tab stops its watcher at once.
   const gone = await ctx.newPage();

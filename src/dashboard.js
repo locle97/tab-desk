@@ -129,7 +129,7 @@ function showDashboard() { view = { kind: 'dashboard' }; render(); }
 /** A view as a URL hash for the full page ("inbox", "workspaces"), and back; "group=12" is a task's card. */
 function viewHash(v) { return v && v.kind !== 'dashboard' ? v.kind : ''; }
 function viewFromHash(h = '') {
-  if (/^watch=\d+$/.test(h) || /^delegate=\d+(?::[a-z0-9-]{1,48})?$/.test(h) || /^agent=[a-z0-9]+$/.test(h)) return { kind: 'dashboard' };
+  if (/^agent=[a-z0-9]+$/.test(h)) return { kind: 'dashboard' };
   const m = /^group=(\d+)$/.exec(h);
   if (m) return groupById(+m[1]) ? { kind: 'group', id: +m[1] } : null;
   return ['inbox', 'workspaces', 'dashboard'].includes(h) ? { kind: h } : null;
@@ -1218,13 +1218,12 @@ async function chatFromMenu(ask) {
 }
 if (PANEL) chrome.storage.session.onChanged.addListener(ch => { if (ch[CHAT_OPEN_KEY]?.newValue && selfWindowId != null) chatFromMenu(ch[CHAT_OPEN_KEY].newValue).catch(e => console.error(e)); });
 
-/** Delegate to an agent… from the right-click menu (#delegate=<tab id>), and a click on an agent's notification (#agent=<run>). */
+/** A click on an agent's notification (#agent=<run>): its card. */
 function agentFromHash(h = '') {
-  const d = /^delegate=(\d+)(?::([a-z0-9-]{1,48}))?$/.exec(h), ag = /^agent=([a-z0-9]+)$/.exec(h);
-  if (!(d || ag) || PANEL) return;
+  const ag = /^agent=([a-z0-9]+)$/.exec(h);
+  if (!ag || PANEL) return;
   if (!boardMode()) { dash.view = 'board'; saveDash(); renderMain(); }
-  if (d && !B.openDelegateForTab(+d[1], d[2] || '')) toast('Put this tab in a group to delegate a task on it.');
-  if (ag && !B.openRunCard(ag[1])) toast('That agent’s task isn’t open any more.');
+  if (!B.openRunCard(ag[1])) toast('That agent’s task isn’t open any more.');
 }
 
 /* ---------- the sidebar folds to icons, to leave the board room ---------- */
