@@ -3,7 +3,7 @@
 // History lists the card's earlier chats.
 // Rules: lib/chat.js. Storage: lib/chat-run.js. The background page sends the messages.
 
-import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, findChats, chatResolved, canResolve, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, starters, todoText } from './lib/chat.js';
+import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, findChats, chatResolved, canResolve, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, starters } from './lib/chat.js';
 import * as CR from './lib/chat-run.js';
 import * as IM from './lib/images.js';
 import * as WR from './lib/work-run.js';
@@ -12,7 +12,7 @@ import * as AI from './lib/ai.js';
 import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
 import { LIVE, LEVELS, MAX_MESSAGE, money, doingOf, doingDetail } from './lib/agents.js';
-import { parseTodo, mentionAt, matchAgents } from './lib/work.js';
+import { parseMention, mentionAt, matchAgents } from './lib/work.js';
 import { markdown, plain } from './lib/markdown.js';
 import { prKey } from './lib/pr.js';
 
@@ -118,7 +118,7 @@ export function chatHtml(r) {
   const isWaiting = m => m.from === 'you' && ['queued', 'sending', 'failed'].includes(m.state);
   const at = chat.msgs.findIndex(isWaiting), cut = at < 0 ? chat.msgs.length : at;
   const said = chat.msgs.slice(0, cut), rest = chat.msgs.slice(cut);
-  const waitOf = m => (m.state === 'queued' ? chatWait(m, { chat, item, items: WK.allItems(), runs, agents }) : null);
+  const waitOf = m => (m.state === 'queued' ? chatWait(m, { chat, item, runs, agents }) : null);
   const starting = rest.filter(m => m.state === 'sending' || (m.state === 'queued' && !waitOf(m)));
   const joining = m => m.joined && live.some(x => x.id === m.runId && !(x.taken || []).includes(m.id));
   const log = [
@@ -163,7 +163,7 @@ const SPIN = '<span class="ai-spin" aria-hidden="true"></span>';
 
 function yours(m, under = '') {
   const esc = ctx.esc;
-  if (m.todo) return `<div class="ch-task" data-msg="${esc(m.id)}"><span>To-do for ${esc(m.agentName)}</span> ${esc(plain(m.text) || 'Work on this card')}</div>`;
+  if (m.todo) return `<div class="ch-task" data-msg="${esc(m.id)}"><span>Task for ${esc(m.agentName)}</span> ${esc(plain(m.text) || 'Work on this card')}</div>`;
   const text = esc(m.text).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)]/g, u => `<a href="${u}" target="_blank" rel="noreferrer noopener">${u}</a>`);
   return `<div class="ch-you" data-msg="${esc(m.id)}">${(m.images || []).map(i => picture(i)).join('')}${m.about ? `<div class="ch-under">About: <a href="${esc(m.about.url)}" target="_blank" rel="noreferrer noopener" title="${esc(m.about.url)}">${esc(m.about.title || m.about.url)}</a>${m.about.quote ? `<q>${esc(short(m.about.quote, 200))}</q>` : ''}</div>` : ''}${text ? `<div class="ch-bubble" title="To ${esc(m.agentName)}, ${esc(clock(m.at))}">${text}</div>` : ''}${under ? `<div class="ch-under">${under}</div>` : ''}</div>${m.got ? gotHtml(m) : ''}`;
 }
@@ -171,9 +171,8 @@ const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
 /** What an agent was given when it came into the chat: a quiet line, the rest on a click. */
 function gotHtml(m) {
   const esc = ctx.esc, g = m.got, open = given.has(m.id), n = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
-  const card = [g.tabs && n(g.tabs, 'tab'), g.todos && n(g.todos, 'open to-do')].filter(Boolean).join(' and ');
   return `<div class="ch-got" data-msg="${esc(m.id)}"><span>${esc(m.agentName)} ${g.again ? 'started again' : 'joined'} and got this whole chat.</span> ${btn('got', 'See what it got', { cls: 'link', data: ` aria-expanded="${open}"` })}
-    ${open ? `<ul><li>${g.msgs === 1 ? 'The earlier message' : `All ${g.msgs} earlier messages`}, word for word</li>${g.images ? `<li>${n(g.images, 'image')} from the chat, as ${g.images === 1 ? 'a file' : 'files'} it can open</li>` : ''}${card ? `<li>The card’s ${card}</li>` : ''}<li>Your Agent guide, and what agents remember about this folder</li></ul>` : ''}</div>`;
+    ${open ? `<ul><li>${g.msgs === 1 ? 'The earlier message' : `All ${g.msgs} earlier messages`}, word for word</li>${g.images ? `<li>${n(g.images, 'image')} from the chat, as ${g.images === 1 ? 'a file' : 'files'} it can open</li>` : ''}${g.tabs ? `<li>The card’s ${n(g.tabs, 'tab')}</li>` : ''}<li>Your Agent guide, and what agents remember about this folder</li></ul>` : ''}</div>`;
 }
 
 /* ---------- images ---------- */
@@ -231,7 +230,7 @@ function working(x, several) {
   const said = [...steps].reverse().find(s => s.kind === 'say');
   const detail = doingDetail(x);
   return entry(agentOf(x), '', `${said ? `<p class="ch-aside">${esc(plain(said.text))}</p>` : ''}<div class="ch-now">${SPIN}<b role="status">${esc(doingOf(x))}</b>${detail ? `<span title="${esc(detail)}">${esc(detail)}</span>` : ''}</div>
-    <div class="ch-tools">${steps.length ? btn('steps', `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} so far`, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(key)}"` }) : ''}${several ? btn('stop', 'Stop', { cls: 'link', data: ` data-run="${esc(x.id)}"` }) : ''}</div>${open ? stepList(steps) : ''}`, key);
+    <div class="ch-tools">${steps.length ? btn('steps', `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} so far`, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(key)}"` }) : ''}${several ? btn('stop', 'Stop', { cls: 'link', data: ` data-run="${esc(x.id)}"` }) : ''}</div>${open ? stepList(steps) + AG.terminalLink(x) : ''}`, key);
 }
 
 /** An agent's answer. */
@@ -251,9 +250,9 @@ function theirs(m, { repo, last, r, chat, item }) {
     if (m.level === 'read' && (canFix(p) || wantsEdit(m, p))) acts.push(btn('fix', 'Fix it', { cls: 'btn sm primary', title: 'Let it change files, and do what it found' }));
     acts.push(...next.map(q => btn('next', esc(plain(q)), { cls: 'btn sm soft' })));
   }
-  const tools = p.body || p.question ? `<div class="ch-tools">${btn('copy', 'Copy', { cls: 'link', title: 'Copy this answer as Markdown' })}${item && !answered.has(`todo-${m.id}`) ? btn('todo', 'Make it a to-do', { cls: 'link' }) : ''}</div>` : '';
+  const tools = p.body || p.question ? `<div class="ch-tools">${btn('copy', 'Copy', { cls: 'link', title: 'Copy this answer as Markdown' })}</div>` : '';
   return entry(a, `<time title="${esc(new Date(m.at).toLocaleString())}">${esc(clock(m.at))}</time>`, `
-    ${steps ? `<div class="ch-tools top">${m.steps.length ? btn('steps', steps, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(m.id)}"` }) : `<span>${steps}</span>`}</div>` : ''}${open ? stepList(m.steps) : ''}
+    ${steps ? `<div class="ch-tools top">${m.steps.length ? btn('steps', steps, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(m.id)}"` }) : `<span>${steps}</span>`}</div>` : ''}${open ? stepList(m.steps) + AG.terminalLink(AG.allRuns().find(x => x.id === m.runId)) : ''}
     ${p.body ? md(p.body) : !p.question && !m.error && !p.notDone ? '<p class="ch-aside">It finished without saying anything.</p>' : ''}
     ${p.notDone ? `<div class="ch-box bad"><b>Not done</b>${md(p.notDone)}</div>` : ''}
     ${m.error ? `<div class="ch-box${m.stopped ? '' : ' bad'}">${esc(m.error)}</div>` : ''}
@@ -421,7 +420,7 @@ export function handleChatAction(a, el, e, r) {
   switch (a) {
     case 'ch-send': {
       const typed = document.getElementById(key)?.value || '';
-      const said = parseTodo(typed, agents);
+      const said = parseMention(typed, agents);
       // "@CI fixer fix it" goes to the CI fixer; "@me" means nothing here, so the words stay as they are.
       const agent = said.agent || target, text = (said.agent ? said.text : typed).trim();
       const { images, about } = addedTo(id);
@@ -456,12 +455,6 @@ export function handleChatAction(a, el, e, r) {
     case 'ch-anyway': CR.resend(item.id, m.id, { anyway: true }).catch(fail); return true;
     case 'ch-unsay': CR.unsay(item.id, m.id).catch(fail); return true;
     case 'ch-copy': { const p = answerParts(m.text); copy([p.body, p.question].filter(Boolean).join('\n\n'), el); return true; }
-    case 'ch-todo': {
-      const p = answerParts(m.text), text = todoText(p.body || p.question);
-      answered.add(`todo-${m.id}`);
-      WR.addTodo(groupOf(r), { text }).then(i => { const t = i.todos.at(-1); ctx.toast('Added to this card’s to-dos.', () => WR.removeTodo(groupOf(r), t.id)); ctx.renderBoardIfShown(); }, fail);
-      return true;
-    }
     case 'ch-folder': {
       const input = document.getElementById(`chFolder-${id}`), folder = input.value.trim(), w = waiting.get(id);
       if (!folder) { input.focus(); return true; }
@@ -498,8 +491,8 @@ export function handleChatAction(a, el, e, r) {
       return true;
     }
     case 'ch-new':
-      // You're through with a finished chat when you start the next one; its to-dos still wait for your look.
-      if (canResolve(chat, item, AG.allRuns())) { listing.delete(id); done({ only: chat.id, todos: false }).then(undo => { focus(id); ctx.toast('Started a new chat. The last one is under History.', undo); }, fail); return true; }
+      // You're through with a finished chat when you start the next one.
+      if (canResolve(chat, item, AG.allRuns())) { listing.delete(id); done({ only: chat.id }).then(undo => { focus(id); ctx.toast('Started a new chat. The last one is under History.', undo); }, fail); return true; }
       go('', true).then(left => { focus(id); ctx.toast('Started a new chat. The last one is under History.', () => go(left)); }, fail); return true;
   }
   return false;

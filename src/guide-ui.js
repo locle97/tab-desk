@@ -36,7 +36,7 @@ export function guidePanelHtml() {
     <label class="ai-field" id="gdNewBox" hidden><span>Folder on this computer</span><input type="text" id="gdNew" spellcheck="false" maxlength="500" placeholder="~/code/app"></label>
     <div id="gdProjectBox"></div>
     <details class="gd-preview"><summary>See what an agent reads</summary>
-      <p class="ai-muted ai-small">Claude Code gets this on top of its own system prompt, then a note on where it works (folder, branch, not losing your changes there), and then its to-do with the card’s tabs and links.</p>
+      <p class="ai-muted ai-small">Claude Code gets this on top of its own system prompt, then a note on where it works (folder, branch, not losing your changes there), and then your message or task with the card’s tabs and links.</p>
       <label class="ai-field gd-project"><span>As read by</span><select id="gdAs"></select></label>
       <div id="gdPreview"></div></details>`;
 }
@@ -146,7 +146,7 @@ export function wireGuide(box, { guide: saved, memory, folders }, { esc, toast, 
       all: 'Instructions for every agent', tabs: 'What your tabs are for', project: `What agents should know about ${projectName(folder)}`,
       memory: 'What agents remember', agent: `${a.name}’s own instructions`,
     };
-    $('gdPreview').innerHTML = systemParts(a, cleanGuide(g), { folder, memory: facts(folder) }).map(p => `<section class="gd-part"><header><b>${esc(FROM[p.from])}</b>${p.from === 'agent' ? '<button class="link ai-small" data-goagents type="button">Edit in Agents</button>' : ''}</header><pre>${esc(p.text)}</pre></section>`).join('') || '<p class="ai-muted ai-small">Nothing. Agents start with only their to-do.</p>';
+    $('gdPreview').innerHTML = systemParts(a, cleanGuide(g), { folder, memory: facts(folder) }).map(p => `<section class="gd-part"><header><b>${esc(FROM[p.from])}</b>${p.from === 'agent' ? '<button class="link ai-small" data-goagents type="button">Edit in Agents</button>' : ''}</header><pre>${esc(p.text)}</pre></section>`).join('') || '<p class="ai-muted ai-small">Nothing. Agents start with only your message or task.</p>';
   };
   $('gdAs').innerHTML = agents.map((a, i) => `<option value="${i}">${esc(a.name)}</option>`).join('') || '<option>Any agent</option>';
   $('gdPreview').onclick = e => { if (e.target.closest('[data-goagents]')) box.querySelector('#setTab-agents').click(); };

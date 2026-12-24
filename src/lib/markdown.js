@@ -162,7 +162,7 @@ function list(lines, at, o, depth) {
   return { html: `<${tag}${start !== 1 ? ` start="${start}"` : ''}>${items.map(li).join('')}</${tag}>`, next: i };
 }
 
-/** The words alone, on one line: for a notification, a to-do or a card's status line. */
+/** The words alone, on one line: for a notification or a card's status line. */
 export function plain(text) {
   return String(text ?? '').replace(/^\s*(`{3,}|~{3,})[\s\S]*?^\s*\1\s*$/gm, ' ').replace(/^\s*\|.*$/gm, ' ').replace(/^\s*#{1,6}\s+(.*?)[.:]?\s*$/gm, '$1. ').replace(/^\s*(?:>|[-*+•]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/gm, '')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|__|~~|`/g, '').replace(/(^|\s)[*_](\S(?:.*?\S)?)[*_](?=[\s.,;:!?]|$)/g, '$1$2').replace(/\s+/g, ' ').trim();

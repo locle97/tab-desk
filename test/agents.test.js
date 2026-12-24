@@ -156,4 +156,5 @@ test('what a working agent is doing, in a few words', () => {
   assert.equal(doingOf({ status: 'running', now: 'Stopping…', steps }), 'Stopping');
   assert.equal(doingOf({ status: 'done', steps }), '');
   assert.equal(doingDetail({ status: 'done', steps }), '');
+  assert.equal(doingDetail(run('edit', 'Edited retry.ts')), '', 'the title has the file already');
 });

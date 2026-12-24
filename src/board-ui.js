@@ -64,7 +64,7 @@ function applyLanes(raw) {
 }
 
 export async function initBoard(c) {
-  // Redraws wait while you type a reply or in a card's to-dos (work-ui.js draws again once you pause).
+  // Redraws wait while you type in a card (work-ui.js draws again once you pause).
   ctx = { ...c, renderBoardIfShown: () => { if (!WK.typing() && !editing() && !CH.hold()) c.renderBoardIfShown(); } };
   try {
     const got = await chrome.storage.local.get([GROUPS_KEY, META_KEY, W.WATCH_KEY, W.EVERY_KEY]);
@@ -74,10 +74,10 @@ export async function initBoard(c) {
     lastEvery = W.cleanEvery(got[W.EVERY_KEY]);
     access = await AI.hasPageAccess().catch(() => false);
   } catch (e) { console.error('Board storage failed to load', e); }
-  const openCard = id => { if (openId !== id) toggleRow(id); };
+  const openCard = id => { views.set(id, 'chat'); if (openId !== id) toggleRow(id); else ctx.renderMain(); }; // on its chat, where the agent shows
   await AG.initAgents({ ...ctx, openCard }).catch(e => console.error('Agents failed to start', e));
   await GD.initGuide(ctx).catch(e => console.error('The agent guide failed to load', e));
-  await WK.initWork({ ...ctx, openCard, rowsNow: () => rows, openRunCard, openChat }).catch(e => console.error('Work items failed to start', e));
+  await WK.initWork({ ...ctx, rowsNow: () => rows, openRunCard }).catch(e => console.error('Work items failed to start', e));
   await CH.initChat({ ...ctx, rowsNow: () => rows }).catch(e => console.error('Chats failed to start', e));
   // Watchers that asked the AI (removed) are dropped (redrawn on the change).
   W.migrateWatchers().catch(e => console.error('Watchers failed to migrate', e));
@@ -171,15 +171,13 @@ export function boardCounts() {
     tasks: rows.filter(r => r.stage !== 'done').length,
     watched: new Set(watchers.filter(w => w.state === 'on').map(w => w.group)).size,
     agents: AG.workingCount(),
-    check: rows.reduce((n, r) => n + WK.toCheckOf(r), 0),
   };
 }
 export function countsHtml() {
-  const { tasks, watched, agents, check } = boardCounts();
+  const { tasks, watched, agents } = boardCounts();
   const parts = [`${tasks} ${tasks === 1 ? 'task' : 'tasks'}`];
   if (watched) parts.push(`${watched} watched`);
   if (agents) parts.push(`${agents} ${agents === 1 ? 'agent' : 'agents'} working`);
-  if (check) parts.push(`${check} to check`);
   return parts.join(' · ');
 }
 
@@ -287,7 +285,7 @@ export function renderBoard({ columns = false } = {}) {
 }
 
 const CLOSE = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
-const views = new Map(); // group id → the part of the open card you're on: 'chat', 'todos' or 'tabs'
+const views = new Map(); // group id → the part of the open card you're on: 'chat' or 'tabs'
 let full = false;         // the open card takes the whole page
 const GROW = '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg>';
 let shownId = null; // the card the side panel showed at the last draw, so only a newly opened one slides in
@@ -297,7 +295,7 @@ function keepScroll() {
   if (top) queueMicrotask(() => { const n = document.querySelector('.b-side'); if (n) n.scrollTop = top; });
 }
 
-/** The task's card, in a panel at the side of the board: its stage, its to-dos, every tab to jump to with its watchers. */
+/** The task's card, in a panel at the side of the board: its stage, its chat, every tab to jump to with its watchers. */
 function detail(r) {
   const esc = ctx.esc;
   const s = STAGE[r.stage];
@@ -329,7 +327,7 @@ function detail(r) {
   const lost = r.watchers.filter(w => !r.g.tabs.some(t => W.watchesTab(w, t)));
   const color = r.stage === 'done' ? 'green' : LANE_COLOR[r.stage];
   const view = views.get(r.g.id) || 'chat';
-  const open = WK.openTodos(r), wide = full && !ctx.PANEL;
+  const wide = full && !ctx.PANEL;
   const seg = (key, label, n = 0) => `<button type="button" role="tab" data-act="b-view" data-view="${key}" aria-selected="${view === key}">${label}${n ? ` <span class="n">${n}</span>` : ''}</button>`;
   return `<aside class="b-detail v-${view}${wide ? ' full' : ''}${shownId === r.g.id ? '' : ' enter'}" data-bgid="${r.g.id}" data-lane="${r.stage}" aria-label="${esc(r.name)}">
     <header class="b-dhead"><h2><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span></h2>
@@ -337,11 +335,10 @@ function detail(r) {
       <span class="grow"></span>
       ${ctx.PANEL ? '' : wide ? `${CH.chatLinks(r)}<button class="link" data-act="b-full" type="button">Back to the board</button>` : `<button class="icon-btn" data-act="b-full" type="button" title="Open as a full page" aria-label="Open as a full page">${GROW}</button>`}
       <button class="icon-btn" data-act="b-close" type="button" title="Close (Esc)" aria-label="Close">${CLOSE}</button></header>
-    <div class="b-views"><div role="tablist" aria-label="Parts of this card">${seg('chat', 'Chat')}${seg('todos', 'To-dos', open)}${seg('tabs', 'Tabs', tabs.length)}</div>${CH.chatLinks(r)}</div>
+    <div class="b-views"><div role="tablist" aria-label="Parts of this card">${seg('chat', 'Chat')}${seg('tabs', 'Tabs', tabs.length)}</div>${CH.chatLinks(r)}</div>
     ${CH.chatHtml(r)}
-    <div class="b-side"><div class="b-part p-todos">${WK.cardWork(r)}${AG.cardSection(r.name, new Set([...WK.toldRuns(r), ...CH.toldRuns(r)]))}</div>
-      <div class="b-part p-tabs"><div class="b-label">Tabs</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}
-        ${lost.length ? `<div class="b-lost"><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}</div>
+    <div class="b-side"><div class="b-part p-tabs"><div class="b-label">Tabs</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}
+        ${lost.length ? `<div class="b-lost"><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}${AG.cardSection(r.name, new Set(CH.toldRuns(r)))}</div>
       <footer class="b-dfoot">${WK.folderLine(r)}<button class="link" data-act="ag-delegate" type="button" title="Pick the agent, model, folder and what it gets">Delegate with options</button><button class="link" data-act="b-tabs" type="button">Open group page</button></footer></div>
   </aside>`;
 }
@@ -450,7 +447,8 @@ export function openRunCard(runId) {
   const r = run && rows.find(x => x.name === run.group);
   if (!r) return false;
   AG.unfold(runId);
-  views.set(r.g.id, 'chat');
+  // Runs from before cards had a chat are under its tabs.
+  views.set(r.g.id, CH.toldRuns(r).includes(runId) ? 'chat' : 'tabs');
   CH.showRun(r, runId);
   if (openId !== r.g.id) toggleRow(r.g.id); else ctx.renderBoardIfShown();
   requestAnimationFrame(() => document.querySelector(`.ag-run[data-run="${runId}"]`)?.scrollIntoView({ block: 'nearest' }));

@@ -1,5 +1,5 @@
 // End-to-end smoke test for a card's chat: asking, live steps, a message sent while it works, a formatted
-// answer, "Fix it", "@" for another agent that knows what was said, a question, Stop, to-dos and the full page.
+// answer, "Fix it", "@" for another agent that knows what was said, a question, Stop and the full page.
 // Loads the extension in Chromium with the real Claude Code helper and a fake `claude`.
 // Run with: npm run smoke:chat   (SHOTS_DIR=… saves screenshots)
 
@@ -80,9 +80,8 @@ try {
     }
   }, [PR, PR7]);
   const row = name => page.locator(`.b-row:has(.nm:text-is("${name}"))`);
-  const items = () => page.evaluate(() => chrome.storage.local.get('workItems').then(r => Object.values(r.workItems || {})));
   // waitForFunction takes a promise for a yes, so storage is asked from here.
-  const until = async (what, fn, ms = 45000) => { for (const end = Date.now() + ms; ; await page.waitForTimeout(200)) { if (await page.evaluate(fn)) return; if (Date.now() > end) throw new Error(`Timed out: ${what}\n${JSON.stringify((await items()).map(i => i.todos.map(t => [t.text, t.agentName, t.state, t.error])))}`); } };
+  const until = async (what, fn, ms = 45000) => { for (const end = Date.now() + ms; ; await page.waitForTimeout(200)) { if (await page.evaluate(fn)) return; if (Date.now() > end) throw new Error(`Timed out: ${what}\n${JSON.stringify((await chat()).map(m => [m.from, m.text?.slice(0, 80), m.state, m.error]))}`); } };
   const shot = name => (SHOTS ? page.waitForTimeout(300).then(() => page.screenshot({ path: join(SHOTS, `${name}.png`) })) : null);
   const chat = () => page.evaluate(() => chrome.storage.local.get('cardChats').then(r => Object.values(r.cardChats || {})[0]?.msgs || []));
   const ask = async text => { await page.fill('.ch-field textarea', ''); await page.locator('.ch-field textarea').pressSequentially(text, { delay: 5 }); await page.keyboard.press('Enter'); };
@@ -142,8 +141,6 @@ try {
   assert.deepEqual(await page.$$eval('.ch-acts button', ns => ns.map(n => n.textContent)), ['Fix it', 'Does it only happen with two codes?', 'When did this start?']);
   await page.click('.ch-acts button:has-text("two codes")');
   await idle(3);
-  await page.click('.ch-msg:last-of-type [data-act=ch-todo]');
-  await page.waitForSelector('.b-views [data-view=todos]:has-text("1")');
 
   /* "Fix it" lets it change files; "Look only" was kept until then. */
   await ask('why again');
@@ -156,7 +153,7 @@ try {
   assert.equal(all.length, 1, 'one session for the whole talk');
   assert.equal(all[0].level, 'push');
   assert.deepEqual((await chat()).filter(m => m.from === 'agent').map(m => m.level), ['read', 'read', 'read', 'read', 'push']);
-  step('follow-up buttons, Make it a to-do, and Fix it, which lets it change files in the same session');
+  step('follow-up buttons, and Fix it, which lets it change files in the same session');
 
   /* Another agent joins with @, and knows what was said. */
   await page.locator('.ch-field textarea').pressSequentially('@inv');
@@ -192,25 +189,14 @@ try {
   await page.waitForSelector('.ch-box:has-text("Stopped by you")', { timeout: 20000 });
   await page.waitForSelector('.ch-acts button:has-text("Continue")');
 
-  /* The to-dos and the whole page. */
-  await page.click('[data-view=todos]');
-  await shot('todos');
-  await page.click('.wk-todo [data-act=wk-chat]');
-  await page.waitForFunction(() => document.querySelector('.ch-field textarea').value.length > 5 && document.activeElement.matches('.ch-field textarea'));
-  await page.fill('.ch-field textarea', '');
-  await page.click('[data-view=todos]');
-  await page.locator('.wk [data-wk=add]').pressSequentially('why was it built @Investigator ');
-  await page.keyboard.press('Enter');
-  await page.waitForSelector('.wk-todo.st-check', { timeout: 40000 });
-  await page.click('[data-view=chat]');
-  await page.waitForSelector('.ch-task:has-text("why was it built")');
+  /* The whole page. */
   await page.click('[data-act=b-full]');
-  await page.waitForSelector('.b-detail.full .p-todos .wk-todo');
+  await page.waitForSelector('.b-detail.full .p-tabs .b-tabrow');
   await shot('full');
   if (SHOTS) { await page.emulateMedia({ colorScheme: 'dark' }); await shot('full-dark'); await page.emulateMedia({ colorScheme: 'light' }); }
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('.b-detail.full'));
-  step('stop, a to-do taken to the chat, an agent’s to-do shown in the chat, and the full page');
+  step('stop, and the full page with the tabs beside the chat');
 
   /* New lines and images. */
   const field = page.locator('.ch-field textarea');

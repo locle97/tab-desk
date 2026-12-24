@@ -196,8 +196,8 @@ chrome.notifications.onButtonClicked.addListener((id, index) => {
   chrome.notifications.clear(id);
 });
 
-// Work items (lib/work-run.js): this page alone starts the to-dos that wait, whenever a to-do, a run or an agent changes.
-const runPump = () => pump().catch(e => console.error('The to-do queue failed', e));
+// Work items (lib/work-run.js): this page alone sends the chat messages that wait, whenever a card, a run or an agent changes.
+const runPump = () => pump().catch(e => console.error('The chat queue failed', e));
 chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && [...PUMP_KEYS, CHATS_KEY, OLD_KEY].some(k => ch[k])) runPump(); });
 chrome.tabGroups.onUpdated.addListener(g => { groupRenamed(g).catch(e => console.error('Renaming a work item failed', e)).then(runPump); });
 chrome.tabGroups.onCreated.addListener(runPump);

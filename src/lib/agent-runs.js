@@ -61,8 +61,8 @@ export async function checkFolder(folder) { return ask({ type: 'agent-folder', f
 
 /**
  * Start a run. A task can have several at once (up to MAX_RUNNING in all). o: { agent, group, groupId, task, items, folder, model, effort, branch (the PR's), repo, prUrl }.
- * For a work item's to-do (work-run.js): prompt (the whole prompt; task stays the short words the card shows), todoId and itemId.
- * For a chat (chat-run.js): prompt, itemId, level (what it may do this time), chat: true, chatId and files (images, see chatPrompt).
+ * itemId: the work item (work-run.js itemFor) it belongs to, so it shows in the card's chat.
+ * For a chat (chat-run.js): prompt (the whole prompt; task stays the short words the card shows), level (what it may do this time), chat: true, chatId and files (images, see chatPrompt).
  * It works right in the folder; agents already working there are named in its instructions.
  * Returns the stored run. Throws AgentError with a plain message.
  */
@@ -83,7 +83,7 @@ export async function startRun(o) {
   } }, 240000);
   const rec = mergeState({
     id, agentId: a.id, name: a.name, color: a.color, level: o.level || a.level, group: o.group, groupId: o.groupId ?? null, task: String(o.task).trim(), folder: o.folder,
-    model: o.model || a.model, effort, minutes: a.minutes, usd: a.usd, prUrl: o.prUrl || '', ...(o.todoId ? { todoId: o.todoId } : {}), ...(o.itemId ? { itemId: o.itemId } : {}), ...(o.chat ? { chat: true, talk: true, chatId: o.chatId || '' } : {}), created: Date.now(), seen: false,
+    model: o.model || a.model, effort, minutes: a.minutes, usd: a.usd, prUrl: o.prUrl || '', ...(o.itemId ? { itemId: o.itemId } : {}), ...(o.chat ? { chat: true, talk: true, chatId: o.chatId || '' } : {}), created: Date.now(), seen: false,
   }, reply.run);
   await edit(list => [rec, ...list.filter(r => r.id !== id)]);
   if (o.repo && o.folder) {
@@ -185,4 +185,6 @@ export const renameRuns = (from, to) => edit(list => list.map(r => (r.group === 
 
 /** Mark runs resolved: their card stops telling about them. on = false takes it back. */
 export const resolveRuns = (ids, on = true) => edit(list => list.map(r => (!ids.includes(r.id) || (on && LIVE.has(r.status)) ? r : { ...r, seen: true, resolvedAt: on ? Math.max(Date.now(), r.endedAt || 0) : 0 })));
+/** Runs that belonged to a card's to-dos now belong to the card: [{ runId, itemId, resolved }]. */
+export const adoptRuns = links => edit(list => list.map(r => { const l = links.find(x => x.runId === r.id); return l ? { ...r, itemId: r.itemId || l.itemId, ...(l.resolved && !LIVE.has(r.status) ? { seen: true, resolvedAt: Math.max(Date.now(), r.endedAt || 0) } : {}) } : r; }));
 export const markSeen = id => edit(list => list.map(r => (r.id === id ? { ...r, seen: true } : r)));

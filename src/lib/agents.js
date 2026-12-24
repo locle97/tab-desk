@@ -90,12 +90,12 @@ export function cleanAgents(raw) {
 
 const lineOf = name => new RegExp(`^[ \\t>*_-]*${name}:?[*_]*:?[ \\t]*(.+)$`, 'im');
 const NOTE_RE = lineOf('NOTE FOR THE TEAM'), NOT_DONE_RE = lineOf('NOT DONE');
-/** What a finished run's last message says: { summary, note (for teammates), notDone (why it isn't finished, or '') }. */
+/** What a finished run's last message says: { summary, notDone (why it isn't finished, or '') }. */
 export function finishOf(text) {
   const t = withoutFacts(text);
   const pick = re => (re.exec(t)?.[1] || '').replace(/[*_]+$/, '').trim();
   const summary = t.replace(/^\s*ASK NEXT:.*$/gim, '').replace(NOTE_RE, '').replace(NOT_DONE_RE, '').replace(/\n{3,}/g, '\n\n').trim();
-  return { summary, note: pick(NOTE_RE) || summary.replace(/\s+/g, ' ').slice(0, 400), notDone: pick(NOT_DONE_RE) };
+  return { summary, notDone: pick(NOT_DONE_RE) };
 }
 
 /**
@@ -257,7 +257,8 @@ export function doingDetail(run) {
   if (!s) return '';
   const text = String(s.text || '').replace(/^(?:Read|Edited|Wrote|Ran|Opened|Searched for|Looked for files|Searched the web for|Asked a helper agent:|Working on:|Used) /, '');
   const tool = /^mcp__.+?__(.+)$/.exec(text)?.[1];
-  return tool ? tool.replace(/[_-]+/g, ' ') : text;
+  // “Editing retry.ts” already says the file.
+  return tool ? tool.replace(/[_-]+/g, ' ') : doingOf(run).endsWith(` ${text}`) ? '' : text;
 }
 
 const lower = s => s[0].toLowerCase() + s.slice(1);
