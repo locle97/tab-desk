@@ -1381,7 +1381,7 @@ body.panel .b-dhead { padding: 10px 8px 4px 14px; } body.panel .b-views { paddin
 .ch-mode { flex: none; }
 .ch-mode.on { background: color-mix(in srgb, var(--g-orange) 14%, var(--surface)); color: color-mix(in srgb, var(--g-orange) 65%, var(--ink)); }
 .ch-send { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 10px; background: var(--primary); color: var(--primary-ink); }
-.ch-field:has(textarea:placeholder-shown) .ch-send:not(.stop) { background: var(--faint); }
+.ch-field:not(.has):has(textarea:placeholder-shown) .ch-send:not(.stop) { background: var(--faint); }
 .ch-send.stop { background: var(--surface-2); color: var(--ink); }
 .ch-menu { position: absolute; z-index: 3; left: 20px; right: 20px; bottom: calc(100% + 6px); max-width: 420px; max-height: min(420px, 55vh); overflow-y: auto; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
 .ch-menu button { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
@@ -1390,6 +1390,46 @@ body.panel .b-dhead { padding: 10px 8px 4px 14px; } body.panel .b-views { paddin
 .ch-menu button > span:last-child { min-width: 0; display: grid; }
 .ch-menu b { font-weight: 600; } .ch-menu i { margin-left: 4px; font-style: normal; font-weight: 400; font-size: 12px; color: var(--muted); }
 .ch-menu b + span { font-size: 12.5px; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.ch-links { flex: none; display: inline-flex; align-items: center; gap: 14px; }
+.ch-links .link { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; font-size: 13px; color: var(--muted); text-decoration: none; white-space: nowrap; }
+.ch-links .link:hover { color: var(--ink); text-decoration: underline; }
+.ch-links svg { width: 15px; height: 15px; }
+.ch-old { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--surface-2); font-size: 13.5px; line-height: 1.5; }
+.ch-got { margin-top: -8px; font-size: 13px; color: var(--muted); }
+.ch-got .link { margin-left: 6px; font-size: 13px; }
+.ch-got ul { margin: 8px 0 0; padding: 11px 14px 11px 30px; border: 1px solid var(--line); border-radius: 10px; line-height: 1.7; color: var(--ink); }
+.ch-you .ch-pic { display: block; max-width: 260px; }
+.ch-you .ch-pic img { display: block; max-width: 100%; height: auto; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.ch-you .ch-under a { color: inherit; }
+.ch-you .ch-under q { display: block; margin-top: 2px; font-style: italic; overflow-wrap: anywhere; }
+.ch-about { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; padding: 6px 6px 6px 10px; border-radius: 8px; background: var(--surface-2); font-size: 13px; }
+.ch-about svg { flex: none; color: var(--muted); }
+.ch-about > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-x { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
+.ch-x svg { width: 13px; height: 13px; }
+.ch-thumbs { display: flex; flex-wrap: wrap; gap: 12px; margin: 4px 0 11px; }
+.ch-thumbs .ch-pic { position: relative; }
+.ch-thumbs img { display: block; height: 66px; min-width: 40px; max-width: 140px; object-fit: cover; border: 1px solid var(--line); border-radius: 8px; }
+.ch-thumbs .ch-x { position: absolute; top: -9px; right: -9px; border: 2px solid var(--surface); border-radius: 50%; background: var(--ink); color: var(--surface); }
+.ch-add { flex: none; position: relative; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--muted); cursor: pointer; }
+.ch-add:hover { background: var(--surface-2); color: var(--ink); }
+.ch-add:focus-within { outline: 2px solid var(--focus); }
+.ch-add input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 0; }
+.ch-keys { margin: 7px 2px 0; font-size: 12.5px; color: var(--muted); }
+.ch-hist { padding: 16px 20px 0; gap: 8px; }
+.ch-find { flex: none; display: flex; align-items: center; gap: 9px; height: 40px; padding: 0 12px; border: 1px solid var(--faint); border-radius: 10px; color: var(--muted); }
+.ch-find:focus-within { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+.ch-find input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; font-size: 14.5px; }
+.ch-list { flex: 1; min-height: 0; overflow-y: auto; }
+.ch-list > .ch-aside { margin-top: 14px; }
+.ch-line { display: flex; align-items: flex-start; gap: 10px; border-bottom: 1px solid var(--line); }
+.ch-line > button:first-child { flex: 1; min-width: 0; display: grid; gap: 3px; padding: 13px 2px; border: 0; background: none; font-size: 13px; line-height: 1.45; text-align: left; color: var(--muted); overflow-wrap: anywhere; }
+.ch-line > button:first-child:hover b { text-decoration: underline; }
+.ch-line b { font-size: 14.5px; font-weight: 600; color: var(--ink); }
+.ch-line em { font-style: normal; color: var(--g-purple); }
+.ch-line > .link, .ch-open-now { flex: none; padding: 14px 0; font-size: 13px; color: var(--muted); }
+.b-detail.full .ch-hist > * { width: 100%; max-width: 720px; margin-inline: auto; }
+body.panel .ch-hist { padding: 12px 14px 0; }
 body.panel .ch-in { padding-inline: 14px; } body.panel .ch-compose { padding: 0 12px 12px; } body.panel .ch-menu { left: 12px; right: 12px; }
 .wk-chat { flex: none; font-size: 12.5px; }
 .wk-body:has(> .wk-chat) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
@@ -1426,4 +1466,4 @@ body.panel .ch-in { padding-inline: 14px; } body.panel .ch-compose { padding: 0 
 .ch-tools .link[aria-expanded] { display: inline-flex; align-items: center; gap: 6px; }
 .ch-tools .link[aria-expanded]::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
 .ch-tools .link[aria-expanded="true"]::after { transform: rotate(45deg) translate(-1px, -1px); }
-.b-detail:not(.full):not(.v-chat) .b-views > .link { display: none; }
+.b-detail:not(.full):not(.v-chat) .b-views > .ch-links { display: none; }

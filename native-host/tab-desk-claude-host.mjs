@@ -14,7 +14,7 @@
 //            { id, type: 'gh', kind: 'workflow', repo, file: 'ci.yml', branch? }  (a workflow's latest run, read like a run)
 //            { id, type: 'agent-start', run }  (start an agent: a long Claude Code session with tools, in the background)
 //            { id, type: 'agent-status', ids }  { id, type: 'agent-reply', id, text }  { id, type: 'agent-stop', run }
-//            { id, type: 'agent-say', run, msg: { id, text, level } }  (a chat message: given to the agent while it works, or continues it)
+//            { id, type: 'agent-say', run, msg: { id, text, level, files } }  (a chat message: given to the agent while it works, or continues it)
 //            { id, type: 'agent-remove', run }  { id, type: 'agent-folder', folder }   (see "Agents" below)
 // Responses: { id, ok: true, version, claude: { path, version }, gh: { path, version } | null }  (ping)
 //            { id, ok: true, data }                                        (gh: what `gh … --json` printed, trimmed)
@@ -33,7 +33,7 @@ import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.7.0';
+export const VERSION = '1.8.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -373,6 +373,7 @@ export async function handle(msg) {
 //   run.json     what was asked (folder, model, effort, level, limits, session id)
 //   system.txt   the agent's instructions, plus where it works (appended to Claude Code's own prompt)
 //   prompt.txt   the task
+//   files/       what came with the messages: pasted images, and a long chat as chat.md (see saveFiles)
 //   inbox/       messages the person sent since, one file each. The runner gives them to the working session
 //                (Claude Code reads one after its current step), or continues the session with them once it ended
 //   events.jsonl Claude Code's stream, as it printed it
@@ -650,6 +651,30 @@ function writeRun(dir, rec) {
   if (rec.system !== undefined) writeFileSync(join(dir, 'system.txt'), `${rec.system}\n${whereText(rec)}\n`, 'utf8');
 }
 
+const FILE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,60}\.(png|jpg|gif|webp|md)$/;
+const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
+const MAX_FILES = 20, MAX_FILE = 8 * 1024 * 1024;
+/**
+ * Save the files that came with a message in the run's files/ folder, so the agent can open them.
+ * files: [{ name, data (base64) | text, show }]. "tabdesk-file:<name>" in the text becomes the file's path.
+ * Returns { text, images }: the names of the images to show the model with the message itself.
+ */
+export function saveFiles(dir, text, files) {
+  const images = [];
+  const list = (Array.isArray(files) ? files : []).filter(f => FILE_RE.test(String(f?.name || ''))).slice(0, MAX_FILES);
+  const box = join(dir, 'files');
+  if (list.length) mkdirSync(box, { recursive: true });
+  for (const f of list) {
+    const isText = f.name.endsWith('.md');
+    const body = isText ? Buffer.from(String(f.text || ''), 'utf8') : Buffer.from(String(f.data || ''), 'base64');
+    if (!body.length || body.length > MAX_FILE) continue;
+    writeFileSync(join(box, f.name), body);
+    if (f.show && !isText) images.push(f.name);
+    text = text.replaceAll(`tabdesk-file:${f.name}`, join(box, f.name));
+  }
+  return { text, images };
+}
+
 /** Messages waiting in a run's inbox, oldest first, taken out of it. */
 function takeInbox(dir) {
   const box = join(dir, 'inbox');
@@ -686,7 +711,9 @@ export async function agentStart(r) {
   const effort = EFFORTS.includes(r.effort) ? r.effort : DEFAULT_EFFORT;
   const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now(), system: String(r.system || ''), others };
   writeRun(dir, rec);
-  writeFileSync(join(dir, 'prompt.txt'), task, 'utf8');
+  const first = saveFiles(dir, task, r.files);
+  writeFileSync(join(dir, 'prompt.txt'), first.text, 'utf8');
+  if (first.images.length) writeJson(join(dir, 'prompt-images.json'), first.images);
   const st = agentState(rec, { model });
   writeJson(join(dir, 'state.json'), st);
   const pid = spawnRunner(dir);
@@ -706,7 +733,7 @@ let said = 0;
 /**
  * Something the person says to an agent. msg: { id, text, level }. A working agent gets it after its current
  * step; otherwise its session continues with it. level: what it may do from now on (only when it isn't working).
- * others: the agents working in the folder now.
+ * others: the agents working in the folder now. files: images and longer texts that go with it (saveFiles).
  */
 export async function agentSay(id, msg) {
   const t = String(msg?.text || '').trim();
@@ -722,7 +749,7 @@ export async function agentSay(id, msg) {
   if (LIVE.has(st.status) && level !== rec.level) return { ok: false, code: 'busy', message: 'What an agent may do can only change between two answers. Wait for this one.' };
   const file = join(dir, 'inbox', `${Date.now()}-${String(said++).padStart(4, '0')}-${process.pid}.json`);
   mkdirSync(join(dir, 'inbox'), { recursive: true });
-  writeJson(file, { id: String(msg.id || '').slice(0, 60), text: t });
+  writeJson(file, { id: String(msg.id || '').slice(0, 60), ...saveFiles(dir, t, msg.files) });
   // The runner takes it within a moment. When the run ends right now instead, its session is continued below.
   for (const end = Date.now() + 3000; LIVE.has(st.status) && existsSync(file) && Date.now() < end;) { await new Promise(r => setTimeout(r, 100)); st = readState(id) || st; }
   if (LIVE.has(st.status) || !existsSync(file)) return { ok: true, run: readState(id) || st, joined: true };
@@ -774,7 +801,7 @@ export async function agentRemove(id) {
     if (w.code !== 0) kept = rec.worktree;
   }
   try {
-    if (kept) { for (const f of ['run.json', 'system.txt', 'prompt.txt', 'events.jsonl', 'state.json', 'stop', 'runner.log']) rmSync(join(dir, f), { force: true }); }
+    if (kept) { for (const f of ['run.json', 'system.txt', 'prompt.txt', 'events.jsonl', 'state.json', 'stop', 'runner.log', 'prompt-images.json', 'files']) rmSync(join(dir, f), { recursive: true, force: true }); }
     else rmSync(dir, { recursive: true, force: true });
   } catch {}
   return { ok: true, kept, branch: rec?.branch || '' };
@@ -789,7 +816,17 @@ function spawnStreaming(cmd, args, { cwd }) {
   child.stdin.on('error', () => {});
   return child;
 }
-const userLine = text => `${JSON.stringify({ type: 'user', message: { role: 'user', content: text } })}\n`;
+/** A message for claude's input: its words, and the images the person pasted with it. */
+function userLine(dir, { text, images = [] }) {
+  const shown = images.flatMap(name => {
+    try { return [{ type: 'image', source: { type: 'base64', media_type: IMAGE_TYPES[name.split('.').pop()], data: readFileSync(join(dir, 'files', name)).toString('base64') } }]; } catch { return []; }
+  });
+  return `${JSON.stringify({ type: 'user', message: { role: 'user', content: shown.length ? [{ type: 'text', text }, ...shown] : text } })}\n`;
+}
+/** Is this one of our messages, repeated by Claude Code when it reads it? (A tool's result is a "user" event too.) */
+const isOurs = ev => ev.type === 'user' && (typeof ev.message?.content === 'string' || (Array.isArray(ev.message?.content) && !ev.parent_tool_use_id && ev.isReplay === true && !ev.message.content.some(c => c?.type === 'tool_result')));
+/** An event for events.jsonl, without the bytes of its images (they are in files/). */
+const lean = line => line.replace(/"data":"[A-Za-z0-9+\/=]{1000,}"/g, '"data":""');
 function killTree(child, sig = 'SIGTERM') {
   if (!child?.pid) return;
   try { if (!WIN) process.kill(-child.pid, sig); else child.kill(sig); } catch { try { child.kill(sig); } catch {} }
@@ -833,8 +870,8 @@ export async function runAgent(dir, { reply = false } = {}) {
     st = { ...st, claudePid: child.pid || 0 };
     const waiting = []; // messages it was given and hasn't read yet, in order
     let open = true;
-    const give = m => { waiting.push(m.id); child.stdin.write(userLine(m.text)); };
-    give({ id: '', text: first });
+    const give = m => { waiting.push(m.id); child.stdin.write(userLine(dir, m)); };
+    give({ id: '', ...first });
     if (stopped) killTree(child);
     const limit = setTimeout(() => stop(`It reached its ${rec.minutes} min limit and was stopped.`), rec.minutes * 60000);
     limit.unref();
@@ -845,7 +882,7 @@ export async function runAgent(dir, { reply = false } = {}) {
     }, 300);
     const onEvent = ev => {
       // Claude Code repeats each of our messages at the moment it reads it.
-      if (ev.type === 'user' && typeof ev.message?.content === 'string' && waiting.length) { taken([waiting.shift()]); st = { ...st, updatedAt: Date.now() }; save(true); }
+      if (isOurs(ev) && waiting.length) { taken([waiting.shift()]); st = { ...st, updatedAt: Date.now() }; save(true); }
       st = foldEvent(st, ev);
       // It answered. Close its input: it still reads what it was given, then ends. Later messages continue the session.
       if (ev.type === 'result' && open) { open = false; child.stdin.end(); }
@@ -854,13 +891,13 @@ export async function runAgent(dir, { reply = false } = {}) {
     let buf = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', text => {
-      try { appendFileSync(events, text); } catch {}
       buf += text;
       let nl;
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
         if (!line) continue;
+        try { appendFileSync(events, `${lean(line)}\n`); } catch {}
         let ev = null;
         try { ev = JSON.parse(line); } catch { continue; }
         onEvent(ev);
@@ -868,16 +905,16 @@ export async function runAgent(dir, { reply = false } = {}) {
     });
     child.stderr.on('data', d => { if (err.length < 64 * 1024) err += d; });
     code = await new Promise(res => { child.on('close', c => res(c)); child.on('error', e => { err += String(e.message || e); res(-1); }); });
-    if (buf.trim()) { try { onEvent(JSON.parse(buf.trim())); } catch {} }
+    if (buf.trim()) { try { appendFileSync(events, `${lean(buf.trim())}\n`); } catch {} try { onEvent(JSON.parse(buf.trim())); } catch {} }
     clearTimeout(limit); clearInterval(poll);
     taken(waiting);
   };
 
   const inbox = () => takeInbox(dir);
-  let next = reply ? inbox() : [{ id: '', text: readFileSync(join(dir, 'prompt.txt'), 'utf8') }];
+  let next = reply ? inbox() : [{ id: '', text: readFileSync(join(dir, 'prompt.txt'), 'utf8'), images: readJson(join(dir, 'prompt-images.json')) || [] }];
   for (let resume = reply; next.length; resume = true) {
     taken(next.map(m => m.id));
-    try { await session(next.map(m => m.text).join('\n\n'), resume); } catch (e) { code = -1; err += ` ${e.message || e}`; }
+    try { await session({ text: next.map(m => m.text).join('\n\n'), images: next.flatMap(m => m.images || []) }, resume); } catch (e) { code = -1; err += ` ${e.message || e}`; }
     if (!stopped && existsSync(join(dir, 'stop'))) stopped = 'Stopped by you.';
     // Messages that came in too late for that process: go on with them.
     next = !stopped && st.final && !st.final.isError ? inbox() : [];

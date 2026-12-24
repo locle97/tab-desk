@@ -169,6 +169,8 @@ try {
   all = await runs();
   const inv = all.find(r => r.name === 'Investigator');
   assert.match(readFileSync(join(agentsDir, inv.id, 'prompt.txt'), 'utf8'), /please ask me something[\s\S]*Webhook retries[\s\S]*acme\/payments[\s\S]*# Said in this chat so far[\s\S]*Assistant: [\s\S]*real bug/);
+  await page.click('.ch-got [data-act=ch-got]');
+  await page.waitForSelector('.ch-got li:has-text("earlier messages, word for word")');
   await shot('question');
   await page.waitForFunction(() => !document.querySelector('.b-row.cs-run'));
   assert.equal(await page.locator('.b-row.cs-ask').count(), 1);
@@ -178,7 +180,7 @@ try {
   await ask('@Assistant thanks, sum up');
   await page.waitForSelector('.ch-now');
   await idle(8);
-  assert.match(readFileSync(join(agentsDir, all.find(r => r.name === 'Assistant').id, 'events.jsonl'), 'utf8'), /# Said in this chat since your last answer[\s\S]*Investigator/);
+  assert.match(readFileSync(join(agentsDir, all.find(r => r.name === 'Assistant').id, 'events.jsonl'), 'utf8'), /# Said in this chat that you haven’t seen[\s\S]*Investigator/);
   step('@ brings in another agent, each knows what the others said, and a question is answered in the chat');
 
   await ask('sleep');
@@ -208,12 +210,79 @@ try {
   await page.waitForFunction(() => !document.querySelector('.b-detail.full'));
   step('stop, a to-do taken to the chat, an agent’s to-do shown in the chat, and the full page');
 
-  await page.click('[data-act=ch-new]');
+  /* New lines and images. */
+  const field = page.locator('.ch-field textarea');
+  await field.fill('');
+  await field.pressSequentially('look at');
+  await page.keyboard.press('Alt+Enter');
+  await page.keyboard.type('this');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('too');
+  assert.equal(await field.inputValue(), 'look at\nthis\ntoo');
+  const paste = (text = '') => field.evaluate(async (el, text) => {
+    const c = new OffscreenCanvas(2400, 1200), g = c.getContext('2d');
+    g.fillStyle = '#e8edf4'; g.fillRect(0, 0, 2400, 1200); g.fillStyle = '#b3261e'; g.font = 'bold 260px sans-serif'; g.fillText('Total 80.00', 300, 700);
+    const d = new DataTransfer();
+    d.items.add(new File([await c.convertToBlob()], 'x.png', { type: 'image/png' }));
+    if (text) d.setData('text/plain', text);
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
+  }, text);
+  await paste('A1\tB1');
+  await paste(); await page.waitForSelector('.ch-thumbs img[src^=blob]');
+  await paste(); await page.waitForFunction(() => document.querySelectorAll('.ch-thumbs img').length === 2);
+  await page.click('.ch-thumbs [data-act=ch-no-pic] >> nth=0');
+  await page.waitForFunction(() => document.querySelectorAll('.ch-thumbs img').length === 1);
+  assert.equal(await field.inputValue(), 'look at\nthis\ntoo');
+  await shot('image');
+  let count = await page.locator('.ch-msg').count();
+  await page.keyboard.press('Enter');
+  await idle(count + 1);
+  await page.waitForFunction(() => { const i = [...document.querySelectorAll('.ch-you .ch-pic img')].at(-1); return i?.complete && i.naturalWidth === 2000; });
+  assert.match(await page.textContent('.ch-msg:last-child .md'), /look at \(1 image: image\/png\)/);
+  assert.equal(await page.locator('.ch-thumbs').count(), 0);
+  assert.ok(await page.locator('.ch-log').evaluate(n => n.scrollHeight - n.scrollTop - n.clientHeight) < 4, 'the chat stays at its end');
+  await shot('image-sent');
+  step('Alt+Enter makes a new line, and a pasted image reaches the agent');
+
+  /* History. */
+  const before = (await chat()).length;
+  await page.click('.b-views [data-act=ch-new]');
   await page.waitForSelector('.ch-empty');
   await page.reload();
   await row('Webhook retries').locator('.b-name').click();
   await page.waitForSelector('.ch-empty');
-  step('a new chat starts empty, also after a reload');
+  await ask('sleep on a second topic');
+  await page.waitForSelector('.ch-now');
+  await page.click('.b-views [data-act=ch-history]');
+  await page.waitForFunction(() => document.querySelectorAll('.ch-line').length === 2 && document.querySelector('.ch-line em'));
+  await shot('history');
+  if (SHOTS) { await page.emulateMedia({ colorScheme: 'dark' }); await shot('history-dark'); await page.emulateMedia({ colorScheme: 'light' }); }
+  await page.keyboard.type('pricing disc');
+  await page.waitForFunction(() => document.querySelectorAll('.ch-line').length === 1);
+  await shot('history-search');
+  await page.click('.ch-line [data-act=ch-open]');
+  await page.waitForSelector('.md table');
+  assert.equal(await page.locator('.ch-now').count(), 0, 'the other chat’s agent works on there');
+  assert.equal((await chat()).length, before);
+  await shot('history-opened');
+  count = await page.locator('.ch-msg').count();
+  await ask('@Assistant one more thing');
+  await idle(count + 1);
+  const talks = (await runs()).filter(r => r.name === 'Assistant');
+  assert.equal(talks.length, 2, 'the old chat went on in its own session');
+  await page.click('.b-views [data-act=ch-history]');
+  await page.click('.ch-line:has(em) [data-act=ch-open]');
+  await page.click('.ch-send.stop');
+  await page.waitForSelector('.ch-box:has-text("Stopped by you")', { timeout: 20000 });
+  await page.click('.b-views [data-act=ch-history]');
+  await page.click('.ch-line [data-act=ch-del]');
+  await page.waitForFunction(() => document.querySelectorAll('.ch-line').length === 1);
+  await page.click('.toast [data-undo]');
+  await page.waitForFunction(() => document.querySelectorAll('.ch-line').length === 2);
+  await page.click('.b-views [data-act=ch-history]');
+  await page.click('.b-views [data-act=ch-new]');
+  await page.waitForSelector('.ch-empty');
+  step('New chat keeps the old one; History finds it, opens it and goes on in the same session');
 
   const panel = await ctx.newPage();
   panel.on('pageerror', e => errors.push(e.message));
@@ -227,6 +296,29 @@ try {
   if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'panel.png') });
   assert.equal(await panel.evaluate(() => { const n = document.querySelector('.b-detail'); return n.scrollWidth <= n.clientWidth && document.querySelector('.ch-in').scrollWidth <= document.querySelector('.ch-in').clientWidth; }), true);
   step('the side panel has the same chat, and nothing sticks out');
+
+  /* "Chat about this page", on a tab without a group. The menu itself and opening the panel need a real click. */
+  const cart = await ctx.newPage();
+  await cart.goto('https://github.com/acme/shop/issues/12');
+  const bg = ctx.serviceWorkers()[0];
+  await bg.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'https://github.com/acme/shop/issues/12' });
+    chrome.contextMenus.onClicked.dispatch({ menuItemId: 'chat:words', selectionText: 'the total is wrong', pageUrl: tab.url }, tab);
+  });
+  await panel.bringToFront();
+  await panel.waitForSelector('.ch-about:has-text("the total is wrong")');
+  await panel.waitForTimeout(300);
+  if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'page.png') });
+  await panel.fill('.ch-field textarea', 'Is it?');
+  await panel.keyboard.press('Enter');
+  await panel.waitForSelector('[data-chf]');
+  await panel.fill('[data-chf]', repo);
+  await panel.keyboard.press('Enter');
+  await panel.waitForSelector('.ch-you .ch-under:has-text("the total is wrong")');
+  await panel.waitForSelector('.ch-msg .md', { timeout: 40000 });
+  const asked = (await runs()).find(r => r.task === 'Is it?');
+  assert.match(readFileSync(join(agentsDir, asked.id, 'prompt.txt'), 'utf8'), /^Is it\?\n\n# The page I mean\n.*issues\/12\nThe words I marked there:\n> the total is wrong/);
+  step('"Chat about" a page opens its card’s chat with the page and the marked words in it');
 
   assert.deepEqual(errors, []);
   step('no page errors');

@@ -47,13 +47,22 @@ async function ask(msg, timeout = 60000) {
 
 export async function ensureAlarm() { await chrome.alarms.create(ALARM, { delayInMinutes: 0.1, periodInMinutes: 0.5 }); }
 
+let filesOk = false;
+/** Images and long chats go to agents as files, which the helper takes since 1.8.0. Throws when it's older. */
+export async function needFiles() {
+  if (filesOk) return;
+  const { version = '' } = await ask({ type: 'ping' }, 40000), [major, minor] = version.split('.').map(Number);
+  if (!(major > 1 || (major === 1 && minor >= 8))) throw new AgentError('This needs helper 1.8.0. Run its install script again (Settings › General › Cloud › Claude Code › Install the helper), then try again.', 'host');
+  filesOk = true;
+}
+
 /** Is this folder there, and which repo is it? { exists, path, git, repo, branch, message }. */
 export async function checkFolder(folder) { return ask({ type: 'agent-folder', folder }, 30000); }
 
 /**
  * Start a run. A task can have several at once (up to MAX_RUNNING in all). o: { agent, group, groupId, task, items, folder, model, effort, branch (the PR's), repo, prUrl }.
  * For a work item's to-do (work-run.js): prompt (the whole prompt; task stays the short words the card shows), todoId and itemId.
- * For a chat (chat-run.js): prompt, itemId, level (what it may do this time) and chat: true.
+ * For a chat (chat-run.js): prompt, itemId, level (what it may do this time), chat: true, chatId and files (images, see chatPrompt).
  * It works right in the folder; agents already working there are named in its instructions.
  * Returns the stored run. Throws AgentError with a plain message.
  */
@@ -70,11 +79,11 @@ export async function startRun(o) {
   const system = room => buildSystem(a, guide, { folder: o.folder, memory: memory[projectKey(o.folder)] || [], room });
   const reply = await ask({ type: 'agent-start', run: {
     id, folder: o.folder, model: o.model || a.model, effort, level: o.level || a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
-    system: system(HELPER_ROOM - system(0).length - task.length), task, minutes: a.minutes, usd: a.usd, name: a.name,
+    system: system(HELPER_ROOM - system(0).length - task.length), task, minutes: a.minutes, usd: a.usd, name: a.name, ...(o.files?.length ? { files: o.files } : {}),
   } }, 240000);
   const rec = mergeState({
     id, agentId: a.id, name: a.name, color: a.color, level: o.level || a.level, group: o.group, groupId: o.groupId ?? null, task: String(o.task).trim(), folder: o.folder,
-    model: o.model || a.model, effort, minutes: a.minutes, usd: a.usd, prUrl: o.prUrl || '', ...(o.todoId ? { todoId: o.todoId } : {}), ...(o.itemId ? { itemId: o.itemId } : {}), ...(o.chat ? { chat: true, talk: true } : {}), created: Date.now(), seen: false,
+    model: o.model || a.model, effort, minutes: a.minutes, usd: a.usd, prUrl: o.prUrl || '', ...(o.todoId ? { todoId: o.todoId } : {}), ...(o.itemId ? { itemId: o.itemId } : {}), ...(o.chat ? { chat: true, talk: true, chatId: o.chatId || '' } : {}), created: Date.now(), seen: false,
   }, reply.run);
   await edit(list => [rec, ...list.filter(r => r.id !== id)]);
   if (o.repo && o.folder) {
@@ -143,12 +152,12 @@ export async function replyRun(id, text) {
 
 /**
  * Say something to a run from the chat: a working agent reads it after its current step, otherwise its session continues.
- * o: { msgId, text, level }. Returns { joined } when it joined the answer it's working on.
+ * o: { msgId, text, level, files }. Returns { joined } when it joined the answer it's working on.
  */
-export async function sayRun(id, { msgId = '', text, level = '' }) {
+export async function sayRun(id, { msgId = '', text, level = '', files = [] }) {
   const list = await listRuns(), run = list.find(r => r.id === id);
   const others = folderBusy(list, run?.folder).filter(r => r.id !== id).map(r => r.name);
-  const reply = await ask({ type: 'agent-say', run: id, msg: { id: msgId, text, level, others } }, 60000);
+  const reply = await ask({ type: 'agent-say', run: id, msg: { id: msgId, text, level, others, ...(files.length ? { files } : {}) } }, 60000);
   await edit(cur => cur.map(r => (r.id === id ? mergeState({ ...r, talk: true, seen: false, question: '', error: '' }, reply.run) : r)));
   await ensureAlarm();
   return { joined: !!reply.joined };

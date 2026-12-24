@@ -5,6 +5,7 @@ import {
 } from './lib/model.js';
 import * as A from './lib/actions.js';
 import { listWorkspaces, onWorkspacesChanged } from './lib/workspaces.js';
+import { CHAT_OPEN_KEY } from './lib/chat.js';
 import { initSettings, openSettings } from './settings-ui.js';
 import * as B from './board-ui.js';
 import * as PRUI from './pr-ui.js';
@@ -1187,8 +1188,24 @@ async function start() {
   setView((!PANEL && viewFromHash(hash)) || { kind: 'dashboard' });
   if (hash === 'palette') openPalette();
   watchFromHash(hash);
+  if (PANEL) chatFromMenu((await chrome.storage.session.get(CHAT_OPEN_KEY))[CHAT_OPEN_KEY]).catch(e => console.error(e));
 }
 start();
+
+/* "Chat about this page" (lib/chat-menu.js): the side panel of that window opens the card's chat, with the page put in it. */
+async function chatFromMenu(ask) {
+  if (!PANEL || !ask || ask.windowId !== selfWindowId || Date.now() - ask.at > 30000) return;
+  await chrome.storage.session.remove(CHAT_OPEN_KEY);
+  if (!boardMode()) { dash.view = 'board'; saveDash(); }
+  // The tab's group may be brand new: wait until this page knows it.
+  for (let i = 0; i < 20; i++) {
+    await refresh();
+    if (B.openChatAbout(ask.groupId, ask.about)) return;
+    await new Promise(r => setTimeout(r, 150));
+  }
+  toast('That page’s card didn’t open. Click it on the board.');
+}
+if (PANEL) chrome.storage.session.onChanged.addListener(ch => { if (ch[CHAT_OPEN_KEY]?.newValue && selfWindowId != null) chatFromMenu(ch[CHAT_OPEN_KEY].newValue).catch(e => console.error(e)); });
 
 /** "More options…" from the page's right-click menu (#watch=<tab id>): the board's Watch sheet for that tab. */
 function watchFromHash(h = '') {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
+import { readdirSync, mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
@@ -240,4 +240,23 @@ test('a run can be stopped, a failed run says why, and bad requests are refused'
   assert.equal((await agentStart({ id: 'run0005', folder: repo, task: '' })).code, 'bad-request');
   assert.equal((await agentStart({ id: 'run0006', folder: repo, task: 'x', model: 'a b' })).code, 'model');
   assert.equal((await agentReply('run0003', '')).code, 'bad-request');
+});
+
+test('images and a long chat come along as files: shown to the model, or there to open', async () => {
+  const { root, repo } = makeRepo();
+  process.env.TABDESK_AGENTS_DIR = join(root, 'agents');
+  process.env.TABDESK_CLAUDE = fakeClaude();
+  const data = Buffer.from('x'.repeat(3000)).toString('base64'), dir = join(root, 'agents', 'pics0001');
+  await agentStart({ id: 'pics0001', folder: repo, level: 'read', task: 'look\ntabdesk-file:chat.md', minutes: 5, files: [{ name: 'a1.png', data, show: true }, { name: 'b2.jpg', data }, { name: 'chat.md', text: 'All of it' }, { name: '../evil.png', data }] });
+  let st = await until('pics0001', s => s.status === 'done');
+  assert.match(st.answers[0].text, /1 image: image\/png/);
+  assert.equal(readFileSync(join(dir, 'files', 'chat.md'), 'utf8'), 'All of it');
+  assert.ok(readFileSync(join(dir, 'prompt.txt'), 'utf8').includes(join(dir, 'files', 'chat.md')));
+  assert.deepEqual(readdirSync(join(dir, 'files')).sort(), ['a1.png', 'b2.jpg', 'chat.md']);
+  assert.ok(!readFileSync(join(dir, 'events.jsonl'), 'utf8').includes(data), 'the log stays small');
+  await agentSay('pics0001', { id: 'm2', text: 'slow and this?' });
+  await until('pics0001', s => s.status === 'running');
+  await agentSay('pics0001', { id: 'm3', text: 'and that', files: [{ name: 'c3.webp', data, show: true }] });
+  st = await until('pics0001', s => s.status === 'done' && s.taken.includes('m3'));
+  assert.match(st.answers.at(-1).text, /and that \(1 image: image\/webp\)/);
 });

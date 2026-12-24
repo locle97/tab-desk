@@ -335,9 +335,9 @@ function detail(r) {
     <header class="b-dhead"><h2><span class="b-gdot" style="background:var(--g-${esc(r.g.color)})"></span><span class="nm">${esc(r.name)}</span></h2>
       <div class="b-place" style="--lc:var(--g-${esc(color)})"><select id="bplace-${r.g.id}" data-bplace="${r.g.id}" aria-label="Stage"${r.stage === 'done' ? '' : ` title="In ${esc(s.label)} for ${ageLabel(now - r.since)}"`}>${[...LANES, 'done'].map(l => `<option value="${l}"${l === r.stage ? ' selected' : ''}>${esc(LANE_LABEL[l])}</option>`).join('')}</select></div>
       <span class="grow"></span>
-      ${ctx.PANEL ? '' : wide ? `${CH.newChatLink(r)}<button class="link" data-act="b-full" type="button">Back to the board</button>` : `<button class="icon-btn" data-act="b-full" type="button" title="Open as a full page" aria-label="Open as a full page">${GROW}</button>`}
+      ${ctx.PANEL ? '' : wide ? `${CH.chatLinks(r)}<button class="link" data-act="b-full" type="button">Back to the board</button>` : `<button class="icon-btn" data-act="b-full" type="button" title="Open as a full page" aria-label="Open as a full page">${GROW}</button>`}
       <button class="icon-btn" data-act="b-close" type="button" title="Close (Esc)" aria-label="Close">${CLOSE}</button></header>
-    <div class="b-views"><div role="tablist" aria-label="Parts of this card">${seg('chat', 'Chat')}${seg('todos', 'To-dos', open)}${seg('tabs', 'Tabs', tabs.length)}</div>${CH.newChatLink(r)}</div>
+    <div class="b-views"><div role="tablist" aria-label="Parts of this card">${seg('chat', 'Chat')}${seg('todos', 'To-dos', open)}${seg('tabs', 'Tabs', tabs.length)}</div>${CH.chatLinks(r)}</div>
     ${CH.chatHtml(r)}
     <div class="b-side"><div class="b-part p-todos">${WK.cardWork(r)}${AG.cardSection(r.name, new Set([...WK.toldRuns(r), ...CH.toldRuns(r)]))}</div>
       <div class="b-part p-tabs"><div class="b-label">Tabs</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}
@@ -451,6 +451,7 @@ export function openRunCard(runId) {
   if (!r) return false;
   AG.unfold(runId);
   views.set(r.g.id, 'chat');
+  CH.showRun(r, runId);
   if (openId !== r.g.id) toggleRow(r.g.id); else ctx.renderBoardIfShown();
   requestAnimationFrame(() => document.querySelector(`.ag-run[data-run="${runId}"]`)?.scrollIntoView({ block: 'nearest' }));
   return true;
@@ -668,6 +669,16 @@ export function openChat(r, text = '') {
   views.set(r.g.id, 'chat');
   selId = openId = r.g.id;
   CH.compose(r, text);
+}
+
+/** Open a card's chat with a page in it, to ask about. False when the group isn't here (yet). */
+export function openChatAbout(groupId, about) {
+  if (!rows.length || !rowOf(groupId)) rows = buildRows();
+  const r = rowOf(groupId);
+  if (!r) return false;
+  CH.attachPage(r, about);
+  openChat(r);
+  return true;
 }
 
 /** A click on a row (not its button) opens or closes its resume card. */

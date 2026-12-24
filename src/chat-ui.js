@@ -1,9 +1,11 @@
 // The chat on an open card: you and the card's agents. Messages, what an agent is doing now, its answers
-// (formatted: lib/markdown.js), and the composer: "@" picks an agent, "Look only" or "Can change files".
+// (formatted: lib/markdown.js), and the composer: "@" picks an agent, "Look only" or "Can change files", images you paste.
+// History lists the card's earlier chats.
 // Rules: lib/chat.js. Storage: lib/chat-run.js. The background page sends the messages.
 
-import { CHATS_KEY, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, starters, todoText } from './lib/chat.js';
+import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, findChats, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, starters, todoText } from './lib/chat.js';
 import * as CR from './lib/chat-run.js';
+import * as IM from './lib/images.js';
 import * as WR from './lib/work-run.js';
 import * as AR from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
@@ -16,34 +18,44 @@ import { prKey } from './lib/pr.js';
 
 let ctx = null;
 let chats = {};
+let older = {};                // item id → its earlier chats
 let prCache = {};
 const pickedAgent = new Map(); // group id → the agent you picked for the next message
 const pickedEdit = new Map();  // group id → may it change files, when you switched it
 const stepsOpen = new Set();   // answers (or runs that work) with their steps shown
 const waiting = new Map();     // group id → a message that waits for you to give a folder
 const answered = new Set();    // answers whose buttons you used or put away
+const listing = new Set();     // groups whose chat shows its History
+const added = new Map();       // group id → { images, about } that go with the next message
+const given = new Set();       // messages whose "See what it got" is open
 let menu = null;               // { gid, query, i, at } the open agent picker
 let toBottom = true;           // the next draw goes to the end of the chat
 
 const SVG = (d, w = 1.7) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const ICO = {
   send: SVG('<path d="M12 19V5M6 11l6-6 6 6"/>', 2.2), stop: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg>', down: SVG('<path d="m7 10 5 5 5-5"/>'),
+  clock: SVG('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'), find: SVG('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>'), x: SVG('<path d="m6 6 12 12M18 6 6 18"/>', 2.4),
+  img: SVG('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m5 17.5 5-4.5 3 2.5 3-3 4 4"/>'), page: SVG('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c3 3 3 14 0 17M12 3.5c-3 3-3 14 0 17"/>', 1.5),
   eye: SVG('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>'), pen: SVG('<path d="M4 20l1-4L16.5 4.5l3 3L8 19z"/>'),
 };
 
 export async function initChat(c) {
   ctx = c;
-  const got = await chrome.storage.local.get([CHATS_KEY, 'prBadges']);
-  chats = got[CHATS_KEY] || {}; prCache = got.prBadges || {};
+  const got = await chrome.storage.local.get([CHATS_KEY, OLD_KEY, 'prBadges']);
+  chats = got[CHATS_KEY] || {}; older = got[OLD_KEY] || {}; prCache = got.prBadges || {};
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local') return;
     if (ch.prBadges) prCache = ch.prBadges.newValue || {};
-    if (ch[CHATS_KEY]) { chats = ch[CHATS_KEY].newValue || {}; ctx.renderBoardIfShown(); }
+    if (ch[CHATS_KEY]) chats = ch[CHATS_KEY].newValue || {};
+    if (ch[OLD_KEY]) older = ch[OLD_KEY].newValue || {};
+    if (ch[CHATS_KEY] || ch[OLD_KEY]) ctx.renderBoardIfShown();
   });
   WK.fields.chat = { input: onInput, key: onKey };
   // You're marking text in an answer: the redraw waits until you let go of it.
   document.addEventListener('selectionchange', () => { if (held && !selecting()) { held = false; ctx.renderBoardIfShown(); } });
   document.addEventListener('pointerdown', e => { if (menu && !e.target.closest('.ch-menu, .ch-who')) { menu = null; document.querySelector('.ch-menu')?.remove(); } });
+  document.addEventListener('paste', onPaste);
+  document.addEventListener('change', e => { if (e.target.matches?.('[data-chpics]')) { const r = rowOfEl(e.target); if (r) addImages(r, [...e.target.files]); } });
   setInterval(watching, 5000);
 }
 
@@ -62,14 +74,23 @@ function chatOf(r) {
 }
 const contextOf = r => WR.contextOfTabs(r.g.tabs, prCache, ctx.titleOf);
 /** Runs the chat tells about; the card shows the others apart. */
-export const toldRuns = r => { const { item, chat } = chatOf(r); return runsOfChat(chat, item, AG.allRuns()).map(x => x.id); };
+export const toldRuns = r => { const { item, chat } = chatOf(r); return [chat, ...oldOf(item)].flatMap(c => runsOfChat(c, item, AG.allRuns())).map(x => x.id); };
+const oldOf = item => (item && older[item.id]) || [];
+/** Open the chat an agent answered in (a click on its notification). */
+export function showRun(r, runId) {
+  const { item } = chatOf(r), c = oldOf(item).find(x => runsOfChat(x, item, AG.allRuns()).some(y => y.id === runId));
+  listing.delete(r.g.id);
+  if (c) { toBottom = true; CR.openChat(item.id, c.id).catch(fail); }
+}
 
 /** Tell the background page which chat you have in front of you, so it doesn't notify you of what you're reading. */
 export function watching() {
   const el = document.hasFocus() && document.querySelector('.ch-log:not([hidden])');
   if (!el || !el.offsetParent) return;
   const r = ctx.rowsNow().find(x => x.g.id === +el.dataset.gid);
-  if (r) chrome.storage.session.set({ [AR.WATCHING_KEY]: { at: Date.now(), runs: toldRuns(r) } }).catch(() => {});
+  if (!r) return;
+  const { item, chat } = chatOf(r);
+  chrome.storage.session.set({ [AR.WATCHING_KEY]: { at: Date.now(), runs: runsOfChat(chat, item, AG.allRuns()).map(x => x.id) } }).catch(() => {});
 }
 
 const targetOf = (r, chat) => AG.agentList().find(a => a.id === pickedAgent.get(r.g.id)) || defaultAgent(chat, AG.agentList());
@@ -86,6 +107,7 @@ const stepList = steps => `<ol class="ch-steps">${steps.map(s => `<li class="${s
 export function chatHtml(r) {
   const esc = ctx.esc, id = r.g.id;
   const { item, chat } = chatOf(r);
+  if (listing.has(id)) return historyHtml(r, item, chat);
   const agents = AG.agentList(), runs = AG.allRuns();
   const mine = runsOfChat(chat, item, runs), live = mine.filter(x => LIVE.has(x.status));
   const c = contextOf(r), repo = WR.repoOf(c);
@@ -109,8 +131,24 @@ export function chatHtml(r) {
     <p class="s">${n ? `The agent gets this card’s ${n === 1 ? 'tab, and what you noted about it' : `${n} tabs, and what you noted about them`}.` : 'Open tabs in this group, and the agent gets them too.'}</p>
     ${starters(c, { failing: p => prCache[prKey(p.repo, p.number)]?.data?.ci?.state === 'fail' }).map(q => `<button type="button" data-act="ch-idea">${esc(q)}</button>`).join('')}</div>`;
   return `<section class="ch" data-gid="${id}" aria-label="Chat">
-    <div class="ch-log" data-gid="${id}" role="log" aria-live="polite" tabindex="-1"><div class="ch-in">${log.length ? log.join('') : empty}</div></div>
+    <div class="ch-log" data-gid="${id}" role="log" aria-live="polite" tabindex="-1"><div class="ch-in">${chat.reopened && log.length && last.at < chat.reopened ? `<p class="ch-old">This chat is from ${esc(dayOf(last.at))}. Write a message to go on with it: the agents know what was said.</p>` : ''}${log.length ? log.join('') : empty}</div></div>
     ${composer(r, { chat, item, agent, live })}
+  </section>`;
+}
+/** "today", "yesterday" or "18 December". */
+const dayOf = at => { const d = new Date(at), y = new Date(); if (d.toDateString() === y.toDateString()) return 'today'; y.setDate(y.getDate() - 1); return d.toDateString() === y.toDateString() ? 'yesterday' : d.toLocaleDateString([], { day: 'numeric', month: 'long', ...(d.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }); };
+const cap = s => s[0].toUpperCase() + s.slice(1);
+
+/** The card's chats, newest first, with a search. */
+function historyHtml(r, item, chat) {
+  const esc = ctx.esc, id = r.g.id, key = `chFind-${id}`, q = WK.draftOf(key);
+  const list = findChats([chat, ...oldOf(item)], q), runs = AG.allRuns();
+  return `<section class="ch ch-hist" data-gid="${id}" aria-label="History">
+    <div class="ch-find">${ICO.find}<input type="search" id="${key}" data-wk="chat" data-chq value="${esc(q)}" placeholder="Search this card’s chats" aria-label="Search this card’s chats" spellcheck="false" autocomplete="off"></div>
+    <div class="ch-list">${list.map(c => {
+    const l = chatLine(c, q), busy = runsOfChat(c, item, runs).filter(x => LIVE.has(x.status)).map(x => x.name), open = c === chat;
+    return `<div class="ch-line"><button type="button" data-act="ch-open" data-chat="${open ? '' : esc(l.id)}"><b>${esc(l.title)}</b>${l.snip ? `<span>${esc(l.snip)}</span>` : ''}<span>${esc(cap(dayOf(l.at)))}${l.who.length ? `, with ${esc(l.who.join(' and '))}` : ''}${busy.length ? `, <em>${esc(busy.join(' and '))} ${busy.length > 1 ? 'are' : 'is'} working</em>` : ''}</span></button>${open ? '<span class="ch-open-now">Open now</span>' : btn('del', 'Delete', { cls: 'link', data: ` data-chat="${esc(l.id)}"` })}</div>`;
+  }).join('') || `<p class="ch-aside">${q ? 'No chat on this card says that.' : 'No chats on this card yet.'}</p>`}</div>
   </section>`;
 }
 const SPIN = '<span class="ai-spin" aria-hidden="true"></span>';
@@ -119,7 +157,61 @@ function yours(m, under = '') {
   const esc = ctx.esc;
   if (m.todo) return `<div class="ch-task" data-msg="${esc(m.id)}"><span>To-do for ${esc(m.agentName)}</span> ${esc(plain(m.text) || 'Work on this card')}</div>`;
   const text = esc(m.text).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)]/g, u => `<a href="${u}" target="_blank" rel="noreferrer noopener">${u}</a>`);
-  return `<div class="ch-you" data-msg="${esc(m.id)}"><div class="ch-bubble" title="To ${esc(m.agentName)}, ${esc(clock(m.at))}">${text}</div>${under ? `<div class="ch-under">${under}</div>` : ''}</div>`;
+  return `<div class="ch-you" data-msg="${esc(m.id)}">${(m.images || []).map(i => picture(i)).join('')}${m.about ? `<div class="ch-under">About: <a href="${esc(m.about.url)}" target="_blank" rel="noreferrer noopener" title="${esc(m.about.url)}">${esc(m.about.title || m.about.url)}</a>${m.about.quote ? `<q>${esc(short(m.about.quote, 200))}</q>` : ''}</div>` : ''}${text ? `<div class="ch-bubble" title="To ${esc(m.agentName)}, ${esc(clock(m.at))}">${text}</div>` : ''}${under ? `<div class="ch-under">${under}</div>` : ''}</div>${m.got ? gotHtml(m) : ''}`;
+}
+const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
+/** What an agent was given when it came into the chat: a quiet line, the rest on a click. */
+function gotHtml(m) {
+  const esc = ctx.esc, g = m.got, open = given.has(m.id), n = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+  const card = [g.tabs && n(g.tabs, 'tab'), g.todos && n(g.todos, 'open to-do')].filter(Boolean).join(' and ');
+  return `<div class="ch-got" data-msg="${esc(m.id)}"><span>${esc(m.agentName)} ${g.again ? 'started again' : 'joined'} and got this whole chat.</span> ${btn('got', 'See what it got', { cls: 'link', data: ` aria-expanded="${open}"` })}
+    ${open ? `<ul><li>${g.msgs === 1 ? 'The earlier message' : `All ${g.msgs} earlier messages`}, word for word</li>${g.images ? `<li>${n(g.images, 'image')} from the chat, as ${g.images === 1 ? 'a file' : 'files'} it can open</li>` : ''}${card ? `<li>The card’s ${card}</li>` : ''}<li>Your Agent guide, and what agents remember about this folder</li></ul>` : ''}</div>`;
+}
+
+/* ---------- images ---------- */
+
+const urls = new Map(); // image id → its object URL ('' while it loads, null when it's gone)
+function urlOf(id) {
+  if (!urls.has(id)) {
+    urls.set(id, '');
+    IM.loadImage(id).catch(() => null).then(b => {
+      urls.set(id, b ? URL.createObjectURL(b) : null);
+      for (const n of document.querySelectorAll(`[data-chpic="${CSS.escape(id)}"]`)) if (b) { n.src = urls.get(id); n.closest('a')?.setAttribute('href', n.src); } else n.closest('.ch-pic').replaceWith('This image is no longer kept.');
+    });
+  }
+  return urls.get(id);
+}
+/** A picture in the chat; a click opens it whole. */
+function picture(i) {
+  const u = urlOf(i.id);
+  if (u === null) return '<span class="ch-under">This image is no longer kept.</span>';
+  // Its size is set before it loads, so the chat doesn't jump.
+  const k = Math.min(1, 260 / i.w, 200 / i.h);
+  return `<a class="ch-pic"${u ? ` href="${u}"` : ''} target="_blank" title="Open the image"><img data-chpic="${ctx.esc(i.id)}"${u ? ` src="${u}"` : ''} width="${Math.round(i.w * k)}" height="${Math.round(i.h * k)}" alt="The image you sent"></a>`;
+}
+const addedTo = id => added.get(id) || { images: [], about: null };
+const setAdded = (id, p) => { const a = { ...addedTo(id), ...p }; if (a.images.length || a.about) added.set(id, a); else added.delete(id); };
+function onPaste(e) {
+  const el = e.target.closest?.('.ch-field textarea');
+  const files = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith('image/'));
+  // Copied cells or text come with a picture of themselves: the words are what you want.
+  if (!el || !files.length || e.clipboardData.getData('text/plain').trim()) return;
+  e.preventDefault();
+  addImages(rowOfEl(el), files);
+}
+async function addImages(r, files) {
+  const id = r.g.id;
+  for (const f of files) {
+    if (addedTo(id).images.length >= MAX_IMAGES) { ctx.toast(`Up to ${MAX_IMAGES} images go with one message.`); break; }
+    try { const i = await IM.saveImage(f); setAdded(id, { images: [...addedTo(id).images, i] }); } catch (e) { fail(e); }
+  }
+  focus(id);
+}
+/** Put a page (and the words marked on it) in the next message: { url, title, quote }. */
+export function attachPage(r, about) { listing.delete(r.g.id); setAdded(r.g.id, { about }); }
+function addedHtml(id) {
+  const esc = ctx.esc, { images, about } = addedTo(id);
+  return `${about ? `<div class="ch-about">${ICO.page}<span title="${esc(about.url)}">${about.quote ? `“${esc(short(about.quote, 160))}”` : esc(about.title || about.url)}</span>${btn('no-page', ICO.x, { cls: 'ch-x', title: 'Don’t send the page' })}</div>` : ''}${images.length ? `<div class="ch-thumbs">${images.map(i => `<span class="ch-pic"><img data-chpic="${esc(i.id)}"${urlOf(i.id) ? ` src="${urlOf(i.id)}"` : ''} alt="An image to send">${btn('no-pic', ICO.x, { cls: 'ch-x', title: 'Remove the image', data: ` data-pic="${esc(i.id)}"` })}</span>`).join('')}</div>` : ''}`;
 }
 const entry = (a, meta, body, key) => `<article class="ch-msg" data-msg="${ctx.esc(key)}">${AG.avatar(a)}<div class="ch-body"><header><b>${ctx.esc(a.name)}</b>${meta ? `<span>${meta}</span>` : ''}</header>${body}</div></article>`;
 
@@ -169,17 +261,20 @@ function composer(r, { chat, item, agent, live }) {
   const draft = WK.draftOf(key), allow = editOf(r, chat, item, agent);
   const lv = agent.level === 'read' ? 'edit' : agent.level;
   const working = live.some(x => x.agentId === agent.id);
-  const hint = working ? 'Add something while it works' : chat.msgs.length ? `Reply to ${agent.name}, or @ another agent` : 'Ask a question or say what to do. @ picks an agent.';
-  const stop = live.length === 1 && !draft.trim() ? live[0] : null;
+  const plus = addedTo(id), full = !!(plus.images.length || plus.about);
+  const hint = plus.about && !working ? 'Ask about it' : working ? 'Add something while it works' : chat.msgs.length ? `Reply to ${agent.name}, or @ another agent` : 'Ask a question or say what to do. @ picks an agent.';
+  const stop = live.length === 1 && !draft.trim() && !full ? live[0] : null;
   return `<div class="ch-compose" data-gid="${id}">
     ${waiting.has(id) ? `<div class="wk-ask-folder"><label for="chFolder-${id}">Which folder on this computer should it work in? You’re asked once per card.</label><div class="wk-line"><input type="text" id="chFolder-${id}" data-wk="chat" data-chf list="chFolders" spellcheck="false" placeholder="~/code/app" value="${esc(WK.draftOf(`chFolder-${id}`))}">${btn('folder', 'Use this folder', { cls: 'btn sm primary' })}</div>${WK.folderOptions('chFolders')}</div>` : ''}
     ${menu?.gid === id ? menuHtml(agent) : ''}
-    <div class="ch-field"><textarea id="${key}" data-wk="chat" rows="2" maxlength="${MAX_MESSAGE}" placeholder="${esc(hint)}" aria-label="Message to ${esc(agent.name)}">${esc(draft)}</textarea>
+    <div class="ch-field${plus.images.length ? ' has' : ''}">${addedHtml(id)}<textarea id="${key}" data-wk="chat" rows="2" maxlength="${MAX_MESSAGE}" placeholder="${esc(hint)}" aria-label="Message to ${esc(agent.name)}">${esc(draft)}</textarea>
       <div class="ch-row"><button class="ch-who" data-act="ch-who" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id}" title="Who gets your message. You can also type @">${AG.avatar(agent)}<span>${esc(agent.name)}</span>${ICO.down}</button>
         <button class="ch-mode${allow ? ' on' : ''}" data-act="ch-mode" type="button" aria-pressed="${allow}" title="${esc(allow ? `${LEVELS[lv].sub} Click for Look only.` : 'It reads and searches, and changes nothing. Click to let it change files.')}">${allow ? ICO.pen : ICO.eye}<span>${allow ? 'Can change files' : 'Look only'}</span></button>
+        <label class="ch-add" title="Add an image. ${esc(PASTE)} pastes one.">${ICO.img}<input type="file" data-chpics accept="image/png,image/jpeg,image/gif,image/webp" multiple aria-label="Add an image"></label>
         <span class="grow"></span>
-        ${stop ? `<button class="ch-send stop" data-act="ch-stop" data-run="${esc(stop.id)}" type="button" title="Stop ${esc(stop.name)}" aria-label="Stop ${esc(stop.name)}">${ICO.stop}</button>` : `<button class="ch-send" data-act="ch-send" type="button" title="Send (Enter)" aria-label="Send">${ICO.send}</button>`}</div></div></div>`;
+        ${stop ? `<button class="ch-send stop" data-act="ch-stop" data-run="${esc(stop.id)}" type="button" title="Stop ${esc(stop.name)}" aria-label="Stop ${esc(stop.name)}">${ICO.stop}</button>` : `<button class="ch-send" data-act="ch-send" type="button" title="Send (Enter)" aria-label="Send">${ICO.send}</button>`}</div></div><p class="ch-keys">Enter sends. ${ALT}+Enter starts a new line. ${PASTE} pastes an image.</p></div>`;
 }
+const MAC = /Mac/.test(navigator.platform), ALT = MAC ? 'Option' : 'Alt', PASTE = MAC ? '⌘V' : 'Ctrl+V';
 const menuList = () => matchAgents(menu.query, AG.agentList());
 function menuHtml(agent) {
   const esc = ctx.esc, list = menuList();
@@ -204,22 +299,32 @@ export function keepPlace(openId) {
     for (const [i, x] of spot.sides) if (wide[i]) wide[i].scrollLeft = x;
     // A long answer that just came in starts at its top, not at its end.
     const lastMsg = [...n.querySelectorAll('[data-msg]')].at(-1);
-    if (!spot.end) n.scrollTop = spot.top;
+    // What you just sent is in view, wherever you had scrolled to.
+    const mine = [...n.querySelectorAll('.ch-you')].at(-1)?.dataset.msg || '', sent = same && mine && mine !== lastYou;
+    lastYou = mine;
+    if (sent) n.scrollTop = n.scrollHeight;
+    else if (!spot.end) n.scrollTop = spot.top;
     else if (lastMsg && lastMsg.classList.contains('ch-msg') && lastMsg.offsetHeight > n.clientHeight) n.scrollTop = lastMsg.dataset.msg === endOf ? Math.max(spot.top, lastMsg.offsetTop - 12) : lastMsg.offsetTop - 12;
     else n.scrollTop = n.scrollHeight;
     endOf = lastMsg?.dataset.msg || '';
     grow(document.querySelector('.ch-field textarea'));
   });
 }
-let endOf = '';
+let endOf = '', lastYou = '';
 /** The field grows with what you write, up to a third of the page. */
-function grow(el) { if (!el) return; el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, Math.max(120, innerHeight / 3))}px`; }
+function grow(el) {
+  if (!el) return;
+  const log = el.closest('.ch')?.querySelector('.ch-log'), end = log && log.scrollHeight - log.scrollTop - log.clientHeight < 4;
+  el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, Math.max(120, innerHeight / 3))}px`;
+  if (end) log.scrollTop = log.scrollHeight;
+}
 
 /* ---------- typing ---------- */
 
 const rowOfEl = el => ctx.rowsNow().find(r => r.g.id === +el.closest('[data-gid]')?.dataset.gid);
 function onInput(el) {
   if (el.dataset.chf !== undefined) return;
+  if (el.dataset.chq !== undefined) { const at = el.selectionStart; ctx.renderMain(); const n = document.getElementById(el.id); n?.focus({ preventScroll: true }); n?.setSelectionRange(at, at); return; }
   grow(el);
   const gid = +el.closest('[data-gid]').dataset.gid;
   const m = mentionAt(el.value, el.selectionStart, AG.agentList());
@@ -231,13 +336,17 @@ function onInput(el) {
 /** Keys in the composer. Returns true when handled. */
 function onKey(e, el) {
   if (el.dataset.chf !== undefined) { if (e.key === 'Enter') { handleChatAction('ch-folder', el, e, rowOfEl(el)); return true; } return false; }
+  if (el.dataset.chq !== undefined) { if (e.key !== 'Escape') return false; listing.delete(+el.closest('[data-gid]').dataset.gid); WK.setDraft(el.id, ''); ctx.renderMain(); return true; }
   const list = menu ? menuList() : [];
+  const newLine = e.key === 'Enter' && (e.shiftKey || e.altKey);
   if (list.length) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { menu.i = (menu.i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length; ctx.renderMain(); return true; }
-    if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') { pick(rowOfEl(el), list[menu.i].id); return true; }
+    if ((e.key === 'Enter' && !newLine) || e.key === 'Tab') { pick(rowOfEl(el), list[menu.i].id); return true; }
   }
   if (menu && e.key === 'Escape') { menu = null; ctx.renderMain(); return true; }
-  if (e.key === 'Enter' && !e.shiftKey) { handleChatAction('ch-send', el, e, rowOfEl(el)); return true; }
+  // As typed, so Undo and the cursor stay right. (Shift+Enter makes a new line by itself.)
+  if (newLine && !e.shiftKey) { document.execCommand('insertText', false, '\n'); return true; }
+  if (e.key === 'Enter' && !newLine) { handleChatAction('ch-send', el, e, rowOfEl(el)); return true; }
   return false;
 }
 /** Give the next message to this agent; the "@name" you typed for it goes. */
@@ -257,6 +366,7 @@ function focus(id) { ctx.renderMain(); requestAnimationFrame(() => document.getE
 export function compose(r, text = '') {
   const key = `chMsg-${r.g.id}`;
   if (text) WK.setDraft(key, text);
+  listing.delete(r.g.id);
   toBottom = true;
   focus(r.g.id);
 }
@@ -266,21 +376,21 @@ export function compose(r, text = '') {
 const NATIVE_NO = 'Chrome didn’t allow talking to the Claude Code helper. Set it up in Settings › General › Cloud › Claude Code.';
 const fail = e => ctx.toast(ctx.esc(e?.message || String(e)));
 
-/** Send a message. o: { agent, edit, keep }. Asks for a folder first when none is known. Call it inside the click. */
-export function sendMessage(r, text, { agent, edit = false, keep = false }) {
+/** Send a message. o: { agent, edit, keep, images, about }. Asks for a folder first when none is known. Call it inside the click. */
+export function sendMessage(r, text, { agent, edit = false, keep = false, images = [], about = null }) {
   const ok = AI.requestNativeAccess();
   const item = WK.itemOf(r), id = r.g.id;
   toBottom = true;
-  const back = () => { if (!WK.draftOf(`chMsg-${id}`)) WK.setDraft(`chMsg-${id}`, text); ctx.renderMain(); };
+  const back = () => { if (!WK.draftOf(`chMsg-${id}`)) WK.setDraft(`chMsg-${id}`, text); if (images.length || about) setAdded(id, { images, about }); ctx.renderMain(); };
   return (async () => {
     if (!(await ok)) { back(); throw new Error(NATIVE_NO); }
     if (!WR.folderFor(item, agent, AG.folderMap(), WR.repoOf(contextOf(r)))) {
-      waiting.set(id, { text, agent, edit, keep });
+      waiting.set(id, { text, agent, edit, keep, images, about });
       ctx.renderMain();
       requestAnimationFrame(() => document.getElementById(`chFolder-${id}`)?.focus());
       return;
     }
-    await CR.say(groupOf(r), { text, agent, edit, keep }).catch(e => { back(); throw e; });
+    await CR.say(groupOf(r), { text, agent, edit, keep, images, about }).catch(e => { back(); throw e; });
   })().catch(fail);
 }
 
@@ -305,12 +415,13 @@ export function handleChatAction(a, el, e, r) {
       const said = parseTodo(typed, agents);
       // "@CI fixer fix it" goes to the CI fixer; "@me" means nothing here, so the words stay as they are.
       const agent = said.agent || target, text = (said.agent ? said.text : typed).trim();
-      if (!text || !agent) { if (said.agent) pickedAgent.set(id, agent.id); focus(id); return true; }
+      const { images, about } = addedTo(id);
+      if ((!text && !images.length) || !agent) { if (said.agent) pickedAgent.set(id, agent.id); focus(id); return true; }
       if (agent.id !== target?.id) pickedEdit.delete(id);
       pickedAgent.set(id, agent.id);
       const edit = editOf(r, chat, item, agent);
-      menu = null; WK.setDraft(key, '');
-      sendMessage(r, text, { agent, edit });
+      menu = null; WK.setDraft(key, ''); added.delete(id);
+      sendMessage(r, text, { agent, edit, images, about });
       focus(id);
       return true;
     }
@@ -323,7 +434,7 @@ export function handleChatAction(a, el, e, r) {
       const i = chat.msgs.indexOf(m), asked = chat.msgs.slice(0, i).reverse().find(x => x.from === 'you' && x.runId === m.runId);
       const agent = agents.find(x => x.id === m.agentId) || target;
       answered.add(m.id);
-      sendMessage(r, m.stopped || !asked ? 'Go on where you stopped.' : asked.text, { agent, edit: !!asked?.edit, keep: !asked || !!asked.todo || !!asked.keep });
+      sendMessage(r, m.stopped || !asked ? 'Go on where you stopped.' : asked.text, { agent, ...(m.stopped || !asked ? {} : { images: asked.images, about: asked.about }), edit: !!asked?.edit, keep: !asked || !!asked.todo || !!asked.keep });
       return true;
     }
     case 'ch-no': answered.add(m.id); ctx.renderMain(); return true;
@@ -355,17 +466,43 @@ export function handleChatAction(a, el, e, r) {
       }).catch(fail);
       return true;
     }
-    case 'ch-new':
-      CR.clearChat(item.id).then(old => { pickedAgent.delete(id); pickedEdit.delete(id); ctx.renderBoardIfShown(); ctx.toast('Started a new chat. Agents begin fresh.', () => old && CR.restoreChat(item.id, old)); }, fail);
+    case 'ch-got': given.has(m.id) ? given.delete(m.id) : given.add(m.id); ctx.renderMain(); return true;
+    case 'ch-no-pic': setAdded(id, { images: addedTo(id).images.filter(i => i.id !== el.dataset.pic) }); focus(id); return true;
+    case 'ch-no-page': setAdded(id, { about: null }); focus(id); return true;
+    case 'ch-history': {
+      WK.setDraft(`chFind-${id}`, '');
+      toBottom = true;
+      if (listing.delete(id)) { focus(id); return true; }
+      listing.add(id); ctx.renderMain();
+      requestAnimationFrame(() => document.getElementById(`chFind-${id}`)?.focus());
       return true;
+    }
+    case 'ch-open': go(el.dataset.chat).then(() => focus(id), fail); return true;
+    case 'ch-del': {
+      const chatId = el.dataset.chat;
+      CR.deleteChat(item.id, chatId).then(gone => gone && ctx.toast('Chat deleted.', () => CR.putBack(item.id, gone)), fail);
+      return true;
+    }
+    case 'ch-new': go('', true).then(left => { focus(id); ctx.toast('Started a new chat. The last one is under History.', () => go(left)); }, fail); return true;
   }
   return false;
+
+  /** Show another chat of this card: an earlier one, a new one, or (from History) the one that's open. */
+  async function go(chatId, fresh = false) {
+    listing.delete(id); WK.setDraft(`chFind-${id}`, '');
+    toBottom = true;
+    if (!chatId && !fresh) return '';
+    pickedAgent.delete(id); pickedEdit.delete(id);
+    const left = await CR.openChat(item.id, chatId);
+    ({ all: chats, old: older } = await CR.loadChats());
+    return left;
+  }
 }
-/** "New chat", when there is one to leave. */
-export function newChatLink(r) {
-  const { item, chat } = chatOf(r);
-  const live = runsOfChat(chat, item, AG.allRuns()).some(x => LIVE.has(x.status));
-  return chat.msgs.length && !live ? btn('new', 'New chat', { cls: 'link', title: 'Start over: agents forget this conversation' }) : '';
+/** "History" and "New chat", when there's a chat to leave or to go back to. */
+export function chatLinks(r) {
+  const { item, chat } = chatOf(r), open = listing.has(r.g.id);
+  const past = oldOf(item).length > 0;
+  return `<span class="ch-links">${chat.msgs.length || past || open ? btn('history', `${open ? '' : ICO.clock}${open ? 'Back to chat' : 'History'}`, { cls: 'link', title: open ? '' : 'This card’s earlier chats' }) : ''}${chat.msgs.length ? btn('new', 'New chat', { cls: 'link', title: 'Agents start fresh. This chat stays under History.' }) : ''}</span>`;
 }
 /** Copy text, and say so on the button. */
 export function copy(text, el) {

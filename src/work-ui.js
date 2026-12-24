@@ -9,7 +9,7 @@ import * as AR from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
 import * as AG from './agents-ui.js';
 import { sessionFor } from './lib/chat.js';
-import { say } from './lib/chat-run.js';
+import { say, loadChats } from './lib/chat-run.js';
 import { plain } from './lib/markdown.js';
 
 let ctx = null;
@@ -420,7 +420,7 @@ export function handleWorkAction(a, el, e, r) {
         if (!(await ok)) throw new Error(NATIVE_NO);
         const agent = AG.agentList().find(x => x.id === t.agentId);
         // Through the card's chat, so it shows there too; it may do what it could before.
-        if (agent && sessionFor(null, item, AG.allRuns(), agent.id)?.id === t.runId) await say(g, { text, agent, keep: true });
+        if (agent && sessionFor((await loadChats()).all[item.id], item, AG.allRuns(), agent.id)?.id === t.runId) await say(g, { text, agent, keep: true });
         else await AR.replyRun(t.runId, text);
         done(input.id); replying.delete(tid);
         ctx.toast(`${ctx.esc(t.agentName)} is back at it.`);
