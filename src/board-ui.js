@@ -140,7 +140,7 @@ export function noteActiveTab(t, group) {
 /* ---------- rows ---------- */
 
 const hhmm = at => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-// A row shows its running watchers (blue) and the ones that settled and you haven't dismissed yet
+// A row shows its running watchers (blue) and the ones that settled and you haven't seen yet (looked at the tab, or dismissed)
 // (green done, red failed, orange needs you, grey stopped), for a day.
 const SETTLED_FOR = 24 * 3600 * 1000;
 const shownOnRow = w => w.state === 'on' || (!w.seen && Date.now() - (w.lastCheck || w.created) < SETTLED_FOR);
@@ -644,7 +644,7 @@ export function handleBoardAction(a, el, e) {
     case 'b-full': full = !full; ctx.renderMain(); return true;
     case 'b-chat': e.stopPropagation(); if (r) openChat(r); return true;
     case 'b-open': e.stopPropagation(); if (el.dataset.view) { views.set(id, el.dataset.view); if (openId === id) ctx.renderMain(); } if (openId !== id) toggleRow(id); return true;
-    case 'b-tab': { e.stopPropagation(); const t = r?.g.tabs.find(x => x.id === +el.dataset.tid); if (t) { selId = id; go(r, t); } return true; }
+    case 'b-tab': { e.stopPropagation(); const t = r?.g.tabs.find(x => x.id === +el.dataset.tid); if (t) { selId = id; go(r, t); W.markTabSeen(t); } return true; }
     case 'b-alltabs': e.stopPropagation(); allTabsOpen.has(id) ? allTabsOpen.delete(id) : allTabsOpen.add(id); ctx.renderMain(); return true;
     case 'b-wresume': { e.stopPropagation(); const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.resumeWatcher(wid).then(x => x && ctx.toast(`Watching ${ctx.esc(x.group)} again.`)); return true; }
     case 'b-wseen': { const wid = el.closest('[data-wid]')?.dataset.wid; if (wid) W.updateWatcher(wid, { seen: true }); return true; }

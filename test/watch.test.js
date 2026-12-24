@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 const store = {};
 const alarms = new Map();
 let tabs = [];
+let focusedWindow = null; // the window in front, or null when Chrome isn't the app in front
 globalThis.chrome = {
   storage: { local: {
     get: async k => (k == null ? { ...store } : typeof k === 'string' ? { [k]: store[k] } : Object.fromEntries((k || []).map(x => [x, store[x]]))),
@@ -12,13 +13,14 @@ globalThis.chrome = {
     remove: async k => { delete store[k]; },
   }, onChanged: { addListener() {} } },
   alarms: { create: async (n, o) => { alarms.set(n, o); }, clear: async n => alarms.delete(n), getAll: async () => [...alarms].map(([name]) => ({ name })) },
-  tabs: { query: async () => tabs },
+  tabs: { query: async (q = {}) => tabs.filter(t => Object.entries(q).every(([k, v]) => t[k] === v)), get: async id => { const t = tabs.find(x => x.id === id); if (!t) throw new Error('No tab'); return t; } },
+  windows: { get: async id => ({ id, focused: id === focusedWindow }) },
   runtime: { getURL: p => p },
   permissions: { contains: async () => true },
 };
 const W = await import('../src/lib/watch.js');
 
-beforeEach(() => { for (const k of Object.keys(store)) delete store[k]; alarms.clear(); tabs = [{ id: 1, url: 'https://claude.ai/code/1', title: 'Claude' }]; });
+beforeEach(() => { for (const k of Object.keys(store)) delete store[k]; alarms.clear(); focusedWindow = null; tabs = [{ id: 1, url: 'https://claude.ai/code/1', title: 'Claude' }]; });
 
 const start = extra => W.startWatcher({ group: 'Pay', tabId: 1, url: 'https://claude.ai/code/1', every: 60, giveUp: 3600, ...extra });
 const reader = (get = () => 'Building') => async () => ({ text: get(), read: 'page' });
@@ -235,4 +237,49 @@ test('Update replaces a watcher in one write; a check on a watcher that is gone 
   const before = JSON.stringify(store[W.WATCH_KEY]);
   await W.updateWatcher(a.id, { checks: 9 });
   assert.equal(JSON.stringify(store[W.WATCH_KEY]), before, 'a stale update doesn’t bring it back or drop the new one');
+});
+
+/** A watcher on tab 1 that has seen a change. */
+async function changed(extra) {
+  const w = await start(extra);
+  for (const text of ['Building', 'Ready']) await W.runCheck(w.id, { notifyFn: async () => {}, read: reader(() => text) });
+  return (await W.listWatchers()).find(x => x.id === w.id);
+}
+const seenOf = async id => !!(await W.listWatchers()).find(w => w.id === id).seen;
+
+test('viewing a tab clears what its settled watchers show; running ones and other tabs stay', async () => {
+  tabs = [{ id: 1, url: 'https://claude.ai/code/1', windowId: 5, active: false }, { id: 2, url: 'https://b.test/', windowId: 5, active: true }];
+  focusedWindow = 5;
+  const met = await changed();
+  const other = await start({ match: 'rolled back' });
+  const elsewhere = await changed({ tabId: 1, match: '', group: 'Docs' });
+  await W.updateWatcher(elsewhere.id, { tabId: 3, url: 'https://c.test/' });
+  assert.equal(await seenOf(met.id), false, 'it changed in the background: shown');
+  await W.viewedTab({ tabId: 2 });
+  assert.equal(await seenOf(met.id), false, 'you looked at another tab');
+  tabs[0].active = true; tabs[1].active = false;
+  await W.viewedTab({ tabId: 1 });
+  assert.equal(await seenOf(met.id), true);
+  assert.equal(await seenOf(elsewhere.id), false);
+  const run = (await W.listWatchers()).find(w => w.id === other.id);
+  assert.deepEqual([run.state, !!run.seen], ['on', false], 'a running watcher keeps running');
+});
+
+test('a tab in a window behind another counts as viewed once its window comes to the front', async () => {
+  tabs = [{ id: 1, url: 'https://claude.ai/code/1', windowId: 5, active: true }];
+  const met = await changed();
+  await W.viewedTab({ tabId: 1 });
+  assert.equal(await seenOf(met.id), false, 'its window is not in front');
+  await W.viewedTab({ windowId: -1 });
+  assert.equal(await seenOf(met.id), false, 'you left Chrome');
+  focusedWindow = 5;
+  await W.viewedTab({ windowId: 5 });
+  assert.equal(await seenOf(met.id), true);
+});
+
+test('a change on the tab you are looking at is already seen', async () => {
+  tabs = [{ id: 1, url: 'https://claude.ai/code/1', windowId: 5, active: true }];
+  focusedWindow = 5;
+  const met = await changed();
+  assert.deepEqual([met.state, met.seen], ['met', true]);
 });
