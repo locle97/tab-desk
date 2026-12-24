@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newItem, findItem, forgetItems, parseMention, mentionAt, matchAgents, runningNow, editorIn, teamState, FORGET_MS } from '../src/lib/work.js';
+import { newItem, findItem, forgetItems, parseMention, mentionAt, matchAgents, runningNow, editorIn, teamLine, FORGET_MS } from '../src/lib/work.js';
 import { finishOf, notification, cleanAgents } from '../src/lib/agents.js';
 
 const agents = [{ id: 'ci', name: 'CI fixer', level: 'push' }, { id: 'pr', name: 'PR', level: 'push' }, { id: 'baby', name: 'PR babysitter', level: 'push' }, { id: 'inv', name: 'Investigator', level: 'read' }];
@@ -61,7 +61,14 @@ test('the starters include a Deployer that asks first', () => {
   assert.match(a.instructions, /needs the person’s yes/);
 });
 
-test('teamState', () => {
-  const s = teamState(agents, [{ agentId: 'ci', status: 'running' }, { agentId: 'ci', status: 'running' }, { agentId: 'inv', status: 'needs_you' }]);
-  assert.deepEqual(s.map(x => [x.state, x.count]), [['working', 2], ['ready', 0], ['ready', 0], ['ask', 1]]);
+test('teamLine: what needs you first, then done, then working; a finished agent is ready too', () => {
+  const run = (agentId, status, x = {}) => ({ agentId, status, ...x });
+  const { busy, ready } = teamLine(agents, [run('ci', 'running'), run('ci', 'running'), run('inv', 'done'), run('inv', 'needs_you')]);
+  assert.deepEqual(busy.map(x => [x.agent.id, x.state, x.runs.length]), [['inv', 'ask', 1], ['inv', 'done', 1], ['ci', 'working', 2]]);
+  assert.ok(!ready.some(a => ['ci', 'inv'].includes(a.id)));
+  const done = teamLine(agents, [run('ci', 'done')]);
+  assert.equal(done.busy[0].state, 'done');
+  assert.equal(done.ready.length, agents.length);
+  // Seen, stopped or resolved work is not on the line.
+  assert.deepEqual(teamLine(agents, [run('ci', 'done', { seen: true }), run('ci', 'failed'), run('inv', 'needs_you', { resolvedAt: 9, endedAt: 5 })]).busy, []);
 });

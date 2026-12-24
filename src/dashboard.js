@@ -13,9 +13,9 @@ import * as PRUI from './pr-ui.js';
 const SELF_URL = chrome.runtime.getURL('dashboard.html');
 const isMac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || '');
 const MOD = isMac ? '⌘' : 'Ctrl';
-const PAL_PLACEHOLDER = 'Search tabs, groups, workspaces. Type > for commands';
+const PAL_PLACEHOLDER = 'Find a task or tab, or add a stage to move one: “webhook test”';
 // The side panel loads this same code from panel.html. It only shows the dashboard, in a compact
-// form; anything else (a group's details, the Inbox, workspaces) opens in the full page.
+// form, with the same cards; the Inbox and workspaces open in the full page.
 const PANEL = document.body.classList.contains('panel');
 
 let selfWindowId = null; // the window this page or panel is in
@@ -23,7 +23,6 @@ let model = { groups: [], inbox: [], windowCount: 1, tabCount: 0 };
 let workspaces = [];
 let view = { kind: 'dashboard' };
 let selected = new Set();
-let renaming = false;
 let deferred = false;
 let fullPageOpen = false;
 let drag = null; // what is being dragged: {kind: 'group', id} or {kind: 'tab', ids}
@@ -56,10 +55,7 @@ async function refresh() {
   fullPageOpen = tabs.some(isSelf);
   const live = new Set(allTabs(model).map(x => x.t.id));
   for (const id of selected) if (!live.has(id)) selected.delete(id);
-  if (view.kind === 'group' && !groupById(view.id)) {
-    view = model.groups[0] ? { kind: 'group', id: model.groups[0].id } : { kind: 'inbox' };
-  }
-  if (renaming || drag) { deferred = true; return; }
+  if (drag) { deferred = true; return; }
   render();
   if (!$('#pal').hidden) renderPalette();
   // PR badges read the grouped tabs' pull requests with gh, in the full page when it is open too.
@@ -101,12 +97,14 @@ function toast(msg, undo = null, more = null) {
   toastTimer = setTimeout(() => el.remove(), 6000);
 }
 
+let openNext = null; // the card an action opens once it's done: { id, view, rename }
 /** Run an action. `fn` resolves to {msg, undo?} or nothing. */
 async function perform(fn) {
   closeMenu();
   try {
     const r = await fn();
     await refresh();
+    if (openNext) { const o = openNext; openNext = null; B.openCard(o.id, o); }
     if (r?.msg) toast(r.msg, r.undo || null);
   } catch (e) {
     console.error(e);
@@ -116,14 +114,20 @@ async function perform(fn) {
 }
 
 /* ---------- actions wired to UI ---------- */
+/** Show a page: the dashboard (with no card open), a task's card on it, the Inbox or the workspaces. */
 function setView(v) {
-  if (PANEL && v.kind !== 'dashboard') { closeMenu(); openFullPage(v); return; }
-  view = v; selected.clear(); renaming = false; closeMenu(); render(); $('#main').scrollTop = 0;
+  closeMenu();
+  if (v.kind === 'group') { selected.clear(); B.openCard(v.id, v); return; }
+  if (PANEL && v.kind !== 'dashboard') { openFullPage(v); return; }
+  if (v.kind === 'dashboard') B.closeCard();
+  view = v; selected.clear(); render(); $('#main').scrollTop = 0;
 }
+/** Draw the dashboard, coming back to it from another page. */
+function showDashboard() { view = { kind: 'dashboard' }; render(); }
 
 /* ---------- full page <-> side panel ---------- */
-/** A view as a URL hash for the full page ("group=12", "inbox", "workspaces"), and back. */
-function viewHash(v) { return v?.kind === 'group' ? `group=${v.id}` : v && v.kind !== 'dashboard' ? v.kind : ''; }
+/** A view as a URL hash for the full page ("inbox", "workspaces"), and back; "group=12" is a task's card. */
+function viewHash(v) { return v && v.kind !== 'dashboard' ? v.kind : ''; }
 function viewFromHash(h = '') {
   if (/^watch=\d+$/.test(h) || /^delegate=\d+(?::[a-z0-9-]{1,48})?$/.test(h) || /^agent=[a-z0-9]+$/.test(h)) return { kind: 'dashboard' };
   const m = /^group=(\d+)$/.exec(h);
@@ -147,9 +151,21 @@ const doMove = (ids, target) => perform(async () => {
   const { undo, groupId } = await A.moveTabs(ids, target, model);
   const label = target === 'inbox' ? 'Inbox' : typeof target === 'object' ? `“${esc(target.newGroup || 'a new group')}”` : `“${esc(groupById(target)?.name)}”`;
   selected.clear();
-  if (typeof target === 'object' && groupId != null) view = { kind: 'group', id: groupId };
+  // A new group opens its card; without a name yet, on its name.
+  if (typeof target === 'object' && groupId != null) openNext = { id: groupId, view: 'tabs', rename: !target.newGroup };
   return { msg: `Moved ${plural(ids.length, 'tab')} to ${label}`, undo };
 });
+const doRename = (g, name) => perform(async () => ({ msg: `Renamed “${esc(g.name)}” to “${esc(name)}”`, undo: await A.renameGroup(g, name) }));
+/** Make a group for a new task. Resolves to its id once this page knows it, or null when it failed. */
+async function newGroup(name) {
+  let id = null;
+  await perform(async () => {
+    const { groupId, undo } = await A.newGroup(name, { color: nextColor(model.groups.map(g => g.color)), windowId: selfWindowId });
+    id = groupId;
+    return { msg: `Added “${esc(name)}”`, undo };
+  });
+  return id;
+}
 
 const doSaveClose = g => perform(async () => {
   const { undo } = await A.saveAndCloseGroup(g);
@@ -158,7 +174,7 @@ const doSaveClose = g => perform(async () => {
 
 const doRestore = ws => perform(async () => {
   const { groupId, count, undo } = await A.restoreWorkspace(ws, selfWindowId);
-  view = { kind: 'group', id: groupId };
+  openNext = { id: groupId, view: 'tabs' };
   return { msg: `Restored “${esc(ws.name)}” with ${plural(count, 'tab')}`, undo };
 });
 
@@ -185,7 +201,7 @@ function doPlaceTabs(ids, target, { refocus = null } = {}) {
     const undo = await A.placeTabs(ids, target);
     selected.clear();
     return { msg: `Moved ${plural(ids.length, 'tab')}${into ? ` to ${label}` : ''}`, undo };
-  }).then(() => { if (refocus != null) document.querySelector(`.tabs [data-dtab="${refocus}"] input`)?.focus(); });
+  }).then(() => { if (refocus != null) document.querySelector(`.tabs [data-dtab="${refocus}"] input, .b-detail [data-dtab="${refocus}"] .b-tab`)?.focus(); });
 }
 
 /** After a drag that sets an order, show the dashboard in tab strip order so the result is visible. */
@@ -233,6 +249,7 @@ const ICON = {
   cols: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>',
   rows: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6.5" rx="1.5"/><rect x="3" y="13.5" width="18" height="6.5" rx="1.5"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>',
   expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>',
   panel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>',
@@ -248,20 +265,21 @@ function render() { renderSide(); renderMain(); }
 function renderSide() {
   const dupCount = duplicateCount(model);
   $('#brandStat').textContent = plural(model.tabCount, 'tab');
-  const cur = (k, id) => String(view.kind === k && (id == null || view.id === id));
+  const cur = k => String(view.kind === k);
   const multiWin = model.windowCount > 1;
   let h = `<div class="nav-scroll"><div class="nav-items" style="padding-top:4px">
-    <button class="nav-item" data-nav="dashboard" aria-current="${cur('dashboard')}" type="button" title="Every open group on one page">${ICON.grid}<span class="name">Dashboard</span><span class="hot">Alt 0</span><span class="count">${model.groups.length}</span></button>
-    <button class="nav-item" data-nav="inbox" aria-current="${cur('inbox')}" type="button">${ICON.inbox}<span class="name">Inbox</span><span class="count">${model.inbox.length}</span></button>
-  </div></div>`;
+    <button class="nav-item" data-nav="dashboard" aria-current="${cur('dashboard')}" type="button" title="Dashboard: every open group on one page">${ICON.grid}<span class="name">Dashboard</span><span class="hot">Alt 0</span><span class="count">${model.groups.length}</span></button>
+    <button class="nav-item" data-nav="inbox" aria-current="${cur('inbox')}" type="button" title="Inbox: tabs in no group">${ICON.inbox}<span class="name">Inbox</span><span class="count">${model.inbox.length}</span></button>
+    <button class="nav-item rail-only" data-nav="workspaces" aria-current="${cur('workspaces')}" type="button" title="Workspaces: groups you saved and closed">${ICON.stack}</button>
+  </div></div><div class="nav-wide">`;
   h += `<div class="nav-label"><span>Open groups</span><span>${model.groups.length}</span></div><div class="nav-scroll"><div class="nav-items">`;
-  if (!model.groups.length) h += `<div class="mock-note" style="padding:4px 8px">No tab groups yet. Select tabs in the Inbox and move them to a new group.</div>`;
+  if (!model.groups.length) h += `<div class="mock-note" style="padding:4px 8px">No tasks yet. Make one with New task.</div>`;
   model.groups.forEach((g, i) => {
     const open = expanded.has(g.id);
     h += `<div class="nav-group" data-gid="${g.id}" style="--c:${cvar(g.color)}">
       <div class="nav-row" draggable="true" title="Drag to reorder. Alt+↑/↓ moves the group in the tab strip.">
       <button class="chev" data-side="toggle" type="button" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} tabs in ${esc(g.name)}">${ICON.chev}</button>
-      <button class="nav-item" data-nav="group" data-id="${g.id}" aria-current="${cur('group', g.id)}" type="button" title="${esc(g.name)}">
+      <button class="nav-item" data-nav="group" data-id="${g.id}" aria-current="${isOpenCard(g.id)}" type="button" title="${esc(g.name)}">
       <span class="dot"></span><span class="name">${esc(g.name)}</span>${multiWin ? `<span class="win-tag">W${g.window}</span>` : ''}${i < 9 ? `<span class="hot">Alt ${i + 1}</span>` : ''}<span class="count">${g.tabs.length}</span></button></div>`;
     if (open) {
       h += `<ul class="nav-tabs">${g.tabs.map(t => {
@@ -277,14 +295,18 @@ function renderSide() {
   workspaces.forEach(w => {
     h += `<button class="nav-item saved" data-nav="ws" data-id="${esc(w.id)}" style="--c:${cvar(w.color)}" type="button" title="Saved ${esc(savedLabel(w.savedAt))}"><span class="dot hollow"></span><span class="name">${esc(w.name)}</span><span class="count">${w.tabs.length}</span></button>`;
   });
-  h += `</div></div>`;
+  h += `</div></div></div>`;
   $('#nav').innerHTML = h;
   const btn = $('#dupBtn');
   btn.innerHTML = dupCount
     ? `${ICON.copy}<span style="flex:1"><b>${plural(dupCount, 'duplicate tab')}</b> open</span><span>Review</span>`
     : `${ICON.copy}<span style="flex:1">No duplicate tabs</span>`;
   btn.disabled = !dupCount;
+  btn.title = dupCount ? `${plural(dupCount, 'duplicate tab')} open. Click to review.` : '';
 }
+const isOpenCard = id => view.kind === 'dashboard' && B.openCardId() === id;
+/** The sidebar marks the task whose card is open. */
+function markOpenCard() { document.querySelectorAll('#nav [data-nav=group]').forEach(n => n.setAttribute('aria-current', String(isOpenCard(+n.dataset.id)))); }
 
 function tabRow(t, counts) {
   const badges = [];
@@ -317,7 +339,7 @@ function bulkBar() {
     <button class="btn" data-act="bulk-clear" type="button">Clear</button></div>`;
 }
 
-const hints = () => `<div class="hint-row"><span><kbd>${MOD} K</kbd> jump anywhere</span><span><kbd>Alt 1–9</kbd> show group</span><span>Click a row to switch to that tab</span></div>`;
+const hints = () => `<div class="hint-row"><span><kbd>${MOD} K</kbd> jump anywhere</span><span><kbd>Alt 1–9</kbd> open a task</span><span>Click a row to switch to that tab</span></div>`;
 
 function urlCounts() {
   const m = new Map();
@@ -329,45 +351,31 @@ function renderMain() {
   if (PANEL && view.kind !== 'dashboard') view = { kind: 'dashboard' }; // e.g. after a restore or a move
   const counts = urlCounts();
   if (view.kind === 'dashboard') {
-    // Redraws come from tab and AI events too: keep the focused row.
+    // Redraws come from tab and agent events too: keep the focused row and where you scrolled.
+    const main = $('#main');
     const rowFocus = document.activeElement?.closest?.('.b-row')?.dataset.bgid;
-    const scroll = $('#main').scrollTop;
-    $('#main').innerHTML = renderDashboard();
+    const top = main.scrollTop || $('.pane')?.scrollTop || 0, left = $('.b-lanes')?.scrollLeft || 0;
+    B.beforeDraw();
+    B.prepareBoard();
+    main.innerHTML = renderDashboard() + B.cardHtml();
+    main.classList.toggle('has-card', B.openCardId() != null);
     packCards();
-    $('#main').scrollTop = scroll;
+    main.scrollTop = $('.pane').scrollTop = top; // with a card open, the board scrolls by itself
+    if (left) $('.b-lanes').scrollLeft = left;
     if (rowFocus) document.querySelector(`.b-row[data-bgid="${rowFocus}"]`)?.focus({ preventScroll: true });
+    B.afterDraw();
+    markOpenCard();
     return;
   }
+  $('#main').classList.remove('has-card');
   let h = '<div class="pane">';
-  if (view.kind === 'group' && groupById(view.id)) {
-    const g = groupById(view.id);
-    const sites = new Set(g.tabs.map(t => hostOf(t.url))).size;
-    const sleeping = g.tabs.filter(t => t.discarded || t.frozen || t.status === 'unloaded').length;
-    h += `<div class="pane-head" style="--c:${cvar(g.color)}">
-      <div class="pane-title">
-        <div class="eyebrow"><span class="bar"></span>${COLOR_NAMES[g.color]} group${model.windowCount > 1 ? ` · window ${g.window}` : ''}${g.collapsed ? ' · collapsed' : ''}</div>
-        ${renaming ? `<input class="rename-input" id="renameInput" value="${esc(g.title)}" placeholder="Group name" aria-label="Group name">` : `<h1>${esc(g.name)}</h1>`}
-        <div class="pane-meta">${plural(g.tabs.length, 'tab')} · ${plural(sites, 'site')}${sleeping ? ` · ${sleeping} sleeping` : ''}</div>
-      </div>
-      <div class="actions">
-        <button class="btn ghost" data-act="rename" type="button">${ICON.pen} Rename</button>
-        <button class="btn" data-act="color" type="button"><span class="swatch"></span> Color</button>
-        <button class="btn" data-act="group-more" type="button" aria-label="More group actions">${ICON.more}</button>
-        <button class="btn" data-act="focus" type="button" title="Expand this group, collapse the others in its window and open its most recent tab">${ICON.go} Switch to group</button>
-        <button class="btn primary" data-act="save-close" type="button" title="Save this group as a workspace and close its tabs">${ICON.save} Save &amp; close</button>
-      </div></div>`;
-    const prs = PRUI.detailHtml(g.tabs, { label: 'prds-label' });
-    if (prs) h += `<div class="pane-prs">${prs}</div>`;
-    h += bulkBar();
-    h += `<ul class="tabs">${g.tabs.map(t => tabRow(t, counts)).join('')}</ul>`;
-    h += hints();
-  } else if (view.kind === 'workspaces') {
+  if (view.kind === 'workspaces') {
     h += `<div class="pane-head"><div class="pane-title">
         <div class="eyebrow"><span class="bar"></span>Saved for later</div>
         <h1>Workspaces</h1>
         <div class="pane-meta">Groups you saved and closed. Restore one to reopen its tabs as a group in this window.</div>
       </div></div>`;
-    if (!workspaces.length) h += `<div class="empty"><strong>No saved workspaces</strong>Open a group and press Save &amp; close to park it here.</div>`;
+    if (!workspaces.length) h += `<div class="empty"><strong>No saved workspaces</strong>Open a task’s card and choose Save and close in its ⋯ menu to park it here.</div>`;
     else {
       h += '<div class="ws-grid">';
       workspaces.forEach(w => {
@@ -397,7 +405,6 @@ function renderMain() {
   }
   h += '</div>';
   $('#main').innerHTML = h;
-  if (renaming) { const i = $('#renameInput'); i.focus(); i.select(); }
 }
 
 /* ---------- dashboard ---------- */
@@ -436,7 +443,7 @@ const CARD_TABS = { grid: 3, list: 6 }; // tabs on a collapsed card before "+ N 
 const boardMode = () => dash.view === 'board';
 /** The stages are columns, side by side, or stacked (for a tall screen). The side panel is too narrow, so it always stacks them. */
 const boardColumns = () => boardMode() && !PANEL && !dash.stack;
-function renderBoardIfShown() { if (view.kind === 'dashboard' && boardMode() && !drag && !renaming) renderMain(); }
+function renderBoardIfShown() { if (view.kind === 'dashboard' && (boardMode() || B.openCardId() != null) && !drag) renderMain(); }
 
 const sortMode = () => dash.sort;
 function cardTab(t) {
@@ -467,13 +474,13 @@ function groupCard(g) {
   if (g.collapsed) meta.push('collapsed');
   return `<article class="card" data-card="${g.id}" data-color="${esc(g.color)}" style="--c:${cvar(g.color)}" aria-label="${esc(g.name)}">
     <header class="card-head" draggable="true">
-      <button class="card-name" data-act="open" type="button" title="${PANEL ? 'Open' : 'Show'} ${esc(g.name)} in ${PANEL ? 'the full dashboard' : 'detail'}">${esc(g.name)}</button>
+      <button class="card-name" data-act="open" type="button" title="Open ${esc(g.name)}">${esc(g.name)}</button>
       <span class="card-tools">
         ${model.windowCount > 1 ? `<span class="win-tag">W${g.window}</span>` : ''}
         <button class="icon-btn" data-act="card-more" type="button" title="More actions" aria-label="More actions for ${esc(g.name)}">${ICON.more}</button>
       </span>
     </header>
-    ${PRUI.badgesHtml(g.tabs, { compact: PANEL, max: 3, moreAct: 'open', cls: 'card-prs' })}
+    ${PRUI.badgesHtml(g.tabs, { compact: PANEL, max: 3, moreAct: 'open-tabs', cls: 'card-prs' })}
     <div class="card-body">
       ${cardTabList(g.id, g.tabs)}
     </div>
@@ -508,6 +515,7 @@ function layoutSeg() {
     <button class="icon-btn" data-act="view" data-v="list" type="button" aria-pressed="${dash.view === 'list'}" title="Cards in a list" aria-label="Cards in a list">${ICON.rows}</button>
   </span>` : ''}`;
 }
+const newTaskButton = () => `<button class="btn sm primary" data-act="new-task" type="button" title="New task (N)">${ICON.plus}<span>New task</span></button>`;
 function dashBar() {
   if (PANEL) return panelBar();
   const total = model.groups.length;
@@ -519,13 +527,14 @@ function dashBar() {
     <div class="dash-tools">
       ${boardMode() ? '' : `<button class="btn sm ghost" data-act="sort" type="button" aria-haspopup="menu" title="Sort groups">${ICON.sort}<span>${SORTS[sortMode()]}</span></button>`}
       ${layoutSeg()}
-      <button class="btn sm dash-search" data-act="search" type="button" title="Jump to a tab or group">${ICON.search}<span>Search</span><kbd>${MOD} K</kbd></button>
+      <button class="btn sm dash-search" data-act="search" type="button" title="Find a task or tab, or move a task">${ICON.search}<span>Search</span><kbd>${MOD} K</kbd></button>
       ${canOpenPanel() ? `<button class="icon-btn" data-act="open-panel" type="button" title="Open the side panel, to watch your groups while you work in a tab" aria-label="Open the side panel">${ICON.panel}</button>` : ''}
+      ${newTaskButton()}
     </div>
   </div>`;
 }
 
-/** The side panel's header: name, counts and the way to the full page; then sort and a few icon tools. */
+/** The side panel's header: counts, the way to the full page and New task; then sort and a few icon tools. */
 function panelBar() {
   const total = model.groups.length;
   return `<div class="dash-bar panel-bar">
@@ -533,40 +542,53 @@ function panelBar() {
     <div class="panel-top">
       <span class="brand-mark" aria-hidden="true"><i style="background:var(--g-blue)"></i><i style="background:var(--g-purple)"></i><i style="background:var(--g-green)"></i><i style="background:var(--g-orange)"></i></span>
       <span class="panel-count">${boardMode() ? B.countsHtml() : `${plural(total, 'group')} · ${plural(model.tabCount, 'tab')}`}</span>
-      <button class="btn sm primary" data-act="open-full" type="button" title="Open the full Tab Desk page in a tab">${ICON.expand}<span>Full dashboard</span></button>
+      <button class="icon-btn" data-act="open-full" type="button" title="Full dashboard: open Tab Desk in a tab" aria-label="Full dashboard">${ICON.expand}</button>
+      ${newTaskButton()}
     </div>
     <div class="dash-tools">
       ${boardMode() ? '' : `<button class="btn sm ghost" data-act="sort" type="button" aria-haspopup="menu" title="Sort groups">${ICON.sort}<span>${SORTS[sortMode()]}</span></button>`}
       ${layoutSeg()}
       <span class="grow"></span>
-      <button class="icon-btn" data-act="search" type="button" title="Jump to a tab or group (${MOD} K)" aria-label="Search">${ICON.search}</button>
+      <button class="icon-btn" data-act="search" type="button" title="Find a task or tab, or move a task (${MOD} K)" aria-label="Search">${ICON.search}</button>
       <button class="icon-btn" data-act="settings" type="button" title="Settings: tab strip, GitHub, stages and agents" aria-label="Settings">${ICON.gear}</button>
     </div>
   </div>`;
 }
 
+/** With no task yet: turn the open tabs into tasks by site, in one click. */
+function startCard() {
+  const ps = domainProposals(model.inbox);
+  const n = ps.reduce((k, p) => k + p.tabs.length, 0), rest = model.inbox.length - n;
+  const one = `<p>${ps.length ? 'Working on one thing? Use' : 'Use'} <button class="link" data-act="new-task" type="button">New task</button>, then add the tabs it needs.</p>`;
+  if (!ps.length) return `<div class="start"><section><h2>No tasks yet</h2>${one}</section></div>`;
+  const used = [];
+  return `<div class="start"><section><h2>Turn your ${n} open tabs into tasks</h2><p>Tabs from the same site go together. You can rename and move them after.${rest ? ` The other ${rest === 1 ? 'one stays' : `${rest} stay`} in the Inbox.` : ''}</p>
+    <ul>${ps.map(p => { const c = nextColor(used); used.push(c); return `<li><span class="b-gdot" style="background:${cvar(c)}"></span><span class="nm">${esc(p.name)}</span><span class="n">${plural(p.tabs.length, 'tab')}</span></li>`; }).join('')}</ul>
+    <button class="btn primary" data-act="group-sites" type="button">Group by site</button></section>${one}</div>`;
+}
+
 function renderDashboard() {
   if (boardMode()) {
-    B.prepareBoard();
     let b = `<div class="pane wide dash is-board">${dashBar()}`;
     if (!model.groups.length && !model.inbox.length) b += `<div class="empty"><strong>No open tabs</strong>Open some tabs and group them to see them here.</div>`;
     else {
-      if (!model.groups.length) b += `<div class="notice">No tab groups yet. Select tabs in the Inbox and move them to a new group.</div>`;
+      if (!model.groups.length) b += B.newTaskForm() + startCard();
       else b += B.renderBoard({ columns: boardColumns() });
       if (model.inbox.length) b += inboxRow();
     }
-    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> or <kbd>W</kbd> watch</span><span><kbd>Space</kbd> open</span><span>Drag a card to any stage</span></div>`;
+    if (!PANEL) b += `<div class="hint-row"><span><kbd>J</kbd> <kbd>K</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>W</kbd> watch</span><span><kbd>N</kbd> new task</span><span>Drag a card to any stage</span></div>`;
     return b + '</div>';
   }
   const sorted = sortGroups(model.groups, sortMode());
   let h = `<div class="pane wide dash${dash.view === 'list' && !PANEL ? ' is-list' : ''}">${dashBar()}`;
   if (!model.groups.length && !model.inbox.length) h += `<div class="empty"><strong>No open tabs</strong>Open some tabs and group them to see them here.</div>`;
   else {
-    if (!model.groups.length) h += `<div class="notice">No tab groups yet. Select tabs in the Inbox and move them to a new group.</div>`;
+    h += B.newTaskForm();
+    if (!model.groups.length) h += startCard();
     else h += `<div class="cards">${sorted.map(groupCard).join('')}</div>`;
     if (model.inbox.length) h += inboxRow();
   }
-  if (!PANEL) h += `<div class="hint-row"><span>Click a tab to switch to it</span><span>Click a group name for details</span><span><kbd>Alt 0</kbd> dashboard</span></div>`;
+  if (!PANEL) h += `<div class="hint-row"><span>Click a tab to switch to it</span><span>Click a name to open its card</span><span><kbd>Alt 0</kbd> dashboard</span></div>`;
   return h + '</div>';
 }
 
@@ -635,7 +657,7 @@ function menuItem(m, html, run) {
 }
 function menuLabel(m, text) { const d = document.createElement('div'); d.className = 'menu-label'; d.textContent = text; m.append(d); }
 function colorSwatches(m, g) {
-  menuLabel(m, 'Group color');
+  menuLabel(m, 'Color');
   const s = document.createElement('div');
   s.className = 'swatches';
   COLORS.forEach(c => {
@@ -650,24 +672,21 @@ function colorSwatches(m, g) {
   });
   m.append(s);
 }
-/** Actions for one group. `onCard` adds the ones the detail pane shows as buttons. */
-function groupMenu(m, g, onCard = false) {
-  if (onCard) {
-    menuItem(m, `${ICON.pen}<span>Open details</span>`, () => setView({ kind: 'group', id: g.id }));
-    menuItem(m, `${ICON.save}<span>Save &amp; close</span>`, () => doSaveClose(g));
+/** Everything about one task besides its stage and tabs: its color, its name, and where its tabs go. */
+function groupMenu(anchor, g) {
+  openMenu(anchor, m => {
+    colorSwatches(m, g);
     m.append(document.createElement('hr'));
-  }
-  menuItem(m, '<span>Sort tabs by site</span>', () => perform(async () => ({ msg: 'Sorted tabs by site', undo: await A.sortGroupBySite(g) })));
-  menuItem(m, `<span>${g.collapsed ? 'Expand' : 'Collapse'} in tab strip</span>`, () => perform(() => A.setCollapsed(g, !g.collapsed)));
-  menuItem(m, '<span>Ungroup (move tabs to Inbox)</span>', () => perform(async () => {
-    const undo = await A.ungroupGroup(g);
-    if (!onCard) view = { kind: 'inbox' };
-    return { msg: `Ungrouped “${esc(g.name)}”`, undo };
-  }));
-  if (onCard) { m.append(document.createElement('hr')); colorSwatches(m, g); }
-  m.append(document.createElement('hr'));
-  menuItem(m, `<span style="color:var(--danger)">Close group and its ${plural(g.tabs.length, 'tab')}</span>`,
-    () => perform(async () => ({ msg: `Closed “${esc(g.name)}” and ${plural(g.tabs.length, 'tab')}`, undo: await A.closeTabs(g.tabs.map(t => t.id)) })));
+    menuItem(m, `${ICON.pen}<span>Rename</span>`, () => B.openCard(g.id, { rename: true }));
+    menuItem(m, `${ICON.go}<span>Go to these tabs</span>`, () => doFocus(g));
+    menuItem(m, `${ICON.save}<span>Save and close</span>`, () => doSaveClose(g));
+    menuItem(m, `${ICON.inbox}<span>Ungroup the tabs</span>`, () => perform(async () => ({ msg: `Ungrouped “${esc(g.name)}”. Its tabs are in the Inbox.`, undo: await A.ungroupGroup(g) })));
+    m.append(document.createElement('hr'));
+    menuItem(m, '<span>Sort tabs by site</span>', () => perform(async () => ({ msg: 'Sorted tabs by site', undo: await A.sortGroupBySite(g) })));
+    menuItem(m, `<span>${g.collapsed ? 'Expand' : 'Collapse'} in tab strip</span>`, () => perform(() => A.setCollapsed(g, !g.collapsed)));
+    menuItem(m, `<span style="color:var(--danger)">Close its ${plural(g.tabs.length, 'tab')}</span>`,
+      () => perform(async () => ({ msg: `Closed “${esc(g.name)}” and ${plural(g.tabs.length, 'tab')}`, undo: await A.closeTabs(g.tabs.map(t => t.id)) })));
+  });
 }
 function sourceGroupId(ids) { const x = tabById(ids[0]); return x?.owner ? x.owner.id : 'inbox'; }
 function moveMenu(anchor, ids) {
@@ -679,7 +698,7 @@ function moveMenu(anchor, ids) {
       () => doMove(ids, g.id)));
     m.append(document.createElement('hr'));
     if (from !== 'inbox') menuItem(m, `${ICON.inbox}<span>Inbox (ungroup)</span>`, () => doMove(ids, 'inbox'));
-    menuItem(m, `<span style="width:10px;text-align:center;color:var(--muted)">+</span><span>New group</span>`, () => doMove(ids, { newGroup: '' }));
+    menuItem(m, `<span style="width:10px;text-align:center;color:var(--muted)">+</span><span>New task</span>`, () => doMove(ids, { newGroup: '' }));
   });
 }
 
@@ -733,6 +752,12 @@ function openByDomain() {
   });
 }
 
+/** Every site with two or more tabs becomes a task, without asking: Undo is on the toast. */
+const groupSites = () => perform(async () => {
+  const ps = domainProposals(model.inbox);
+  return ps.length ? { msg: `Made ${plural(ps.length, 'task')} from ${plural(ps.reduce((k, p) => k + p.tabs.length, 0), 'tab')}`, undo: await A.groupBySite(ps, model) } : null;
+});
+
 /* ---------- events ---------- */
 document.addEventListener('click', e => {
   if (menuEl && !menuEl.contains(e.target)) closeMenu();
@@ -775,7 +800,7 @@ function handleAction(act, row, e) {
   const a = act.dataset.act;
   const tid = row ? +row.dataset.id : null;
   const card = act.closest('[data-card]');
-  const g = card ? groupById(+card.dataset.card) : view.kind === 'group' ? groupById(view.id) : null;
+  const g = card ? groupById(+card.dataset.card) : null;
   const ws = () => workspaces.find(w => w.id === act.closest('[data-wid]').dataset.wid);
   if (a.startsWith('pr-') && PRUI.handlePrAction(a, act, e)) return;
   if ((a.startsWith('b-') || a.startsWith('ag-') || a.startsWith('wk-') || a.startsWith('ch-') || a === 'md-copy') && B.handleBoardAction(a, act, e)) return;
@@ -789,12 +814,9 @@ function handleAction(act, row, e) {
     case 'bulk-move': e.stopPropagation(); return moveMenu(act, [...selected]);
     case 'bulk-close': { const ids = [...selected]; selected.clear(); return doCloseTabs(ids); }
     case 'bulk-clear': selected.clear(); return renderMain();
-    case 'save-close': return doSaveClose(g);
-    case 'focus': return doFocus(g);
-    case 'rename': renaming = true; return renderMain();
-    case 'color': e.stopPropagation(); return openMenu(act, m => colorSwatches(m, g));
-    case 'group-more': e.stopPropagation(); return openMenu(act, m => groupMenu(m, g));
-    case 'card-more': e.stopPropagation(); return openMenu(act, m => groupMenu(m, g, true));
+    case 'card-more': e.stopPropagation(); return groupMenu(act, g);
+    case 'new-task': return B.startTask();
+    case 'group-sites': return groupSites();
     case 'sort': e.stopPropagation(); return sortMenu(act);
     case 'view': {
       const v = act.dataset.v;
@@ -811,6 +833,7 @@ function handleAction(act, row, e) {
       showAllTabs.has(key) ? showAllTabs.delete(key) : showAllTabs.add(key);
       return renderMain();
     }
+    case 'open-tabs': return setView({ kind: 'group', id: g.id, view: 'tabs' });
     case 'open': return setView(g ? { kind: 'group', id: g.id } : { kind: 'inbox' });
     case 'activate': { const x = tabById(tid); if (x) perform(() => A.activateTab(x.t)); return; }
     case 'by-domain': return openByDomain();
@@ -823,31 +846,26 @@ function handleAction(act, row, e) {
 }
 
 document.addEventListener('keydown', e => {
-  if (e.target.id === 'renameInput') {
-    if (e.key === 'Enter') commitRename();
-    if (e.key === 'Escape') { renaming = false; finishRename(); }
-    return;
-  }
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#pal').hidden ? openPalette() : closePalette(); return; }
   if (e.key === 'Escape') {
     if (menuEl) return closeMenu();
     if (!$('#modal').hidden) return closeModal();
   }
-  if (!mod && !e.altKey && !e.shiftKey && view.kind === 'dashboard' && boardMode() && $('#pal').hidden && $('#modal').hidden && !menuEl
-    && (!e.target.closest?.('input, textarea, select, [contenteditable]') || (e.key === 'Escape' && !e.defaultPrevented && e.target.closest('.b-detail'))) && (!e.target.closest?.('button') || e.target.closest('.b-row') || e.key !== 'Enter' && e.key !== ' ')) {
+  if (!mod && !e.altKey && !e.shiftKey && view.kind === 'dashboard' && $('#pal').hidden && $('#modal').hidden && !menuEl
+    && (!e.target.closest?.('input, textarea, select, [contenteditable]') || (e.key === 'Escape' && !e.defaultPrevented && e.target.closest('.b-detail'))) && (!e.target.closest?.('button') || e.key !== 'Enter' && e.key !== ' ')) {
     if (B.boardKey(e)) { e.preventDefault(); return; }
   }
   if (e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     const dir = e.key === 'ArrowUp' ? -1 : 1;
     const gEl = e.target.closest?.('#nav [data-gid]');
-    const tEl = !gEl && e.target.closest?.('.tabs [data-dtab]');
+    const tEl = !gEl && e.target.closest?.('.tabs [data-dtab], .b-detail [data-dtab]');
     if (gEl) {
       e.preventDefault();
       const m = neighborMove(model.groups, +gEl.dataset.gid, dir);
       if (m) doMoveGroup(+gEl.dataset.gid, m.targetId, m.place, { refocus: true });
     } else if (tEl) {
-      // On a group or Inbox page, Alt+↑/↓ moves the focused tab one place in the tab strip.
+      // On a card or the Inbox page, Alt+↑/↓ moves the focused tab one place in the tab strip.
       e.preventDefault();
       const id = +tEl.dataset.dtab;
       const x = tabById(id);
@@ -863,7 +881,7 @@ document.addEventListener('keydown', e => {
   }
 });
 /* ---------- drag and drop: reorder tabs and groups ---------- */
-// Tabs drag from dashboard cards, the dashboard's Inbox row, the group and Inbox pages and the
+// Tabs drag from cards, the dashboard's Inbox row, the Inbox page and the
 // sidebar's tab lists. Groups drag by a card's header or a sidebar row. Drops move the real tabs and
 // groups in Chrome's tab strip; every open Tab Desk page and the side panel then redraws from
 // Chrome's tab events, so they all stay in sync. Redraws wait until the drag ends.
@@ -935,7 +953,7 @@ document.addEventListener('dragstart', e => {
   if (!tEl && !gEl) return;
   if (tEl) {
     const id = +tEl.dataset.dtab;
-    // On a group or Inbox page, dragging a selected tab takes the whole selection along.
+    // On the Inbox page, dragging a selected tab takes the whole selection along.
     const ids = selected.size > 1 && selected.has(id) && tEl.closest('.tabs') ? allTabs(model).map(x => x.t.id).filter(t => selected.has(t)) : [id];
     drag = { kind: 'tab', ids };
   } else {
@@ -979,29 +997,14 @@ function endDrag() {
   if (deferred) { deferred = false; refresh(); }
 }
 
-document.addEventListener('focusout', e => { if (e.target.id === 'renameInput') commitRename(); });
 document.addEventListener('change', e => { if (e.target.matches?.('[data-bplace]')) B.onPlace(e.target); });
 ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, () => B.noteActivity(), { capture: true, passive: true }));
 chrome.tabs.onActivated.addListener(({ tabId }) => { const x = tabById(tabId); B.noteActiveTab(x?.t, x?.owner); });
 
-function finishRename() {
-  if (deferred) { deferred = false; refresh(); } else renderMain();
-}
-function commitRename() {
-  if (!renaming) return;
-  const g = groupById(view.id);
-  const v = $('#renameInput').value.trim();
-  renaming = false;
-  if (g && v !== g.title) {
-    const old = g.name;
-    perform(async () => ({ msg: `Renamed “${esc(old)}” to “${esc(v || 'Untitled group')}”`, undo: await A.renameGroup(g, v) }));
-  } else finishRename();
-}
-
 $('#dupBtn').onclick = openDuplicates;
 $('#openPalette').onclick = () => openPalette();
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
-// Right-click a tab (in a group, the Inbox or a task's card): Delegate this tab to › an agent.
+// Right-click a tab (in the Inbox or a task's card): Delegate this tab to › an agent.
 document.addEventListener('contextmenu', e => {
   const li = e.target.closest('li.tab[data-id], li.b-tabrow[data-tid]');
   if (!li || e.target.closest('input, textarea')) return;
@@ -1021,12 +1024,13 @@ function hl(text, q) {
 }
 
 function commands() {
-  const cur = view.kind === 'group' ? groupById(view.id) : null;
+  const cur = view.kind === 'dashboard' ? groupById(B.openCardId()) : null;
   const c = [];
   if (cur) {
-    c.push({ type: 'cmd', label: `Switch to “${cur.name}”`, sub: 'Expand it, collapse other groups, open its latest tab', ico: ICON.go, run: () => doFocus(cur) });
-    c.push({ type: 'cmd', label: `Save & close “${cur.name}”`, sub: 'Park this group in Workspaces', ico: ICON.save, run: () => doSaveClose(cur) });
+    c.push({ type: 'cmd', label: `Go to the tabs of “${cur.name}”`, sub: 'Expand it, collapse other groups, open its latest tab', ico: ICON.go, run: () => doFocus(cur) });
+    c.push({ type: 'cmd', label: `Save and close “${cur.name}”`, sub: 'Park this task in Workspaces', ico: ICON.save, run: () => doSaveClose(cur) });
   }
+  c.push({ type: 'cmd', label: 'New task', sub: 'Name it, then chat about it or add tabs', ico: ICON.plus, run: () => B.startTask() });
   const dc = duplicateCount(model);
   if (dc) c.push({ type: 'cmd', label: 'Close duplicate tabs', sub: `${plural(dc, 'extra tab')} open`, ico: ICON.copy, run: openDuplicates });
   const dp = domainProposals(model.inbox).length;
@@ -1034,7 +1038,7 @@ function commands() {
   c.push({ type: 'cmd', label: 'Show dashboard', sub: `All ${plural(model.groups.length, 'open group')} on one page`, ico: ICON.grid.replace('class="grid-ico"', ''), run: () => setView({ kind: 'dashboard' }) });
   c.push({ type: 'cmd', label: 'Go to Inbox', sub: plural(model.inbox.length, 'ungrouped tab'), ico: ICON.inbox.replace('class="inbox-ico"', ''), run: () => setView({ kind: 'inbox' }) });
   c.push({ type: 'cmd', label: 'Show workspaces', sub: `${workspaces.length} saved`, ico: ICON.stack, run: () => setView({ kind: 'workspaces' }) });
-  c.push({ type: 'cmd', label: cur ? 'Sleep tabs outside this group' : 'Sleep inactive tabs', sub: 'Free memory. Tabs stay open and reload when opened.', ico: ICON.bolt,
+  c.push({ type: 'cmd', label: cur ? `Sleep tabs outside “${cur.name}”` : 'Sleep inactive tabs', sub: 'Free memory. Tabs stay open and reload when opened.', ico: ICON.bolt,
     run: () => perform(async () => ({ msg: `Put ${plural(await A.sleepOtherTabs(model, cur?.id), 'tab')} to sleep` })) });
   return c;
 }
@@ -1054,10 +1058,13 @@ function buildItems(q) {
     const r = commands().map(c => ({ ...c, s: score(qq, c.label) })).filter(c => c.s > 0).sort((a, b) => b.s - a.s);
     return r.length ? [{ sec: 'Commands' }, ...r] : [];
   }
+  const now = new Map(B.tasksNow().map(t => [t.id, t]));
   const groups = model.groups.map((g, i) => ({
-    type: 'group', label: g.name, sub: `${plural(g.tabs.length, 'tab')}${i < 9 ? ` · Alt ${i + 1}` : ''}`, color: g.color,
+    type: 'group', label: g.name, sub: `${plural(g.tabs.length, 'tab')}${i < 9 ? ` · Alt ${i + 1}` : ''}`, color: g.color, now: now.get(g.id),
     run: () => setView({ kind: 'group', id: g.id }), alt: () => doFocus(g), close: () => doSaveClose(g),
   })).map(x => ({ ...x, s: score(q, x.label) })).filter(x => x.s > 0).sort((a, b) => b.s - a.s);
+  const { stage, moves } = B.movesFor(q);
+  const moveRows = moves.map(m => ({ type: 'cmd', label: `Move ${m.name} to ${m.label}`, sub: '', ico: ICON.move, run: () => B.setLane(m.id, m.to) }));
 
   let tabs = allTabs(model).map(({ t, owner }) => ({
     type: 'tab', label: titleOf(t), sub: shortUrl(t.url || t.pendingUrl), url: t.url || '', owner, last: t.lastAccessed || 0,
@@ -1070,8 +1077,11 @@ function buildItems(q) {
     .map(x => ({ ...x, s: score(q, x.label) })).filter(x => x.s > 0);
   const cmds = q ? commands().map(c => ({ ...c, s: score(q, c.label) })).filter(c => c.s > 40) : [];
   const secs = q
-    ? [['Tabs', tabs], ['Groups', groups], ['Workspaces · restore', ws], ['Commands', cmds]].sort((a, b) => (b[1][0]?.s || 0) - (a[1][0]?.s || 0))
-    : [['Groups', groups], ['Recent tabs', tabs], ['Workspaces · restore', ws]];
+    ? [['Tabs', tabs], ['Tasks', groups], ['Workspaces · restore', ws], ['Commands', cmds]].sort((a, b) => (b[1][0]?.s || 0) - (a[1][0]?.s || 0))
+    : [['Tasks', groups], ['Recent tabs', tabs], ['Workspaces · restore', ws]];
+  // "webhook test" asks for the move, so it comes first; otherwise moving comes after what you may be looking for.
+  if (moveRows.length) secs.splice(stage ? 0 : secs.length, 0, ['Move', moveRows]);
+  if (q && ![...now.values()].some(t => t.name === q)) secs.push(['New', [{ type: 'cmd', label: `New task “${q}”`, sub: '', ico: ICON.plus, run: () => B.addTask(q) }]]);
   const out = [];
   secs.forEach(([name, list]) => { if (list.length) out.push({ sec: name }, ...list); });
   return out;
@@ -1093,7 +1103,7 @@ function renderPalette() {
     else lead = `<span class="ico">${it.ico || ''}</span>`;
     const right = it.type === 'tab'
       ? (it.owner ? `<span class="grp"><span class="dot" style="--c:${cvar(it.owner.color)}"></span>${esc(it.owner.name)}</span>` : '<span class="grp">Inbox</span>')
-      : '';
+      : it.now ? `<span class="grp say-${it.now.state}">${esc(it.now.say)}</span>` : '';
     h += `<div class="pal-item" role="option" id="pi-${i}" data-i="${i}" aria-selected="${i === pal.sel}">${lead}<div class="main-t"><span class="l">${hl(it.label, qq)}</span>${it.sub ? `<span class="s">${hl(it.sub, qq)}</span>` : ''}</div>${right}</div>`;
   });
   $('#palList').innerHTML = h || `<div class="pal-empty">Nothing matches “${esc(q)}”.<br>Type <kbd>&gt;</kbd> to search commands.</div>`;
@@ -1109,7 +1119,7 @@ function renderFoot() {
   if (pal.mode) f += k('↵', 'move here') + k('Esc', 'back');
   else if (!it) f += k('Esc', 'close');
   else if (it.type === 'tab') f += k('↵', 'switch to tab') + k(`${MOD} ⌫`, 'close tab') + k(`${MOD} M`, 'move to group') + k('Esc', 'close');
-  else if (it.type === 'group') f += k('↵', 'show group') + k('Shift ↵', 'switch to group') + k(`${MOD} ⌫`, 'save &amp; close') + k('Esc', 'close');
+  else if (it.type === 'group') f += k('↵', 'open its card') + k('Shift ↵', 'go to its tabs') + k(`${MOD} ⌫`, 'save &amp; close') + k('Esc', 'close');
   else if (it.type === 'ws') f += k('↵', 'restore workspace') + k('Esc', 'close');
   else f += k('↵', 'run') + k('Esc', 'close');
   $('#palFoot').innerHTML = f;
@@ -1138,7 +1148,7 @@ function enterMove(ids, title) {
   m.hidden = false;
   m.textContent = `Move “${title.length > 28 ? title.slice(0, 28) + '…' : title}”`;
   $('#palInput').value = '';
-  $('#palInput').placeholder = 'Pick a group or type a new group name';
+  $('#palInput').placeholder = 'Pick a task or type a new name';
   renderPalette();
 }
 function runItem(it, which = 'run') { if (!it?.[which]) return; closePalette(); it[which](); }
@@ -1174,10 +1184,11 @@ async function start() {
   // Your lanes decide the statuses the AI picks from, so they load first.
   await B.loadLanes(() => render()).catch(e => console.error('Lanes failed to load', e));
   initSettings({ esc, toast, openModal, closeModal, render: () => render() });
-  await PRUI.initPr({ toast, redraw: () => { if (!drag && !renaming && (view.kind === 'dashboard' || view.kind === 'group')) renderMain(); } })
+  await PRUI.initPr({ toast, redraw: () => { if (!drag && view.kind === 'dashboard') renderMain(); } })
     .catch(e => console.error('PR badges failed to start', e));
   await B.initBoard({
-    model: () => model, openSettings, PRUI, A, ICON, PANEL, esc, toast, perform, titleOf, setView, doSaveClose, openModal, closeModal, fav,
+    model: () => model, openSettings, PRUI, A, ICON, PANEL, esc, toast, perform, titleOf, showDashboard, doSaveClose, openModal, closeModal, fav,
+    doRename, doMove, doCloseTabs, newGroup, groupMenu, moveMenu,
     renderMain: () => renderMain(), renderBoardIfShown,
   }).catch(e => console.error('Board failed to start', e));
   await refresh();
@@ -1214,6 +1225,25 @@ function agentFromHash(h = '') {
   if (!boardMode()) { dash.view = 'board'; saveDash(); renderMain(); }
   if (d && !B.openDelegateForTab(+d[1], d[2] || '')) toast('Put this tab in a group to delegate a task on it.');
   if (ag && !B.openRunCard(ag[1])) toast('That agent’s task isn’t open any more.');
+}
+
+/* ---------- the sidebar folds to icons, to leave the board room ---------- */
+{
+  const KEY = 'tabdesk.sidebarFolded';
+  const btn = $('#foldBtn');
+  let folded = true;
+  try { folded = localStorage.getItem(KEY) !== '0'; } catch {}
+  const show = () => {
+    $('.app').classList.toggle('is-folded', folded);
+    const label = folded ? 'Unfold the sidebar' : 'Fold the sidebar';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('aria-expanded', String(!folded));
+  };
+  if (btn) {
+    show();
+    btn.onclick = () => { folded = !folded; try { localStorage.setItem(KEY, folded ? '1' : '0'); } catch {} show(); B.reveal(); };
+  }
 }
 
 /* ---------- resizable sidebar ---------- */

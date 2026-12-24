@@ -63,6 +63,18 @@ try {
     await chrome.tabGroups.update(g2, { title: 'Incident 4821', color: 'red' });
   }, { a: `http://localhost:${port}`, b: `http://127.0.0.1:${port}` });
 
+  // The sidebar starts folded to icons; unfold it (remembered) to work with the group list.
+  const railW = () => page.$eval('.side', n => Math.round(n.getBoundingClientRect().width));
+  assert.equal(await railW(), 58, 'folded to icons at first');
+  assert.equal(await page.isVisible('[data-nav=group]'), false);
+  assert.equal(await page.isVisible('.nav-item[data-nav=workspaces]'), true, 'every page is one click away in the rail');
+  await page.click('#foldBtn');
+  assert.equal(await railW(), 272);
+  await page.reload();
+  await page.waitForSelector('[data-nav=group]');
+  assert.equal(await railW(), 272, 'unfolded is remembered');
+  step('the sidebar folds to icons, and remembers it');
+
   // Wait for both groups and their titles (a group shows as Untitled for a moment after it's made).
   await page.waitForFunction(() => [...document.querySelectorAll('[data-nav=group] .name')].map(n => n.textContent).join('|') === 'Checkout redesign|Incident 4821');
   const names = await page.$$eval('[data-nav=group] .name', ns => ns.map(n => n.textContent));
@@ -351,17 +363,82 @@ try {
   step('closing a watched tab stops its watcher at once');
 
   // Columns: the five stages side by side.
-  await page.waitForFunction(() => { const n = document.querySelector('.board.cols'); return n && getComputedStyle(n).gridTemplateColumns.split(' ').length === 5; });
+  await page.waitForFunction(() => { const n = document.querySelector('.board.cols .b-lanes'); return n && getComputedStyle(n).gridTemplateColumns.split(' ').length === 5; });
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-columns.png') });
-  // Keyboard: J selects the first row, Space opens it.
+  // Keyboard: J selects the first row, Enter or Space opens its card, Esc closes it.
   await page.click('.dash-count');
   if (await page.isVisible('.b-detail')) await page.keyboard.press('Escape');
-  await page.keyboard.press('j');
-  await page.keyboard.press(' ');
+  for (const key of ['Enter', ' ']) {
+    await page.keyboard.press('j');
+    await page.keyboard.press(key);
+    await page.waitForSelector('.b-detail');
+    assert.equal(await page.locator('tab-desk-picker').count(), 0);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.b-detail', { state: 'detached' });
+  }
+  step('columns layout and keyboard (J, Enter or Space, Esc)');
+
+  // With a card open, the board keeps its columns readable and scrolls to the card's own; it follows the card to another stage.
+  const inView = lane => page.$eval(`.b-lane[data-lane=${lane}]`, n => { const r = n.getBoundingClientRect(), b = n.closest('.b-lanes').getBoundingClientRect(); return r.left >= b.left - 1 && r.right <= b.right + 1; });
+  await page.click('[data-nav=group]:has-text("Incident 4821")');
   await page.waitForSelector('.b-detail');
-  await page.click('.b-views [data-view=tabs]');
+  const beside = await page.evaluate(() => ({ pane: document.querySelector('.pane').getBoundingClientRect().right, card: document.querySelector('.b-detail').getBoundingClientRect().left, lane: document.querySelector('.b-lane').getBoundingClientRect().width }));
+  assert.ok(beside.pane <= beside.card + 1, 'the card sits beside the board, not over it');
+  assert.ok(beside.lane >= 236, `columns stay readable (${beside.lane}px)`);
+  for (const lane of ['plan', 'ship', 'test']) {
+    await page.selectOption('.b-detail [data-bplace]', lane);
+    await page.waitForSelector(`.b-lane[data-lane=${lane}] ${brow('Incident 4821')}`);
+    assert.equal(await inView(lane), true, `${lane} is in view`);
+  }
+  assert.equal(await page.getAttribute('[data-nav=group]:has-text("Incident 4821")', 'aria-current'), 'true', 'the sidebar marks the open card');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'board-beside.png') });
   await page.keyboard.press('Escape');
-  step('columns layout and keyboard (J, Space, Esc)');
+  await page.waitForSelector('.b-detail', { state: 'detached' });
+  step('a card opens beside the board, which scrolls to its stage and follows it');
+
+  // New task: N, a name, Enter. It's a group with one new tab, and its chat is ready to type in.
+  await page.keyboard.press('n');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'bNewTask');
+  const field = await page.evaluate(() => { const b = document.querySelector('.b-newtask').getBoundingClientRect(), i = document.getElementById('bNewTask').getBoundingClientRect(); return { inside: i.left >= b.left && i.right <= b.right && i.bottom <= b.bottom, w: i.width }; });
+  assert.ok(field.inside && field.w > 120, `the name field fits its box (${field.w}px)`);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#bNewTask', { state: 'detached' });
+  await page.click('.b-lane[data-lane=build] [data-act=b-new]');
+  await page.keyboard.type('Incident 4821');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.toast:has-text("already have a task")');
+  await page.fill('#bNewTask', 'Write the changelog');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector(`.b-lane[data-lane=build] ${brow('Write the changelog')}`);
+  await page.waitForFunction(() => /^chMsg-/.test(document.activeElement?.id));
+  assert.equal(await page.evaluate(async () => (await chrome.tabs.query({ groupId: (await chrome.tabGroups.query({ title: 'Write the changelog' }))[0].id })).length), 1);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'new-task.png') });
+  // Its tabs come from the Inbox, from the card itself.
+  await page.click('.b-views [data-view=tabs]');
+  await page.click('.b-detail [data-act=b-inbox]');
+  await page.click('.b-inbox li:has-text("/news/1") [data-act=b-addtab]');
+  await page.waitForSelector('.b-detail .b-tabrow:has-text("/news/1")');
+  await page.click('.toast:has-text("Moved 1 tab") button:has-text("Undo")');
+  await page.waitForSelector('.b-inbox li:has-text("/news/1")');
+  step('New task: a name and Enter make it, with its chat ready; the card adds tabs from the Inbox');
+
+  // Search: a task's name and a stage move it; Enter on a task opens its card; a new name makes a task.
+  await page.keyboard.press('Control+k');
+  await page.fill('#palInput', 'changelog rev');
+  assert.equal(await page.textContent('.pal-item[aria-selected=true] .l'), 'Move Write the changelog to Review');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector(`.b-lane[data-lane=review] ${brow('Write the changelog')}`);
+  await page.keyboard.press('Control+k');
+  await page.fill('#palInput', 'checkout re');
+  assert.match(await page.textContent('.pal-item[aria-selected=true]'), /Checkout redesign.*Build/s);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.b-detail:has-text("Checkout redesign")');
+  await page.click('[data-nav=group]:has-text("Write the changelog")');
+  await page.click('.b-detail [data-act=b-menu]');
+  await page.click('.menu button:has-text("Close its 1 tab")');
+  await page.waitForFunction(() => document.querySelectorAll('.b-row').length === 2);
+  assert.equal(await page.isVisible('.b-detail'), false, 'its card goes with it');
+  step('search opens cards and moves tasks to a stage; the card’s menu closes the task');
 
   // Stacked: the stages one under another, for a vertical screen. Its own icon, remembered.
   await page.setViewportSize({ width: 1080, height: 1920 });
@@ -453,14 +530,16 @@ try {
 
   await page.click('.card:has-text("Incident 4821") [data-act=card-more]');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'dashboard-menu.png') });
-  await page.click('.menu button:has-text("Open details")');
-  await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Incident 4821');
+  await page.keyboard.press('Escape');
+  await page.click('.card:has-text("Incident 4821") .card-name');
+  await page.waitForSelector('.b-detail:has-text("Incident 4821")');
+  assert.equal(await page.isVisible('.card[data-card]'), true, 'the cards stay beside it');
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'dashboard-card.png') });
+  await page.keyboard.press('Alt+1');
+  await page.waitForSelector('.b-detail:has-text("Checkout redesign")');
   await page.click('[data-nav=dashboard]');
-  await page.waitForSelector('.card');
-  step('card menu opens the group detail, sidebar returns to the dashboard');
-
-  await page.click('[data-nav=group]:has-text("Checkout redesign")');
-  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'group.png') });
+  await page.waitForSelector('.b-detail', { state: 'detached' });
+  step('a name in the cards view and Alt+1–9 open the same card; Dashboard closes it');
 
   // Expand a group in the sidebar to list its tabs, then switch to one.
   await page.click('[data-gid]:has-text("Checkout redesign") .chev');
@@ -553,27 +632,35 @@ try {
   await undoToast();
   await waitSide(['Checkout redesign', 'Incident 4821']);
 
-  // Group page: drag rows, and Alt+Down moves the focused tab.
+  // On the card: drag tabs, and Alt+Up moves the focused one.
   await page.click('[data-nav=group]:has-text("Checkout redesign")');
-  const row = path => page.locator(`.tabs .tab:has-text("Page ${path}")`);
+  await page.click('.b-views [data-view=tabs]');
+  const row = path => page.locator(`.b-detail .b-tabrow:has-text("Page ${path}")`);
   await row('/checkout').dragTo(row('/docs'), { targetPosition: await edge(row('/docs'), 'after') });
   await waitPaths('Checkout redesign', ['/pr/1284', '/docs', '/checkout']);
-  await page.waitForFunction(() => document.querySelector('.tabs .tab:last-child .t')?.textContent === 'Page /checkout');
-  await page.focus('.tabs .tab:has-text("Page /checkout") input');
+  await page.waitForFunction(() => document.querySelector('.b-detail .b-tabrow:last-child .t')?.textContent === 'Page /checkout');
+  await page.focus('.b-detail .b-tabrow:has-text("Page /checkout") .b-tab');
   await page.keyboard.press('Alt+ArrowUp');
   await waitPaths('Checkout redesign', ['/pr/1284', '/checkout', '/docs']);
-  await page.waitForFunction(() => document.activeElement?.closest('.tab')?.textContent.includes('Page /checkout'));
+  await page.waitForFunction(() => document.activeElement?.closest('.b-tabrow')?.textContent.includes('Page /checkout'));
   await page.keyboard.press('Alt+ArrowUp');
   await waitPaths('Checkout redesign', ['/checkout', '/pr/1284', '/docs']);
-  step('drag a row on the group page, and Alt+Up moves it back');
+  step('drag a tab on the card, and Alt+Up moves it back');
 
-  // Rename + color.
-  await page.click('[data-nav=group]:has-text("Checkout redesign")');
-  await page.click('[data-act=rename]');
-  await page.fill('#renameInput', 'Checkout v3');
+  // Rename in place (Esc and an empty name keep the old one), and the color from the menu.
+  const nameNow = () => page.textContent('.b-detail .b-dhead .nm');
+  await page.click('.b-detail [data-act=b-rename]');
+  await page.fill('#bName', 'Nope');
+  await page.keyboard.press('Escape');
+  assert.equal(await nameNow(), 'Checkout redesign');
+  await page.click('.b-detail [data-act=b-rename]');
+  await page.fill('#bName', 'Checkout v3');
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Checkout v3');
-  step('rename group');
+  await page.waitForFunction(() => document.querySelector('.b-detail .b-dhead .nm')?.textContent === 'Checkout v3');
+  await page.click('.b-detail [data-act=b-menu]');
+  await page.click('.menu .swatches [aria-label=Purple]');
+  await page.waitForFunction(async () => (await chrome.tabGroups.query({ title: 'Checkout v3' }))[0]?.color === 'purple');
+  step('rename a task on its card, and pick its color');
 
   // Palette: find a news tab and move it into a new group.
   await page.keyboard.press('Control+k');
@@ -593,19 +680,21 @@ try {
 
   // Save & close, then restore.
   await page.click('[data-nav=group]:has-text("Incident 4821")');
-  await page.click('[data-act=save-close]');
+  await page.click('.b-detail [data-act=b-menu]');
+  await page.click('.menu button:has-text("Save and close")');
   await page.waitForFunction(() => [...document.querySelectorAll('[data-nav=ws] .name')].some(n => n.textContent === 'Incident 4821'));
   const saved = await page.evaluate(() => chrome.storage.local.get('workspaces'));
   assert.equal(saved.workspaces[0].tabs.length, 2);
   step('save & close stores the workspace and closes its tabs');
 
-  await page.click('[data-nav=workspaces]');
+  await page.click('[data-nav=workspaces]:visible');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'workspaces.png') });
   await page.click('[data-act=restore]');
   await page.waitForFunction(() => [...document.querySelectorAll('[data-nav=group] .name')].some(n => n.textContent === 'Incident 4821'));
+  await page.waitForSelector('.b-detail:has-text("Incident 4821")');
   const left = await page.evaluate(() => chrome.storage.local.get('workspaces'));
   assert.equal(left.workspaces.length, 0);
-  step('restore reopens the group');
+  step('restore reopens the group, on its card');
 
   // Undo from the toast (restore → back to saved).
   await page.click('.toast button');
@@ -620,12 +709,17 @@ try {
 
   // Move a grouped tab via the row menu to the Inbox.
   await page.click('[data-nav=group]:has-text("Checkout v3")');
-  const rows = await page.$$eval('.tab', r => r.length);
-  await page.hover('.tab >> nth=0');
-  await page.click('.tab >> nth=0 >> [data-act=move]');
+  await page.click('.b-views [data-view=tabs]');
+  const rows = await page.$$eval('.b-detail .b-tabrow', r => r.length);
+  await page.hover('.b-detail .b-tabrow >> nth=0');
+  await page.click('.b-detail .b-tabrow >> nth=0 >> [data-act=b-tabmove]');
   await page.click('.menu button:has-text("Inbox")');
-  await page.waitForFunction(n => document.querySelectorAll('.tab').length === n - 1, rows);
-  step('move tab to Inbox from the row menu');
+  await page.waitForFunction(n => document.querySelectorAll('.b-detail .b-tabrow').length === n - 1, rows);
+  await page.click('.b-detail .b-tabrow >> nth=0 >> [data-act=b-tabclose]');
+  await page.waitForFunction(n => document.querySelectorAll('.b-detail .b-tabrow').length === n - 2, rows);
+  await page.click('.toast:has-text("Closed") button:has-text("Undo")');
+  await page.waitForFunction(n => document.querySelectorAll('.b-detail .b-tabrow').length === n - 1, rows);
+  step('move a tab to the Inbox and close one from the card, with Undo');
 
   await page.click('[data-nav=inbox]');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'inbox.png') });
@@ -734,15 +828,16 @@ try {
   await page.waitForFunction(([c, t]) => document.querySelector(`.card[data-card="${c}"] .card-tab .t`)?.textContent === t, [cid, second]);
   step('drag a tab in the side panel; the full page shows the new order');
 
-  // "Full dashboard" focuses the existing Tab Desk tab; a group name opens that group there.
+  // "Full dashboard" focuses the existing Tab Desk tab; a group name opens its card in the panel.
   const dashTabs = () => sw.evaluate(async url => (await chrome.tabs.query({})).filter(t => t.url.startsWith(url)).length, `chrome-extension://${extId}/dashboard.html`);
   await panel.click('[data-act=open-full]');
   assert.equal(await dashTabs(), 1, 'reuses the open Tab Desk tab');
   const gName = await panel.textContent('.card-name >> nth=0');
   await panel.click('.card-name >> nth=0');
-  await page.waitForFunction(n => document.querySelector('.pane-head h1')?.textContent === n, gName);
-  assert.equal(await panel.isVisible('.card[data-card]'), true, 'the panel stays on its dashboard');
-  step('side panel opens the full dashboard, on a group when you click its name');
+  await panel.waitForSelector(`.b-detail:has-text("${gName}")`);
+  await panel.click('.b-detail [data-act=b-close]');
+  await panel.waitForSelector('.b-detail', { state: 'detached' });
+  step('side panel opens the full dashboard; a name opens its card in the panel');
 
   // Settings → Tab strip: collapse the other groups when you switch to a grouped tab.
   const stripState = () => sw.evaluate(async () => (await chrome.tabGroups.query({})).map(g => ({ id: g.id, collapsed: g.collapsed })));
@@ -781,6 +876,16 @@ try {
   for (let k = 0; k < 30 && !opened; k++) { opened = await dashTabs(); if (!opened) await panel.waitForTimeout(100); }
   assert.equal(opened, 1, 'opens a new Tab Desk tab');
   step('side panel opens a new full dashboard tab when none is open');
+
+  // With no task yet, the panel offers to make them from the open tabs, by site.
+  await sw.evaluate(async () => { const ts = (await chrome.tabs.query({})).filter(t => t.groupId !== -1); await chrome.tabs.ungroup(ts.map(t => t.id)); });
+  await panel.waitForSelector('.start [data-act=group-sites]');
+  assert.match(await panel.textContent('.start h2'), /^Turn your \d+ open tabs into tasks$/);
+  if (SHOTS) await panel.screenshot({ path: join(SHOTS, 'side-panel-start.png') });
+  const siteCount = await panel.locator('.start li').count();
+  await panel.click('[data-act=group-sites]');
+  await panel.waitForFunction(n => document.querySelectorAll('.card[data-card]:not(.inbox)').length === n, siteCount);
+  step('an empty side panel groups the open tabs by site in one click');
 
   assert.deepEqual(errors, []);
   step('no page errors');

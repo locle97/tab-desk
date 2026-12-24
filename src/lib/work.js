@@ -83,11 +83,15 @@ export const runningNow = runs => runs.filter(r => LIVE.has(r.status)).map(r => 
 /** The working agent that may edit in this folder, or nothing. */
 export const editorIn = (busy, folder) => { const f = normFolder(folder); return f ? busy.find(b => editing(b.level) && (b.folder === f || b.cwd === f)) : null; };
 
-/** Each agent with how it's doing: [{ agent, state: 'ask'|'working'|'ready', count }], in your order. */
-export function teamState(agents, runs) {
-  return agents.map(agent => {
-    const mine = runs.filter(r => r.agentId === agent.id && !isResolved(r));
-    const ask = mine.filter(waitsForYou).length, live = mine.filter(r => LIVE.has(r.status)).length;
-    return { agent, state: ask ? 'ask' : live ? 'working' : 'ready', count: ask || live };
-  });
+/**
+ * The team line: what needs you, then what's done and not seen yet, then what's in progress, one entry per
+ * agent and state, and the agents with nothing going on.
+ * @returns {{busy: {agent, state: 'ask'|'done'|'working', runs: object[]}[], ready: object[]}}
+ */
+export function teamLine(agents, runs) {
+  const stateOf = r => (isResolved(r) ? '' : waitsForYou(r) ? 'ask' : LIVE.has(r.status) ? 'working' : r.status === 'done' && !r.seen ? 'done' : '');
+  const busy = ['ask', 'done', 'working'].flatMap(state => agents
+    .map(agent => ({ agent, state, runs: runs.filter(r => r.agentId === agent.id && stateOf(r) === state) }))
+    .filter(x => x.runs.length));
+  return { busy, ready: agents.filter(a => !busy.some(x => x.agent === a && x.state !== 'done')) };
 }
