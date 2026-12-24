@@ -260,3 +260,21 @@ test('images and a long chat come along as files: shown to the model, or there t
   st = await until('pics0001', s => s.status === 'done' && s.taken.includes('m3'));
   assert.match(st.answers.at(-1).text, /and that \(1 image: image\/webp\)/);
 });
+
+test('foldEvent: how much of its context an agent has used, and what each answer cost', () => {
+  const say = (usage, o = {}) => ({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'Hi' }], usage }, ...o });
+  let s = agentState({ id: 'abcdef', sessionId: 'S', cwd: '/w', folder: '/f' });
+  s = foldEvent(s, { type: 'system', subtype: 'init', session_id: 'S', model: 'claude-sonnet-5-6' });
+  s = foldEvent(s, say({ input_tokens: 5, cache_read_input_tokens: 20000, cache_creation_input_tokens: 900, output_tokens: 1 }));
+  assert.equal(s.context, 20906);
+  s = foldEvent(s, say({ input_tokens: 90000 }, { parent_tool_use_id: 't1' }));
+  assert.equal(s.context, 20906, 'a helper agent has a context of its own');
+  s = foldEvent(s, say({ input_tokens: 0, output_tokens: 0 }));
+  assert.equal(s.context, 20906, 'Claude Code’s own error messages count nothing');
+  s = foldEvent(s, { type: 'result', result: 'Hi', num_turns: 1, total_cost_usd: 0.06, session_id: 'S', modelUsage: { 'claude-haiku-5-5': { contextWindow: 200000 }, 'claude-sonnet-5-6': { contextWindow: 1000000 } } });
+  assert.equal(s.window, 1000000, 'the window of the model it runs on');
+  assert.equal(s.answers.at(-1).cost, 0.06);
+  s = foldEvent({ ...s, costBefore: 0.06 }, { type: 'result', result: 'More', num_turns: 1, total_cost_usd: 0.1, session_id: 'S' });
+  assert.ok(Math.abs(s.answers.at(-1).cost - 0.04) < 1e-9, 'a later answer costs what it added');
+  assert.equal(s.window, 1000000);
+});

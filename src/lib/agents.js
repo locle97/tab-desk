@@ -127,7 +127,7 @@ export const newRunId = (now = Date.now()) => `${now.toString(36)}${Math.random(
 /** The fields of a helper state kept on a run in storage (steps capped, so storage stays small). */
 export function mergeState(run, st) {
   if (!st) return run;
-  const pick = ['status', 'sessionId', 'cwd', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
+  const pick = ['status', 'sessionId', 'cwd', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'context', 'window', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
   const out = { ...run };
   for (const k of pick) if (st[k] !== undefined) out[k] = st[k];
   if (!st.level) out.level = run.level; // an older helper doesn't say
@@ -187,6 +187,9 @@ export const STATUS_LABEL = { starting: 'Starting', running: 'Working', done: 'D
 
 const mins = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 export const money = v => (v > 0 ? (v < 0.01 ? '<$0.01' : `$${v.toFixed(2)}`) : '');
+
+/** A token count, short: "<1k", "48k", "1M", "1.3M". */
+export const tokens = n => { const k = Math.round(n / 1000); return !n ? '0' : k < 1 ? '<1k' : k < 1000 ? `${k}k` : `${Math.round(n / 1e5) / 10}M`; };
 
 /** One line about where a run is: "Working for 12 min · $0.41", "Finished 4 min ago · 14 min · $0.63". */
 export function runMeta(run, now = Date.now()) {

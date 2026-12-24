@@ -76,7 +76,7 @@ onWorkspacesChanged(list => { workspaces = list; render(); if (!$('#pal').hidden
 chrome.runtime.onMessage.addListener(msg => {
   if (PANEL) return; // these are for the full page
   if (msg?.type === 'open-palette') openPalette();
-  if (msg?.type === 'show-view') { const v = viewFromHash(msg.view); if (v) setView(v); watchFromHash(msg.view); }
+  if (msg?.type === 'show-view') { const v = viewFromHash(msg.view); if (v) setView(v); agentFromHash(msg.view); }
 });
 
 /* ---------- toast + running actions ---------- */
@@ -1187,7 +1187,7 @@ async function start() {
   if (hash) history.replaceState(null, '', location.pathname);
   setView((!PANEL && viewFromHash(hash)) || { kind: 'dashboard' });
   if (hash === 'palette') openPalette();
-  watchFromHash(hash);
+  agentFromHash(hash);
   if (PANEL) chatFromMenu((await chrome.storage.session.get(CHAT_OPEN_KEY))[CHAT_OPEN_KEY]).catch(e => console.error(e));
 }
 start();
@@ -1207,20 +1207,13 @@ async function chatFromMenu(ask) {
 }
 if (PANEL) chrome.storage.session.onChanged.addListener(ch => { if (ch[CHAT_OPEN_KEY]?.newValue && selfWindowId != null) chatFromMenu(ch[CHAT_OPEN_KEY].newValue).catch(e => console.error(e)); });
 
-/** "More options…" from the page's right-click menu (#watch=<tab id>): the board's Watch sheet for that tab. */
-function watchFromHash(h = '') {
-  // Delegate to an agent… from the right-click menu, and a click on an agent's notification.
+/** Delegate to an agent… from the right-click menu (#delegate=<tab id>), and a click on an agent's notification (#agent=<run>). */
+function agentFromHash(h = '') {
   const d = /^delegate=(\d+)(?::([a-z0-9-]{1,48}))?$/.exec(h), ag = /^agent=([a-z0-9]+)$/.exec(h);
-  if ((d || ag) && !PANEL) {
-    if (!boardMode()) { dash.view = 'board'; saveDash(); renderMain(); }
-    if (d && !B.openDelegateForTab(+d[1], d[2] || '')) toast('Put this tab in a group to delegate a task on it.');
-    if (ag && !B.openRunCard(ag[1])) toast('That agent’s task isn’t open any more.');
-    return;
-  }
-  const m = /^watch=(\d+)$/.exec(h);
-  if (!m || PANEL) return;
+  if (!(d || ag) || PANEL) return;
   if (!boardMode()) { dash.view = 'board'; saveDash(); renderMain(); }
-  if (!B.openWatchForTab(+m[1])) toast('Put this tab in a group to watch it with more options, or pick a part from its right-click menu.');
+  if (d && !B.openDelegateForTab(+d[1], d[2] || '')) toast('Put this tab in a group to delegate a task on it.');
+  if (ag && !B.openRunCard(ag[1])) toast('That agent’s task isn’t open any more.');
 }
 
 /* ---------- resizable sidebar ---------- */

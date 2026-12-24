@@ -3,7 +3,7 @@
 // History lists the card's earlier chats.
 // Rules: lib/chat.js. Storage: lib/chat-run.js. The background page sends the messages.
 
-import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, findChats, chatResolved, canResolve, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, starters } from './lib/chat.js';
+import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, chatUsage, findChats, chatResolved, canResolve, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, starters } from './lib/chat.js';
 import * as CR from './lib/chat-run.js';
 import * as IM from './lib/images.js';
 import * as WR from './lib/work-run.js';
@@ -11,7 +11,7 @@ import * as AR from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
 import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
-import { LIVE, LEVELS, MAX_MESSAGE, money, doingOf, doingDetail } from './lib/agents.js';
+import { LIVE, LEVELS, MAX_MESSAGE, money, tokens, doingOf, doingDetail } from './lib/agents.js';
 import { parseMention, mentionAt, matchAgents } from './lib/work.js';
 import { markdown, plain } from './lib/markdown.js';
 import { prKey } from './lib/pr.js';
@@ -280,7 +280,14 @@ function composer(r, { chat, item, agent, live }) {
         <button class="ch-mode${allow ? ' on' : ''}" data-act="ch-mode" type="button" aria-pressed="${allow}" title="${esc(allow ? `${LEVELS[lv].sub} Click for Look only.` : 'It reads and searches, and changes nothing. Click to let it change files.')}">${allow ? ICO.pen : ICO.eye}<span>${allow ? 'Can change files' : 'Look only'}</span></button>
         <label class="ch-add" title="Add an image. ${esc(PASTE)} pastes one.">${ICO.img}<input type="file" data-chpics accept="image/png,image/jpeg,image/gif,image/webp" multiple aria-label="Add an image"></label>
         <span class="grow"></span>
-        ${stop ? `<button class="ch-send stop" data-act="ch-stop" data-run="${esc(stop.id)}" type="button" title="Stop ${esc(stop.name)}" aria-label="Stop ${esc(stop.name)}">${ICO.stop}</button>` : `<button class="ch-send" data-act="ch-send" type="button" title="Send (Enter)" aria-label="Send">${ICO.send}</button>`}</div></div><p class="ch-keys">Enter sends. ${ALT}+Enter starts a new line. ${PASTE} pastes an image.</p></div>`;
+        ${stop ? `<button class="ch-send stop" data-act="ch-stop" data-run="${esc(stop.id)}" type="button" title="Stop ${esc(stop.name)}" aria-label="Stop ${esc(stop.name)}">${ICO.stop}</button>` : `<button class="ch-send" data-act="ch-send" type="button" title="Send (Enter)" aria-label="Send">${ICO.send}</button>`}</div></div><div class="ch-foot">${usageHtml(chatUsage(chat, item, AG.allRuns(), agent.id))}<p class="ch-keys">Enter sends. ${ALT}+Enter starts a new line. ${PASTE} pastes an image.</p></div></div>`;
+}
+/** Under the message box: how much of its context the agent you write to has in use, and what this chat has cost. */
+function usageHtml({ cost, now }) {
+  const esc = ctx.esc, high = now?.full >= 0.75, pct = Math.round((now?.full || 0) * 100);
+  const why = now && `${now.window ? `${now.name} has ${pct}% of its context in use` : `${now.name} has ${tokens(now.context)} tokens in its context`}: what was said in this chat, and what it read for it. It reads all of that again with every message, so a larger one costs more. New chat starts empty.`;
+  if (!now && !cost) return '';
+  return `<p class="ch-usage">${now ? `<span class="ch-ctx${high ? ' high' : ''}" title="${esc(why)}">${now.window ? `<i class="ch-meter" aria-hidden="true"><i style="width:${Math.max(4, pct)}%"></i></i>` : ''}Context ${tokens(now.context)}${now.window ? ` of ${tokens(now.window)}` : ''}${high ? ', nearly full' : ''}</span> ` : ''}${cost ? `<span title="What this chat’s agents have used so far, at API prices, as Claude Code counts it after each answer. On a Claude plan you don’t pay this; it counts toward your plan’s limits.">${money(cost)} so far</span>` : ''}</p>`;
 }
 const MAC = /Mac/.test(navigator.platform), ALT = MAC ? 'Option' : 'Alt', PASTE = MAC ? '⌘V' : 'Ctrl+V';
 const menuList = () => matchAgents(menu.query, AG.agentList());
@@ -525,4 +532,3 @@ export function chatLinks(r) {
 export function copy(text, el) {
   navigator.clipboard.writeText(text).then(() => { const was = el.textContent; el.textContent = 'Copied'; setTimeout(() => { el.textContent = was; }, 1500); }, () => ctx.toast('Couldn’t copy to the clipboard.'));
 }
-export const costOf = r => money(runsOfChat(chatOf(r).chat, WK.itemOf(r), AG.allRuns()).reduce((n, x) => n + (x.costUsd || 0), 0));
