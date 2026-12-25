@@ -7,7 +7,7 @@
 //   cardChatsOld: { [work item id]: [chat] }      its earlier ones (History), newest first
 //   chat: { id, since, reopened, closed, resolved (when you resolved it), cutAt, told: { [run id]: hash of the tabs it has }, heard: { [run id]: [ids of messages it was told] }, msgs: [msg] }
 //     yours:       { id, at, from: 'you', text, agentId, agentName, edit, model, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo (the task of an agent you delegated to),
-//                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote } or { note: id, title, quote } (a note of the card's context), got: { msgs, images, tabs, again, context: { now, notes: [{ id, title }] } } (what a new agent was given),
+//                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote } or { note: id, title, quote } (a note of the card's context), got: { msgs, images, tabs, again, context: { now, notes: [{ id, title }] }, tokens (its whole first input, once known) } (what a new agent was given),
 //                    save: { of (the answer's id, or ''), quote, marked } (you asked to save something to the context) }
 //     an agent's:  { id: '<run>:<n>', at, from: 'agent', runId, agentId, name, text, error, stopped, startedAt, count, steps, level, wrote (what it put in the card's context: context.js) }
 
@@ -102,6 +102,8 @@ export function syncChat(chat, item, runs, now = Date.now()) {
     msgs = at < 0 ? [...msgs, m] : [...msgs.slice(0, at), m, ...msgs.slice(at)];
   };
   for (const run of runsOfChat(was, item, runs)) {
+    // Kept with the message: the run itself goes when there are many newer ones.
+    if (run.firstInput) msgs = msgs.map(m => (m.got && m.runId === run.id && !m.got.tokens ? { ...m, got: { ...m.got, tokens: run.firstInput } } : m));
     if (!msgs.some(m => m.runId === run.id)) {
       // Started with Delegate: say what it was asked. (A chat's own run is still being written down.)
       if (run.chat || (run.created || 0) <= (was.cutAt || 0)) continue;

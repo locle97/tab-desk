@@ -494,6 +494,7 @@ try {
   await page.waitForSelector('.ch-msg .md:has-text("Done.")', { timeout: 15000 });
   await page.click('.ch-got [data-act=ch-got]');
   await page.waitForFunction(() => document.querySelectorAll('.ch-notes b').length === 2);
+  await page.waitForSelector('.ch-first:has-text("First input: 43,705 tokens")');
   await shot('context-new-chat');
   const picked = (await runs()).find(r => r.task === 'Pick up the fix');
   const given = readFileSync(join(agentsDir, picked.id, 'prompt.txt'), 'utf8');

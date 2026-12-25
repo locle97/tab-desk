@@ -194,3 +194,13 @@ test('what a chat has cost, and how full the context of the agent you write to i
   assert.equal(chatUsage(chat, item(), runs, 'investigator').run, null);
   assert.equal(syncChat({ msgs: [you()] }, item(), [run({ answers: [answer(1, 'Hi', { cost: 0.4 })] })], 30).msgs.at(-1).cost, 0.4);
 });
+
+test('syncChat: how large an agent’s first input was stays with the message that started it', () => {
+  const chat = { msgs: [you({ id: 'm1', runId: 'r1', got: { msgs: 2, images: 0, tabs: 1, again: false } }), you({ id: 'm2', runId: 'r1' })] };
+  assert.equal(syncChat(chat, item(), [run({ status: 'running' })], 30), chat, 'not known yet');
+  const got = syncChat(chat, item(), [run({ status: 'running', firstInput: 14200 })], 30);
+  assert.equal(got.msgs[0].got.tokens, 14200);
+  assert.equal(got.msgs[1].got, undefined);
+  assert.equal(syncChat(got, item(), [], 31), got, 'kept once the run is gone');
+  assert.equal(syncChat(got, item(), [run({ status: 'running', firstInput: 14200 })], 31), got);
+});

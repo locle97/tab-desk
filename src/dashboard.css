@@ -1446,6 +1446,8 @@ body.panel .b-dhead { padding: 10px 8px 4px 14px; } body.panel .b-views { paddin
 .ch-got { margin-top: -8px; font-size: 13px; color: var(--muted); }
 .ch-got .link { margin-left: 6px; font-size: 13px; }
 .ch-got ul { margin: 8px 0 0; padding: 11px 14px 11px 30px; border: 1px solid var(--line); border-radius: 10px; line-height: 1.7; color: var(--ink); }
+.ch-got .ch-first b { font-weight: 600; }
+.ch-got .ch-first span { display: block; line-height: 1.45; color: var(--muted); }
 .ch-you .ch-pic { display: block; max-width: 260px; }
 .ch-you .ch-pic img { display: block; max-width: 100%; height: auto; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
 .ch-you .ch-under a { color: inherit; }
