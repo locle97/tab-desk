@@ -10,7 +10,9 @@ import {
 import { factsOf } from './lib/guide.js';
 import { markdown } from './lib/markdown.js';
 import { CLAUDE_EFFORTS } from './lib/ai-core.js';
-import { contextOfTabs, itemFor } from './lib/work-run.js';
+import { contextOfTabs, itemFor, startOnCard } from './lib/work-run.js';
+import { treeIn } from './lib/work.js';
+import * as WK from './work-ui.js';
 import * as AI from './lib/ai.js';
 import { PRESETS, presetById, agentFor, presetOfAgent, taskForTab } from './lib/quick-delegate.js';
 import { delegateTabTo, ensureGroup } from './lib/quick-run.js';
@@ -297,12 +299,12 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
     let folderTouched = false;
     const paintPerm = () => { $b('#agPerm').textContent = `May ${LEVEL_SHORT[pick.level]}. Stops after ${pick.minutes} min${pick.usd ? ` or ${money(pick.usd)} of usage` : ''}.`; };
     paintPerm();
-    // Agents work right in the folder: say so when another one works there now (they share one checkout).
+    // Say so when another agent works in the same place now, the folder or the card's worktree (they share one checkout).
     const paintShared = () => {
-      const busy = folderBusy(runs, $b('#agFolder').value);
+      const v = $b('#agFolder').value, tree = treeIn(WK.itemOf(r), v), busy = tree === undefined ? [] : folderBusy(runs, v, tree);
       const el = $b('#agShared');
       el.hidden = !busy.length;
-      el.innerHTML = busy.length ? `${BOT}<span><b>${busy.map(x => esc(x.name)).join(', ')}</b> ${busy.length === 1 ? 'is' : 'are'} working in this folder too. They share one checkout: give them tasks on different files, and this one won’t switch branches.</span>` : '';
+      el.innerHTML = busy.length ? `${BOT}<span><b>${busy.map(x => esc(x.name)).join(', ')}</b> ${busy.length === 1 ? 'is' : 'are'} working in this ${tree ? 'worktree' : 'folder'} too. They share one checkout: give them tasks on different files, and this one won’t switch branches.</span>` : '';
     };
     paintShared();
     function choose(a) {
@@ -368,7 +370,8 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
       if (!(await native)) { ctx.toast('Chrome didn’t allow talking to the Claude Code helper. Set it up in Settings › General › Cloud › Claude Code.'); return; }
       btn.disabled = true; btn.textContent = 'Starting…';
       try {
-        const run = await AR.startRun({ agent: pick, itemId: (await itemFor({ id: r.g.id, name: r.name })).id, group: r.name, groupId: r.g.id, task, items: chosen, folder, model: $b('#agModel').value, effort: $b('#agEffort').value,
+        const item = await itemFor({ id: r.g.id, name: r.name });
+        const run = await startOnCard(item, { pr, agent: pick, itemId: item.id, group: r.name, groupId: r.g.id, task, items: chosen, folder, model: $b('#agModel').value, effort: $b('#agEffort').value,
           branch: pr?.head || '', repo, prUrl: pr?.url || '' });
         ctx.closeModal();
         toggled.set(run.id, true);
@@ -387,7 +390,7 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
 
 export function agentsPanelHtml() {
   return `<h3 class="first">Agents</h3>
-    <p class="ai-muted ai-small">Hand a task to an agent from a task’s <b>Delegate</b> button. Each run is a Claude Code session on this computer, through the Claude Code helper (Settings › General › Cloud), with your Claude Code sign-in. It works right in the folder you pick (switching to the pull request’s branch when the checkout is clean), keeps going with Chrome closed, and notifies you when it’s done or needs you. A task can have several agents working at once (up to 5 in all). Usage counts toward that Claude account.</p>
+    <p class="ai-muted ai-small">Hand a task to an agent from a task’s <b>Delegate</b> button. Each run is a Claude Code session on this computer, through the Claude Code helper (Settings › General › Cloud), with your Claude Code sign-in. In a git repo it works in a worktree of the task’s own, which Claude Code makes, so your folder stays as it is. It keeps going with Chrome closed, and notifies you when it’s done or needs you. A task can have several agents working at once (up to 5 in all). Usage counts toward that Claude account.</p>
     <div class="ag-list" id="agList"></div>
     <div class="wp-foot"><button class="link ai-small" id="agAdd" type="button">+ Add an agent</button><button class="link ai-small" id="agReset" type="button">Add the starter agents</button></div>
     <p class="ai-muted ai-small">What it may do is enforced with Claude Code’s own permission rules: a guard against mistakes, not a sandbox. For anything else the agent asks you in the chat; what you always allow is under <b>Permissions</b>.</p>`;

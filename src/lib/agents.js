@@ -137,7 +137,7 @@ export const newRunId = (now = Date.now()) => `${now.toString(36)}${Math.random(
 /** The fields of a helper state kept on a run in storage (steps capped, so storage stays small). */
 export function mergeState(run, st) {
   if (!st) return run;
-  const pick = ['status', 'sessionId', 'cwd', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'context', 'firstInput', 'window', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
+  const pick = ['status', 'sessionId', 'cwd', 'tree', 'treeFailed', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'context', 'firstInput', 'window', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
   const out = { ...run };
   for (const k of pick) if (st[k] !== undefined) out[k] = st[k];
   out.asks = st.asks || [];
@@ -181,12 +181,12 @@ export function groupChipShort(list) {
   return { needs_you: 'Needs you', done: head.talk ? 'Answered' : 'Done', failed: 'Failed', limit: 'Hit its limit', stopped: 'Stopped' }[head.status] || STATUS_LABEL[head.status] || '';
 }
 
-/** The working runs (of any task) in this folder now. Agents share one checkout there, so the sheet says so and each is told. */
-export function folderBusy(runs, folder) {
+/** The working runs (of any task) in this folder now, or in this worktree of it (tree: its name). Agents share one checkout there, so the sheet says so and each is told. */
+export function folderBusy(runs, folder, tree = '') {
   const norm = p => String(p || '').trim().replace(/[\\/]+$/, '');
   const f = norm(folder);
   if (!f) return [];
-  return (runs || []).filter(r => LIVE.has(r.status) && !r.worktree && (norm(r.folder) === f || norm(r.cwd) === f));
+  return (runs || []).filter(r => LIVE.has(r.status) && !r.worktree && (r.tree || '') === (tree || '') && (norm(r.folder) === f || norm(r.cwd) === f));
 }
 
 /** A command to take the session over in a terminal. */
@@ -252,7 +252,7 @@ function stepNow(run) {
 export function doingOf(run) {
   if (!LIVE.has(run?.status)) return '';
   if (/^Stopping/.test(run.now || '')) return 'Stopping';
-  if (run.status === 'starting') return 'Starting';
+  if (run.status === 'starting') return /worktree/.test(run.now || '') ? 'Making its worktree' : 'Starting';
   if (askOf(run)) return 'Waiting for your OK';
   const s = stepNow(run);
   if (!s) return 'Thinking';

@@ -3,7 +3,7 @@
 // Loads the extension in Chromium with the real Claude Code helper and a fake `claude`.
 // Run with: npm run smoke:work   (SHOTS_DIR=… saves screenshots)
 
-import { mkdtempSync, cpSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
+import { mkdtempSync, cpSync, readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -57,8 +57,9 @@ const extId = new URL(sw.url()).host;
 const fake = join(ROOT, 'test', 'fixtures', 'fake-claude-agent.mjs');
 chmodSync(fake, 0o755);
 const agentsDir = join(root, 'agents');
+const noTree = join(root, 'no-worktrees'); // while this file is there, the fake claude can't make a worktree
 const wrapper = join(root, 'host');
-writeFileSync(wrapper, `#!/bin/sh\nTABDESK_AGENTS_DIR=${JSON.stringify(agentsDir)} TABDESK_GH=/nonexistent FAKE_CLAUDE_DELAY=700 TABDESK_CLAUDE=${JSON.stringify(fake)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(ROOT, 'native-host', 'tab-desk-claude-host.mjs'))} "$@"\n`);
+writeFileSync(wrapper, `#!/bin/sh\nTABDESK_AGENTS_DIR=${JSON.stringify(agentsDir)} TABDESK_GH=/nonexistent FAKE_CLAUDE_NO_TREE=${JSON.stringify(noTree)} FAKE_CLAUDE_DELAY=700 TABDESK_CLAUDE=${JSON.stringify(fake)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(ROOT, 'native-host', 'tab-desk-claude-host.mjs'))} "$@"\n`);
 chmodSync(wrapper, 0o755);
 const hosts = join(userDir, 'NativeMessagingHosts');
 mkdirSync(hosts, { recursive: true });
@@ -122,7 +123,7 @@ try {
   await page.waitForSelector('.ch-now');
   step('with no folder known, the card asks once, then starts');
 
-  /* A second card at the same time, in the same folder: it takes its turn. */
+  /* A second card at the same time, in the same repo: each works in its own worktree. On one card, editors take turns. */
   await open('Saved cards');
   await page.waitForSelector('.ch-empty');
   await to('Reproducer');
@@ -130,17 +131,22 @@ try {
   await ask('Make the problem happen');
   await page.waitForSelector('.ch-compose .wk-ask-folder');
   await folder(repo);
-  await page.waitForSelector('.ch-under:has-text("Waiting for CI fixer, which is editing in the same folder")');
+  await until('two cards at work at once', () => chrome.storage.local.get('agentRuns').then(r => r.agentRuns.filter(x => x.status === 'running').length === 2));
+  assert.deepEqual((await runs()).map(x => x.tree.replace(/-\w+$/, '')).sort(), ['saved-cards', 'webhook-retries']);
+  await to('Deployer');
+  await may();
+  await ask('Put it on test');
+  await page.waitForSelector('.ch-under:has-text("Waiting for Reproducer, which is editing in the same worktree")');
   await to('Investigator');
   await ask('Tell me who built this');
   await page.waitForSelector('.wk-agent.st-working:has-text("Investigator")');
   await shot('two-cards');
   if (SHOTS) { await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.waitForSelector('.b-detail', { state: 'detached' }); await shot('board'); await open('Saved cards'); }
-  step('two cards at once: a reader starts right away, an editor in the same folder waits and says for whom');
+  step('two cards at once: both work, each in its own worktree; on one card a reader starts right away, an editor waits and says for whom');
 
-  await until('every agent to finish', () => chrome.storage.local.get('agentRuns').then(r => r.agentRuns.length === 3 && r.agentRuns.every(x => x.status === 'done')));
+  await until('every agent to finish', () => chrome.storage.local.get('agentRuns').then(r => r.agentRuns.length === 4 && r.agentRuns.every(x => x.status === 'done')));
   const all = await runs();
-  assert.deepEqual(all.map(r => r.name).sort(), ['CI fixer', 'Investigator', 'Reproducer'], 'each started once');
+  assert.deepEqual(all.map(r => r.name).sort(), ['CI fixer', 'Deployer', 'Investigator', 'Reproducer'], 'each started once');
   const promptOf = name => readFileSync(join(agentsDir, all.find(r => r.name === name).id, 'prompt.txt'), 'utf8');
   assert.match(promptOf('CI fixer'), /^Get the checks green[\s\S]*“Webhook retries”[\s\S]*acme\/payments/);
   assert.match(promptOf('Reproducer'), /acme\/web/);
@@ -148,7 +154,8 @@ try {
 
   await open('Webhook retries');
   await page.click('.b-views [data-view=tabs]');
-  assert.match(await page.textContent('.b-dfoot .wk-folder'), /Agents work in payments/);
+  assert.match(await page.textContent('.b-dfoot .wk-folder'), /Agents work in payments on worktree-webhook-retries-/);
+  assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: repo }).toString(), '', 'your folder is as it was');
   await page.click('.b-dfoot [data-act=wk-refolder]');
   await page.fill('.b-dfoot [data-wk=folder]', '/somewhere/else');
   await shot('folder');
@@ -163,6 +170,39 @@ try {
   await page.click('.b-dfoot [data-act=wk-folder]');
   await page.waitForSelector('.b-dfoot .wk-folder');
   step('the folder can be changed on the card');
+
+  /* The card's worktree: removed only without uncommitted work, switched off, and what happens when it can't be made. */
+  const toast = async re => { await page.waitForFunction(s => new RegExp(s).test(document.querySelector('.toast')?.textContent || ''), re.source); };
+  const at = (await runs()).find(x => x.name === 'CI fixer').cwd;
+  await page.click('.b-dfoot [data-act=wk-refolder]');
+  await shot('worktree');
+  await page.click('.b-dfoot [data-act=wk-untree]');
+  await toast(/uncommitted changes, so it stays/);
+  git(at, 'add', '.'); git(at, 'commit', '-qm', 'work');
+  await page.click('.b-dfoot [data-act=wk-untree]');
+  await toast(/Worktree removed. Its branch worktree-webhook-retries-\w+ stays/);
+  assert.ok(!existsSync(at));
+  step('the worktree is removed from the card, but never with uncommitted work');
+
+  writeFileSync(noTree, '');
+  await page.click('.b-views [data-view=chat]');
+  await ask('Look at it once more');
+  await page.waitForSelector('.ch-box.bad:has-text("Error creating worktree")');
+  await shot('worktree-failed');
+  await page.click('.ch-msg [data-act=ch-infolder]');
+  await until('the answer from the folder', () => chrome.storage.local.get('agentRuns').then(r => r.agentRuns[0].tree === '' && r.agentRuns[0].status === 'done'));
+  assert.equal((await runs())[0].cwd, repo);
+  rmSync(noTree);
+  await page.click('.b-views [data-view=tabs]');
+  assert.match(await page.textContent('.b-dfoot .wk-folder'), /Agents work right in payments/);
+  await page.click('.b-dfoot [data-act=wk-refolder]');
+  assert.equal(await page.isChecked('[data-act=wk-intree]'), false);
+  await page.click('[data-act=wk-intree]');
+  await until('the worktree back on', () => chrome.storage.local.get(['workItems', 'workInFolder']).then(r => Object.values(r.workItems).some(i => i.inFolder === false) && !Object.keys(r.workInFolder).length));
+  await page.waitForSelector('[data-act=wk-intree]:checked');
+  await page.click('.b-dfoot [data-act=wk-folder]');
+  await page.waitForSelector('.b-dfoot .wk-folder');
+  step('when the worktree can’t be made the chat says why, and one click works in the folder instead; the card switches back');
 
   /* The guide: your instructions, what tabs are for, a project's context and memory reach the agent; what it learns comes back. */
   await page.click('.b-dfoot [data-act=wk-guide]');

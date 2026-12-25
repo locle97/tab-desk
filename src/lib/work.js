@@ -3,7 +3,9 @@
 // Pure: no chrome.* here, so it can be unit tested in Node. Storage lives in work-run.js.
 //
 // Stored in chrome.storage.local:
-//   workItems: { [id]: { id, name, folder (where agents work for this card), updated } }
+//   workItems: { [id]: { id, name, folder (where agents work for this card), trees, inFolder, updated } }
+//     trees: { [folder]: name } the card's git worktree in each repo its agents worked in ('' where the folder isn't a git repo)
+//     inFolder: true when its agents work right in the folder, false when you asked for a worktree; else not said
 //     oldTodos: the to-dos cards had before the chat took over, kept as they were
 // and in chrome.storage.session (group ids change when Chrome restarts, then items are found by name):
 //   workLinks: { [tab group id]: item id }
@@ -79,9 +81,27 @@ export function matchAgents(query, agents) {
 
 const editing = level => level !== 'read';
 /** What works now: [{ folder, cwd, level, name }]. */
-export const runningNow = runs => runs.filter(r => LIVE.has(r.status)).map(r => ({ folder: normFolder(r.folder), cwd: normFolder(r.cwd), level: r.level, name: r.name }));
-/** The working agent that may edit in this folder, or nothing. */
-export const editorIn = (busy, folder) => { const f = normFolder(folder); return f ? busy.find(b => editing(b.level) && (b.folder === f || b.cwd === f)) : null; };
+export const runningNow = runs => runs.filter(r => LIVE.has(r.status)).map(r => ({ folder: normFolder(r.folder), cwd: normFolder(r.cwd), tree: r.tree || '', level: r.level, name: r.name }));
+/** The working agent that may edit in this folder (or in this worktree of it), or nothing. */
+export const editorIn = (busy, folder, tree = '') => { const f = normFolder(folder); return f ? busy.find(b => editing(b.level) && (b.tree || '') === tree && (b.folder === f || b.cwd === f)) : null; };
+
+/* ---------- a card's worktree ---------- */
+// Claude Code makes it (claude --worktree); the helper picks the final name and says it with the run (run.tree).
+// A run without `tree` is from before cards had worktrees: it stays in the folder.
+
+/** The worktree the card's agents share in this folder: its name, '' for none (right in the folder), undefined when it isn't made yet. */
+export const treeIn = (item, folder) => (item?.inFolder ? '' : item?.trees?.[normFolder(folder)]);
+/** Can the card go on with this run's session, in the place where its agents work now? */
+export const placeFits = (item, run) => !run.treeFailed && (run.tree === undefined ? item?.inFolder !== false : run.tree === treeIn(item, run.folder));
+/** A name for the card's worktree: its words, then the end of its id, so two cards never share one. */
+export function treeName(item) {
+  const words = String(item.name || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32).replace(/^-+|-+$/g, '');
+  return `${words || 'task'}-${String(item.id).toLowerCase().replace(/[^a-z0-9]/g, '').slice(-5)}`;
+}
+export const withTree = (item, folder, tree) => ({ ...item, trees: { ...item.trees, [normFolder(folder)]: tree } });
+export function withoutTree(item, folder) { const { [normFolder(folder)]: _, ...trees } = item.trees || {}; return { ...item, trees }; }
+/** Work right in the folder (on), or in a worktree again. */
+export const withInFolder = (item, on) => ({ ...item, inFolder: on, ...(on ? {} : { trees: Object.fromEntries(Object.entries(item.trees || {}).filter(([, t]) => t)) }) });
 
 /**
  * The team line: what needs you, then what's done and not seen yet, then what's in progress, one entry per

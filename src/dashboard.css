@@ -1275,7 +1275,10 @@ body.panel .b-detail { width: 100%; border-left: 0; }
   .b-detail.full.v-chat .b-side, .b-detail.full:not(.v-chat) .ch { display: none; }
 }
 body.panel .b-dhead { padding: 10px 8px 4px 14px; } body.panel .b-views { padding: 0 14px; } body.panel .b-side { padding: 14px; }
-.wk-folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wk-folder { display: flex; gap: 8px; align-items: baseline; min-width: 0; white-space: nowrap; }
+.wk-folder .at { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .wk-folder .link { flex: none; }
+.wk-tree { display: flex; gap: 8px; align-items: flex-start; } .wk-tree input { margin: 3px 0 0; }
+.wk-ask-folder .s { color: var(--muted); font-size: 13px; } .wk-tree .s { display: block; }
 
 .b-dfoot .wk-ask-folder { flex: 1 1 100%; margin: 0; color: var(--ink); }
 .wk-line input[type="text"] { font: inherit; font-size: 14px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); min-width: 0; }

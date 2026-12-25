@@ -66,12 +66,15 @@ export async function checkFolder(folder) { return ask({ type: 'agent-folder', f
  * Start a run. A task can have several at once (up to MAX_RUNNING in all). o: { agent, group, groupId, task, items, folder, model, effort, branch (the PR's), repo, prUrl }.
  * itemId: the work item (work-run.js itemFor) it belongs to, so it shows in the card's chat.
  * For a chat (chat-run.js): prompt (the whole prompt; task stays the short words the card shows), level (what it may do this time), chat: true, chatId and files (images, see chatPrompt).
- * It works right in the folder; agents already working there are named in its instructions.
+ * tree: { name, pr } for the card's worktree, or '' to work right in the folder (work-run.js startOnCard says which); not given, the run counts as one from before worktrees.
+ * Agents already working there are named in its instructions.
  * Returns the stored run. Throws AgentError with a plain message.
  */
 export async function startRun(o) {
   const running = (await listRuns()).filter(r => LIVE.has(r.status));
   if (running.length >= MAX_RUNNING) throw new AgentError(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`, 'busy');
+  // An older helper would work right in the folder and not say so.
+  if (o.tree) await needHelper(12);
   const settings = await AI.getSettings();
   const a = o.agent;
   const effort = o.effort || a.effort || settings.claudeCodeEffort || 'medium';
@@ -84,7 +87,7 @@ export async function startRun(o) {
   // Memory gets what the rest leaves free, so a long guide never keeps an agent from starting.
   const system = room => buildSystem(a, guide, { folder: o.folder, memory: memory[projectKey(o.folder)] || [], room });
   const reply = await ask({ type: 'agent-start', run: {
-    id, folder: o.folder, model: o.model || a.model, effort, level: o.level || a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
+    id, folder: o.folder, model: o.model || a.model, effort, level: o.level || a.level, branch: o.branch || '', others: folderBusy(running, o.folder, o.tree?.name).map(r => r.name), ...(o.tree === undefined ? {} : { tree: o.tree }),
     system: system(HELPER_ROOM - system(0).length - task.length), task, asks: true, allow: rulesOf(await loadAllowed()), minutes: a.minutes, usd: a.usd, name: a.name, ...(files?.length ? { files } : {}),
   } }, 240000);
   const rec = mergeState({
@@ -182,7 +185,7 @@ export async function sayRun(id, { msgId = '', text, level = '', model = '', fil
   const list = await listRuns(), run = list.find(r => r.id === id);
   // An older helper would go on with the old model and not say so.
   if (model && run && model !== run.model) await needHelper(10);
-  const others = folderBusy(list, run?.folder).filter(r => r.id !== id).map(r => r.name);
+  const others = folderBusy(list, run?.folder, run?.tree).filter(r => r.id !== id).map(r => r.name);
   const reply = await ask({ type: 'agent-say', run: id, msg: { id: msgId, text, level, ...(model ? { model } : {}), asks: true, allow: rulesOf(await loadAllowed()), others, ...(files.length ? { files } : {}) } }, 60000);
   await edit(cur => cur.map(r => (r.id === id ? mergeState({ ...r, ...(model ? { model } : {}), talk: true, seen: false, question: '', error: '' }, reply.run) : r)));
   await ensureAlarm();
@@ -197,6 +200,9 @@ export async function addAssistant() {
   if (list && !list.some(a => a.id === 'assistant' || a.name.toLowerCase() === 'assistant') && list.length < MAX_AGENTS) await saveAgents([DEFAULT_AGENTS[0], ...list]);
   await chrome.storage.local.set({ assistantAdded: true });
 }
+
+/** Remove a card's worktree. Throws, with the reason, when it stays (uncommitted changes, a session in it). Returns { branch }, which is kept. */
+export const removeTree = (folder, name) => ask({ type: 'tree-remove', folder, name }, 6 * 60000);
 
 /** Forget a run (Dismiss). An old run's worktree is removed unless it has uncommitted changes. Returns { kept, branch }. */
 export async function dismissRun(id) {

@@ -216,7 +216,7 @@ export function chatHtml(r) {
   const log = [
     ...said.map(m => (m.from === 'you' ? yours(m, joining(m) ? `${esc(m.agentName)} reads this after its current step` : '', { chat, item, waitOf }) : theirs(m, { repo, last: m === last && !live.length, r, chat, item, waitOf }))),
     ...live.filter(x => !noting(x)).map(x => working(x, live.length > 1)),
-    ...rest.map(m => { const w = waitOf(m); return yours(m, w ? `${esc(w.text)}${w.why === 'folder' ? ` ${btn('anyway', 'Send anyway', { cls: 'link' })}` : ''} ${btn('unsay', 'Cancel', { cls: 'link' })}` : m.state === 'failed' ? `<span class="bad">${esc(m.error)}</span> ${btn('again', 'Try again', { cls: 'link' })} ${btn('unsay', 'Remove', { cls: 'link' })}` : '', { chat, item, waitOf }); }),
+    ...rest.map(m => { const w = waitOf(m); return yours(m, w ? `${esc(w.text)}${w.why === 'folder' ? ` ${btn('anyway', 'Send anyway', { cls: 'link' })}` : ''} ${btn('unsay', 'Cancel', { cls: 'link' })}` : m.state === 'failed' ? `<span class="bad">${esc(m.error)}</span> ${btn('again', 'Try again', { cls: 'link' })} ${m.noTree ? `${btn('infolder', IN_FOLDER, { cls: 'link', title: IN_FOLDER_SAYS })} ` : ''}${btn('unsay', 'Remove', { cls: 'link' })}` : '', { chat, item, waitOf }); }),
     ...starting.filter(m => !live.some(x => x.agentId === m.agentId)).map(m => entry(agentOf(m), '', `<div class="ch-now" role="status">${SPIN}<span>Starting…</span></div>`, `s-${m.id}`)),
   ];
   const n = r.g.tabs.length;
@@ -348,6 +348,7 @@ function permHtml(x, ask) {
     ${w.scope ? `<p class="s">${esc(w.scope)}</p>` : ''}${w.all ? `<label><input type="checkbox" data-permwide${wideAsks.has(ask.id) ? ' checked' : ''}><span>${esc(w.all)}</span></label>` : ''}${more ? `<p class="s">${more === 1 ? 'One more question' : `${more} more questions`} after this.</p>` : ''}</div>`;
 }
 
+const IN_FOLDER = 'Work in my folder instead', IN_FOLDER_SAYS = 'No worktree on this card, nor on new cards in this repo. You can change it on the card, under Tabs.';
 /** An agent's answer. */
 function theirs(m, { repo, last, r, chat, item, waitOf }) {
   const esc = ctx.esc, a = agentOf(m), p = answerParts(m.text), open = stepsOpen.has(m.id);
@@ -360,7 +361,10 @@ function theirs(m, { repo, last, r, chat, item, waitOf }) {
     const ask = editOf(r, chat, item, a) ? false : wantsEdit(m, p);
     if (ask) acts.push(btn('allow', 'Allow changes', { cls: 'btn sm primary' }), btn('no', 'Not now'));
     else if (yesNo(p.question)) acts.push(btn('yes', 'Yes, go ahead', { cls: 'btn sm primary' }), btn('no', 'Not now'));
-  } else if (can && m.error) acts.push(btn('retry', m.stopped ? 'Continue' : 'Try again'));
+  } else if (can && m.error) {
+    acts.push(btn('retry', m.stopped ? 'Continue' : 'Try again'));
+    if (AG.allRuns().find(x => x.id === m.runId)?.treeFailed && !m.stopped) acts.push(btn('infolder', IN_FOLDER, { title: IN_FOLDER_SAYS }));
+  }
   else if (can) {
     if (m.level === 'read' && (canFix(p) || wantsEdit(m, p))) acts.push(btn('fix', 'Fix it', { cls: 'btn sm primary', title: 'Let it change files, and do what it found' }));
     acts.push(...next.map(q => btn('next', esc(plain(q)), { cls: 'btn sm soft' })));
@@ -564,6 +568,14 @@ export function handleChatAction(a, el, e, r) {
     if (edit) pickedEdit.set(id, true); else if (agent.id !== target?.id) pickedEdit.delete(id);
     sendMessage(r, text, { agent, edit: edit || editOf(r, chat, item, agent) });
   };
+  /** Ask again for the answer m. */
+  const retry = () => {
+    const i = chat.msgs.indexOf(m), asked = chat.msgs.slice(0, i).reverse().find(x => x.from === 'you' && x.runId === m.runId);
+    if (asked?.save) { answered.add(m.id); saveToContext(r, asked.save); return; }
+    const agent = agents.find(x => x.id === m.agentId) || target;
+    answered.add(m.id);
+    sendMessage(r, m.stopped || !asked ? 'Go on where you stopped.' : asked.text, { agent, ...(m.stopped || !asked ? {} : { images: asked.images, about: asked.about }), edit: !!asked?.edit, keep: !asked || !!asked.todo || !!asked.keep });
+  };
   switch (a) {
     case 'ch-send': {
       const typed = document.getElementById(key)?.value || '';
@@ -585,12 +597,11 @@ export function handleChatAction(a, el, e, r) {
     case 'ch-fix': reply('Fix it.', true); return true;
     case 'ch-allow': reply('Yes, you may change files now. Go ahead.', true); return true;
     case 'ch-yes': reply('Yes, go ahead.'); return true;
-    case 'ch-retry': {
-      const i = chat.msgs.indexOf(m), asked = chat.msgs.slice(0, i).reverse().find(x => x.from === 'you' && x.runId === m.runId);
-      if (asked?.save) { answered.add(m.id); saveToContext(r, asked.save); return true; }
-      const agent = agents.find(x => x.id === m.agentId) || target;
-      answered.add(m.id);
-      sendMessage(r, m.stopped || !asked ? 'Go on where you stopped.' : asked.text, { agent, ...(m.stopped || !asked ? {} : { images: asked.images, about: asked.about }), edit: !!asked?.edit, keep: !asked || !!asked.todo || !!asked.keep });
+    case 'ch-retry': retry(); return true;
+    case 'ch-infolder': {
+      const folder = AG.allRuns().find(x => x.id === m.runId)?.folder || WR.folderFor(item, agents.find(x => x.id === m.agentId), AG.folderMap(), WR.repoOf(contextOf(r)));
+      AI.requestNativeAccess();
+      WR.setInFolder(groupOf(r), true, { folder, repo: true }).then(() => (m.from === 'you' ? CR.resend(item.id, m.id) : retry())).catch(fail);
       return true;
     }
     case 'ch-no': answered.add(m.id); ctx.renderMain(); return true;

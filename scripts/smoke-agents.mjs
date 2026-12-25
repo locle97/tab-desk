@@ -143,7 +143,6 @@ try {
   await page.dispatchEvent('#agFolder', 'change');
   await page.waitForFunction(() => /acme\/payments/.test(document.querySelector('#agFolderMsg').textContent));
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'delegate-sheet.png') });
-  assert.equal(await page.locator('#agWorktree').count(), 0, 'no worktree option');
   assert.equal(await page.isHidden('#agShared'), true, 'no other agent works in the folder');
   await page.click('[data-m=ok]');
   await page.waitForSelector('.ch-task:has-text("Task for CI fixer")');
@@ -163,16 +162,17 @@ try {
   if (SHOTS) await page.locator('body').screenshot({ path: join(SHOTS, 'board-needs-you.png') });
   let run = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns[0];
   assert.equal(run.status, 'needs_you');
-  assert.ok(!run.worktree, 'no worktree');
-  assert.equal(run.cwd, repo);
-  assert.ok(existsSync(join(repo, 'notes.txt')), 'it worked right in the folder');
+  const tree = run.tree;
+  assert.match(tree, /^incident-4821-/, 'the card’s own worktree');
+  assert.equal(run.cwd, join(repo, '.claude', 'worktrees', tree));
+  assert.ok(existsSync(join(run.cwd, 'notes.txt')) && !existsSync(join(repo, 'notes.txt')), 'it worked there, not in the folder');
   const sys = readFileSync(join(agentsDir, run.id, 'system.txt'), 'utf8');
   assert.match(sys, /You fix failing CI/);
-  assert.match(sys, /git checkout fix\/webhook-retry/);
+  assert.match(sys, /git checkout -b worktree-incident-4821-\w+-pr origin\/fix\/webhook-retry/);
   assert.match(sys, /git push origin HEAD:fix\/webhook-retry/);
   const prompt = readFileSync(join(agentsDir, run.id, 'prompt.txt'), 'utf8');
   assert.match(prompt, /Pull request #139 in acme\/payments/);
-  step('a question ends the run as Needs you, right in the folder, told the PR’s branch');
+  step('a question ends the run as Needs you, in the card’s worktree, told the PR’s branch');
 
   /* Reply: the same session continues. */
   await page.fill('.ch-field textarea', 'Skip the e2e run, push, and let CI check it.');
@@ -193,7 +193,7 @@ try {
   await page.waitForFunction(() => !document.querySelector('.b-row .ag-chip') && !document.querySelector('.ch-msg'));
   step('Open in terminal copies the resume command; Resolve clears the card');
 
-  /* Several agents on one task at once, in one folder: the sheet says so, and the second is told who else works there. */
+  /* Several agents on one task at once, in its worktree: the sheet says so, and the second is told who else works there. */
   await delegate();
   await page.waitForSelector('.ag-sheet');
   assert.equal(await page.locator('.ag-also').count(), 0, 'nothing else works on it yet');
@@ -204,10 +204,10 @@ try {
   await delegate();
   await page.waitForSelector('.ag-sheet');
   assert.match(await page.textContent('.ag-also'), /CI fixer is already working on this task/);
-  assert.match(await page.textContent('#agShared'), /CI fixer is working in this folder too/, 'CI fixer’s own folder');
+  assert.match(await page.textContent('#agShared'), /CI fixer is working in this worktree too/, 'CI fixer’s own folder');
   await page.click('.ag-pick:has-text("Investigator")');
   await page.fill('#agFolder', repo);
-  assert.match(await page.textContent('#agShared'), /CI fixer is working in this folder too/);
+  assert.match(await page.textContent('#agShared'), /CI fixer is working in this worktree too/);
   await page.fill('#agTask', 'Find out why the e2e job is slow.');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'delegate-shared-folder.png') });
   await page.click('[data-m=ok]');
@@ -217,9 +217,9 @@ try {
   if (SHOTS) await page.locator('body').screenshot({ path: join(SHOTS, 'board-two-agents.png') });
   const both = (await page.evaluate(() => chrome.storage.local.get('agentRuns'))).agentRuns.filter(x => !x.resolvedAt);
   assert.equal(both.length, 2);
-  assert.ok(both.every(x => x.cwd === repo && !x.worktree), 'both work right in the folder');
-  assert.match(readFileSync(join(agentsDir, both.find(x => x.name === 'Investigator').id, 'system.txt'), 'utf8'), /Other agents \(CI fixer\) are working in this same folder/);
-  step('two agents work on one task at once in one folder; the sheet warns and the second is told');
+  assert.ok(both.every(x => x.tree === tree), 'both work in the card’s worktree');
+  assert.match(readFileSync(join(agentsDir, both.find(x => x.name === 'Investigator').id, 'system.txt'), 'utf8'), /Other agents \(CI fixer\) are working in this same worktree/);
+  step('two agents work on one task at once in its worktree; the sheet warns and the second is told');
 
   await page.waitForFunction(() => document.querySelectorAll('.ch-box.ask').length === 2, null, { timeout: 40000 });
   for (const name of ['CI fixer', 'Investigator']) {
@@ -247,10 +247,10 @@ try {
   assert.equal(run.name, 'PR babysitter');
   assert.equal(run.group, 'Incident 4821', 'the tab’s own task');
   assert.match(run.task, /Babysit pull request #139 in acme\/payments/);
-  assert.equal(run.cwd, repo, 'right in the folder');
-  assert.match(readFileSync(join(agentsDir, run.id, 'system.txt'), 'utf8'), /git checkout fix\/webhook-retry/);
+  assert.equal(run.tree, tree, 'the card’s worktree');
+  assert.match(readFileSync(join(agentsDir, run.id, 'system.txt'), 'utf8'), /origin\/fix\/webhook-retry/);
   assert.match(readFileSync(join(agentsDir, run.id, 'prompt.txt'), 'utf8'), /branch fix\/webhook-retry into main/);
-  step('delegating a tab to the PR babysitter starts it at once with no task written, on the tab’s task, in the repo’s folder');
+  step('delegating a tab to the PR babysitter starts it at once with no task written, on the tab’s task, in its worktree');
 
   // In Tab Desk: right-click a tab on the card › an agent.
   await page.click('.b-views [data-view=tabs]');

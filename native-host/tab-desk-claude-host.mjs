@@ -17,6 +17,7 @@
 //            { id, type: 'agent-say', run, msg: { id, text, level, model, files, asks, allow } }  (a chat message: given to the agent while it works, or continues it)
 //            { id, type: 'agent-answer', run, answer: { ask, say: 'once' | 'always' | 'no', wide } }  (the person's answer to a permission question)
 //            { id, type: 'agent-remove', run }  { id, type: 'agent-folder', folder }   (see "Agents" below)
+//            { id, type: 'tree-remove', folder, name }  (a card's worktree: see "Worktrees" below)
 // Responses: { id, ok: true, version, claude: { path, version }, gh: { path, version } | null }  (ping)
 //            { id, ok: true, data }                                        (gh: what `gh … --json` printed, trimmed)
 //            { id, ok: true, text, model, usage }                          (prompt)
@@ -28,13 +29,13 @@
 // No dependencies beyond Node.js 18+.
 
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, rmSync, statSync, realpathSync, openSync, closeSync, appendFileSync, existsSync, renameSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, rmSync, statSync, realpathSync, openSync, closeSync, appendFileSync, existsSync, renameSync, readdirSync, lstatSync, readlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 
-export const VERSION = '1.13.0';
+export const VERSION = '1.14.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -121,6 +122,8 @@ function run(cmd, args, { input = '', timeout = TIMEOUT_MS, cwd } = {}) {
 /** Turn what claude printed into a short, plain error. */
 export function classify(text, status) {
   const t = String(text || '');
+  const tree = /Error creating worktree:[^\r\n]*/.exec(t); // may name git's own sign-in problems
+  if (tree) return { code: 'tree', message: `Claude Code: ${tree[0].slice(0, 400)}` };
   if (status === 401 || status === 403 || /not logged in|please run \/login|\/login|invalid api key|authenticat|oauth|credentials?/i.test(t)) {
     return { code: 'auth', message: 'Claude Code isn’t signed in on this computer. Run `claude` in a terminal, sign in, then try again.' };
   }
@@ -357,6 +360,7 @@ export async function handle(msg) {
     else if (msg.type === 'agent-stop') res = agentStop(msg.run);
     else if (msg.type === 'agent-remove') res = await agentRemove(msg.run);
     else if (msg.type === 'agent-folder') res = await agentFolder(msg.folder);
+    else if (msg.type === 'tree-remove') res = await treeRemove(msg.folder, msg.name);
     else res = { ok: false, code: 'bad-request', message: `Unknown request “${String(msg.type).slice(0, 40)}”.` };
   } catch (e) {
     res = { ok: false, code: 'other', message: `The helper failed: ${e?.message || e}` };
@@ -384,10 +388,10 @@ export async function handle(msg) {
 //   state.json   what Tab Desk shows (see agentState)
 //   stop         written by agent-stop, so the runner (or a later status) knows it was stopped on purpose
 //
-// A run works right in the folder you pick (no worktree or copy). Its instructions say which pull
-// request branch the task is about, and which other agents work in the same folder right now, so it
-// switches branches only on a clean checkout and leaves the others' changes alone. (Runs from before
-// may have a work/ worktree; agent-remove still removes it.)
+// A run works in its card's git worktree, which Claude Code makes and enters itself (`claude --worktree`, see
+// "Worktrees"), or right in the folder you pick: when it isn't a git repo, or when you want it there. Its
+// instructions say where it is, which pull request branch the task is about, and which other agents work in
+// the same place right now. (Runs from long before may have a work/ worktree; agent-remove still removes it.)
 
 export const AGENT_LEVELS = ['read', 'edit', 'push'];
 export const AGENT_STATUSES = ['starting', 'running', 'done', 'needs_you', 'failed', 'stopped'];
@@ -419,6 +423,7 @@ export function expandFolder(f, home = homedir()) {
   else if (p.startsWith('~/') || p.startsWith('~\\')) p = join(home, p.slice(2));
   return isAbsolute(p) ? resolve(p) : '';
 }
+const samePath = (a, b) => { const real = p => { try { return realpathSync(p); } catch { return resolve(String(p || '')); } }; return real(a) === real(b); };
 const isDir = p => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
 /**
@@ -500,10 +505,11 @@ export function agentAnswer(id, answer) {
 }
 
 /** The `claude` arguments for a run (first start) or a reply (resume). */
-export function agentArgs({ model, effort, sessionId, resume = false, systemFile, budget = 0, name = '', level = 'edit', asks = false, settingsFile = '' }) {
+export function agentArgs({ model, effort, sessionId, resume = false, systemFile, budget = 0, name = '', level = 'edit', asks = false, settingsFile = '', tree = '' }) {
   if (!EFFORTS.includes(effort)) effort = DEFAULT_EFFORT;
   const args = ['-p', '--model', model, '--effort', effort, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages',
     resume ? '--resume' : '--session-id', sessionId, '--append-system-prompt-file', systemFile, ...permissionArgs(level, asks)];
+  if (tree && !resume) args.push('--worktree', tree); // a resumed session goes back into its worktree by itself
   if (settingsFile) args.push('--settings', settingsFile);
   if (budget > 0) args.push('--max-budget-usd', String(Math.round(budget * 100) / 100));
   if (name && !resume) args.push('--name', String(name).replace(/[\r\n"]/g, ' ').slice(0, 80));
@@ -542,7 +548,7 @@ export function needsYouOf(text) { return (NEEDS_YOU_RE.exec(String(text || ''))
 
 /** A fresh state for a run. */
 export function agentState(run, patch = {}) {
-  return { id: run.id, status: 'starting', sessionId: run.sessionId, cwd: run.cwd, folder: run.folder, worktree: run.worktree || '', branch: run.branch || '',
+  return { id: run.id, status: 'starting', sessionId: run.sessionId, cwd: run.treePath || run.cwd, folder: run.folder, tree: run.tree, worktree: run.worktree || '', branch: run.branch || '',
     steps: [], now: '', files: [], result: '', question: '', error: '', costUsd: 0, turns: 0, denied: 0, level: run.level || '', answers: [], answered: 0, taken: [], turnAt: Date.now(), startedAt: Date.now(), endedAt: 0, updatedAt: Date.now(), ...patch };
 }
 
@@ -565,6 +571,7 @@ export function foldEvent(st, ev, now = Date.now()) {
   if (ev.type === 'system' && ev.subtype === 'init') {
     if (ev.session_id) s.sessionId = ev.session_id;
     if (ev.model) s.model = ev.model;
+    if (s.tree && ev.cwd) s.cwd = ev.cwd;
     s.status = 'running';
     // A message that came in late starts another turn in the same process.
     if (s.final) { s.final = undefined; s.lastText = ''; s.turnAt = now; }
@@ -691,21 +698,148 @@ export async function agentFolder(folder) {
 }
 
 /**
- * Where the agent works, for its instructions: the folder, the pull request branch the task is about
- * (prBranch) and the other agents working in the same folder now (others: their names).
+ * Where the agent works, for its instructions: the folder or its worktree (tree: its name; sub: the subfolder the
+ * person picked), the pull request branch the task is about (prBranch) and the other agents working there now
+ * (others: their names).
  */
-export function whereText({ cwd, prBranch = '', others = [], level }) {
-  const lines = ['', '# Where you work', `You work right in the person's own folder, ${cwd} (not a copy). Don't discard changes you didn't make: no git reset --hard, git checkout -- <file>, git clean or git stash.`];
+export function whereText({ cwd, prBranch = '', others = [], level, tree = '', treePath = '', sub = '' }) {
+  const lines = ['', '# Where you work'];
+  const names = (others || []).map(n => String(n).slice(0, 60)).filter(Boolean).slice(0, 5);
+  if (tree) {
+    lines.push(`You work in a git worktree made for this task, ${treePath}, on its branch worktree-${tree}. The person's own checkout is ${cwd}: don't change anything there. Changes they haven't committed there aren't in your worktree.`);
+    if (sub) lines.push(`The task is about the folder ${sub} of this repository.`);
+    lines.push('Packages (like node_modules) may be missing in a new worktree: install them when you need to build or test.');
+  } else lines.push(`You work right in the person's own folder, ${cwd} (not a copy). Don't discard changes you didn't make: no git reset --hard, git checkout -- <file>, git clean or git stash.`);
   if (level === 'read') {
     lines.push('For now you may only look: reading and searching work, changing anything is refused. If the person wants a change, say what you would do; they can allow it in their next message.');
-    if (prBranch) lines.push(`The task is about the pull request branch ${prBranch}. The folder may be on another branch: read that one with gh pr diff, or git fetch origin ${prBranch} and git show origin/${prBranch}:<path>.`);
-  } else if (prBranch) {
-    lines.push(`The task is about the pull request branch ${prBranch}. If the folder isn't on it, switch to it first (git fetch origin ${prBranch} && git checkout ${prBranch}), but only when git status shows no uncommitted changes; otherwise stop and ask.`);
-    if (level === 'push') lines.push(`To update the pull request, commit on that branch and push with: git push origin HEAD:${prBranch}`);
-  } else if (level === 'push') lines.push('To share your work, commit on a new branch and push it (git push -u origin <branch>), and say so in your summary. Don’t push to main or master.');
-  const names = (others || []).map(n => String(n).slice(0, 60)).filter(Boolean).slice(0, 5);
-  if (names.length) lines.push(`Other agents (${names.join(', ')}) are working in this same folder right now. Don't switch branches, and only touch the files your task needs: changes you didn't make are theirs.`);
+    if (prBranch) lines.push(`The task is about the pull request branch ${prBranch}. ${tree ? 'Your worktree' : 'The folder'} may be on another branch: read that one with gh pr diff, or git fetch origin ${prBranch} and git show origin/${prBranch}:<path>.`);
+  } else {
+    if (prBranch && tree) {
+      lines.push(/^pr-\d+$/.test(tree) ? `Your worktree started from the pull request whose branch is ${prBranch}. Get what's new first, when git status shows no changes: git fetch origin ${prBranch} && git merge --ff-only origin/${prBranch}`
+        : `The task is about the pull request branch ${prBranch}. To work on it, switch first, when git status shows no changes: git fetch origin ${prBranch} && git checkout -b worktree-${tree}-pr origin/${prBranch} (or git checkout worktree-${tree}-pr when that branch is there already).`);
+    } else if (prBranch) lines.push(`The task is about the pull request branch ${prBranch}. If the folder isn't on it, switch to it first (git fetch origin ${prBranch} && git checkout ${prBranch}), but only when git status shows no uncommitted changes; otherwise stop and ask.`);
+    if (tree) lines.push('Commit your work before you finish, and name the branch in your summary: the person gets your changes from there.');
+    if (level === 'push') lines.push(prBranch ? `To update the pull request, commit on that branch and push with: git push origin HEAD:${prBranch}` : `To share your work, ${tree ? 'push your branch' : 'commit on a new branch and push it'} (git push -u origin <branch>), and say so in your summary. Don’t push to main or master.`);
+  }
+  if (names.length) lines.push(`Other agents (${names.join(', ')}) are working in this same ${tree ? 'worktree' : 'folder'} right now. Don't switch branches, and only touch the files your task needs: changes you didn't make are theirs.`);
   return lines.join('\n');
+}
+
+/* ---------- Worktrees ---------- */
+// Each card has one git worktree per repo, shared by its agents: <repo>/.claude/worktrees/<name>, on the branch
+// worktree-<name>. Claude Code makes it (`claude --worktree <name>`, or "#12" to start from a pull request) and goes back
+// into it when the session is resumed. It never removes one made by a `claude -p` run, so treeRemove does, never forced.
+
+const TREE_RE = /^[a-z0-9][a-z0-9-]{0,60}$/;
+const TREE_TIMEOUT_MS = 5 * 60 * 1000;
+const MIN_TREE_CLAUDE = [2, 1, 212]; // before it, a resumed `-p` session stayed out of its worktree
+const treeError = message => ({ ok: false, code: 'tree', message });
+
+/** Is this folder inside a git checkout? */
+function inRepo(folder) {
+  for (let p = folder; ; p = dirname(p)) { if (existsSync(join(p, '.git'))) return true; if (dirname(p) === p) return false; }
+}
+/** The worktrees of a repo, its main checkout first: [{ path, branch, detached, locked }]. null when git can't say. */
+async function treeList(folder) {
+  const r = await git(['worktree', 'list', '--porcelain'], folder, 30000);
+  if (r.code !== 0) return null;
+  return r.out.split(/\r?\n\r?\n/).filter(b => /^worktree /.test(b)).map(b => {
+    const f = k => new RegExp(`^${k}(?: (.*))?$`, 'm').exec(b);
+    return { path: f('worktree')[1], branch: f('branch')?.[1] || '', detached: !!f('detached'), locked: f('locked') ? f('locked')[1] || 'locked' : '' };
+  });
+}
+const treePathOf = (top, name) => join(top, '.claude', 'worktrees', name);
+const versionFits = (text, min) => { const v = (/(\d+)\.(\d+)\.(\d+)/.exec(text) || []).slice(1).map(Number); const i = min.findIndex((n, k) => v[k] !== n); return v.length === 3 && (i < 0 || v[i] > min[i]); };
+
+/**
+ * The worktree a run gets. want: { name, pr: { repo, number } | null } (pr: start from that pull request when the folder is its repo).
+ * { ok, tree: '' } when the folder isn't a git repo; else { ok, tree, treePath, treeRef (for --worktree), treeKeep, sub }.
+ * A name whose worktree is gone but whose branch is still there gets a number: Claude Code would overwrite that branch.
+ */
+async function treePlan(folder, want, claude) {
+  if (!inRepo(folder)) return { ok: true, tree: '' };
+  if (!TREE_RE.test(String(want?.name || ''))) return treeError('Bad worktree name.');
+  const v = await run(claude, ['--version'], { timeout: 30000, cwd: workDir() });
+  if (!versionFits(v.out || '', MIN_TREE_CLAUDE)) return treeError(`Working in a worktree needs Claude Code ${MIN_TREE_CLAUDE.join('.')} or later. Run \`claude update\` in a terminal, then try again.`);
+  const list = await treeList(folder);
+  if (!list?.length) return treeError('Git couldn’t read this folder’s repository. Run `git status` there to see why.');
+  const top = list[0].path;
+  const hasTree = n => isDir(treePathOf(top, n));
+  const hasBranch = async n => (await git(['show-ref', '--verify', '--quiet', `refs/heads/worktree-${n}`], top, 20000)).code === 0;
+  let tree = '', treeRef = '';
+  const pr = want.pr && /^\d{1,10}$/.test(String(want.pr.number)) ? want.pr : null;
+  if (pr && !hasTree(want.name) && !hasTree(`pr-${pr.number}`) && !(await hasBranch(`pr-${pr.number}`))) {
+    const remote = await git(['remote', 'get-url', 'origin'], top, 20000);
+    if (remote.code === 0 && repoOfRemote(remote.out).toLowerCase() === String(pr.repo).toLowerCase()) { tree = `pr-${pr.number}`; treeRef = `#${pr.number}`; }
+  }
+  for (let n = 1; !tree && n <= 99; n++) {
+    const t = n === 1 ? want.name : `${want.name}-${n}`;
+    if (hasTree(t) || !(await hasBranch(t))) tree = treeRef = t;
+  }
+  if (!tree) return treeError('This card has too many old worktree branches. Delete some with `git branch -D`.');
+  // Worktrees don't belong in the person's `git status`. This file is their own, never committed.
+  try {
+    if ((await git(['check-ignore', '-q', '.claude/worktrees/x'], top, 20000)).code === 1) {
+      const at = await git(['rev-parse', '--git-path', 'info/exclude'], top, 20000);
+      const file = resolve(top, at.out.trim());
+      if (at.code === 0) { mkdirSync(dirname(file), { recursive: true }); const was = existsSync(file) ? readFileSync(file, 'utf8') : ''; appendFileSync(file, `${was && !was.endsWith('\n') ? '\n' : ''}.claude/worktrees/\n`); }
+    }
+  } catch {}
+  const here = await git(['rev-parse', '--show-prefix'], folder, 20000);
+  return { ok: true, tree, treePath: treePathOf(top, tree), treeRef, sub: here.code === 0 ? here.out.trim().replace(/\/$/, '') : '',
+    // Opening a pull request's worktree again would put it back on the main branch: Claude Code sees no commits of its own in it.
+    treeKeep: hasTree(tree) && /^pr-\d+$/.test(tree) };
+}
+
+/** One maker at a time: two sessions making the same worktree at once fail. Returns the function that lets the next one in. */
+async function treeLock(dir, path, given) {
+  const lock = join(dirname(dir), `.tree-${createHash('sha256').update(path).digest('hex').slice(0, 16)}`);
+  for (;;) {
+    try { mkdirSync(lock); writeFileSync(join(lock, 'pid'), String(process.pid)); break; } catch (e) { if (e.code !== 'EEXIST') return () => {}; }
+    let pid = 0, age = 0;
+    try { age = Date.now() - statSync(lock).mtimeMs; pid = +readFileSync(join(lock, 'pid'), 'utf8'); } catch {}
+    if (age > 2000 && !alive(pid)) { rmSync(lock, { recursive: true, force: true }); continue; }
+    if (given()) return () => {};
+    await new Promise(r => setTimeout(r, 200));
+  }
+  let held = true;
+  return () => { if (held) { held = false; rmSync(lock, { recursive: true, force: true }); } };
+}
+
+/**
+ * Remove a card's worktree. Never forced: one with uncommitted changes, or that a session is using, stays and the
+ * reply says why. Its branch stays too, with its commits.
+ */
+export async function treeRemove(folder, name) {
+  const at = expandFolder(folder);
+  if (!at || !isDir(at) || !TREE_RE.test(String(name || ''))) return { ok: false, code: 'bad-request', message: 'Bad worktree.' };
+  const list = await treeList(at);
+  if (!list?.length) return treeError('Git couldn’t read this folder’s repository. Run `git status` there to see why.');
+  const top = list[0].path, path = treePathOf(top, name), branch = `worktree-${name}`;
+  const t = list.slice(1).find(x => resolve(x.path) === resolve(path));
+  if (!t || !isDir(path)) return isDir(path) ? treeError(`${path} isn’t a worktree of this repository, so it stays.`) : { ok: true, branch };
+  const pid = +(/^claude session .*\(pid (\d+)/.exec(t.locked)?.[1] || 0);
+  if (t.locked && !pid) return treeError(`The worktree is locked (${cut1(t.locked, 120)}), so it stays.`);
+  if (pid && alive(pid)) return { ok: false, code: 'busy', message: 'A Claude Code session is using this worktree. End it first.' };
+  const st = await git(['status', '--porcelain', '-z', '--untracked-files=all'], path, TREE_TIMEOUT_MS);
+  if (st.code !== 0) return treeError(`Git couldn’t check the worktree, so it stays: ${cut1(st.err, 200)}`);
+  // Links Claude Code made to folders of the main checkout (worktree.symlinkDirectories) aren't work.
+  const links = [], work = [];
+  for (const x of st.out.split('\0').filter(Boolean)) {
+    const p = join(path, x.slice(3));
+    let own = false;
+    try { own = x.startsWith('?? ') && lstatSync(p).isSymbolicLink() && resolve(dirname(p), readlinkSync(p)) === join(top, x.slice(3)); } catch {}
+    (own ? links : work).push(p);
+  }
+  if (work.length) return treeError(`The worktree has uncommitted changes, so it stays. They are in ${path}`);
+  if (t.detached) {
+    const on = await git(['for-each-ref', '--contains', 'HEAD', '--count=1', 'refs/heads', 'refs/remotes'], path, 60000);
+    if (on.code !== 0 || !on.out.trim()) return treeError(`The worktree has commits that are on no branch, so it stays. They are in ${path}`);
+  }
+  for (const l of links) unlinkSync(l);
+  if (t.locked) await git(['worktree', 'unlock', path], top, 20000);
+  const rm = await git(['worktree', 'remove', path], top, TREE_TIMEOUT_MS);
+  return rm.code === 0 ? { ok: true, branch: t.branch.replace(/^refs\/heads\//, '') || branch } : treeError(`Git couldn’t remove the worktree: ${cut1(rm.err || rm.out, 300)}`);
 }
 
 const BRANCH_OK = b => typeof b === 'string' && /^[A-Za-z0-9_./-]{1,200}$/.test(b) && !b.includes('..') && !b.startsWith('-') && !b.endsWith('.lock');
@@ -762,8 +896,9 @@ const takeInbox = dir => takeFrom(dir, 'inbox').filter(m => m.text);
 
 /**
  * Start a run. run: { id, folder, model, effort, level, branch (the PR's), others (agents in the same folder), system, task, minutes, usd, name,
- * asks (Tab Desk can show its permission questions), allow (the rules the person always allows) }.
- * Writes the run's files and starts the runner in the folder. Replies { ok, run: state }.
+ * asks (Tab Desk can show its permission questions), allow (the rules the person always allows),
+ * tree: { name, pr } for the card's worktree (treePlan), or '' to work right in the folder }.
+ * Writes the run's files and starts the runner. Replies { ok, run: state }.
  */
 export async function agentStart(r) {
   if (!r || typeof r !== 'object' || !RUN_ID_RE.test(String(r.id || ''))) return { ok: false, code: 'bad-request', message: 'Bad agent run.' };
@@ -775,9 +910,12 @@ export async function agentStart(r) {
   if (task.length + String(r.system || '').length > MAX_TASK) return { ok: false, code: 'bad-request', message: 'The task and instructions are too long.' };
   const folder = expandFolder(r.folder);
   if (!folder || !isDir(folder)) return { ok: false, code: 'folder', message: folder ? `The folder ${folder} doesn’t exist on this computer.` : 'Pick a folder for the agent to work in (a full path, like ~/code/app).' };
-  if (!findClaude()) return { ok: false, ...NO_CLI };
+  const claude = findClaude();
+  if (!claude) return { ok: false, ...NO_CLI };
   const dir = runDir(r.id);
   if (existsSync(dir)) return { ok: false, code: 'bad-request', message: 'That run already exists.' };
+  const { ok, ...plan } = r.tree ? await treePlan(folder, r.tree, claude) : { ok: true, ...(r.tree === '' ? { tree: '' } : {}) };
+  if (!ok) return { ok, ...plan };
   mkdirSync(dir, { recursive: true });
 
   const cwd = folder;
@@ -787,7 +925,7 @@ export async function agentStart(r) {
   const minutes = Math.min(24 * 60, Math.max(1, Math.round(+r.minutes || 60)));
   const usd = Math.min(1000, Math.max(0, +r.usd || 0));
   const effort = EFFORTS.includes(r.effort) ? r.effort : DEFAULT_EFFORT;
-  const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now(), system: String(r.system || ''), others, asks: !!r.asks, allow: cleanRules(r.allow) };
+  const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now(), system: String(r.system || ''), others, asks: !!r.asks, allow: cleanRules(r.allow), ...plan };
   writeRun(dir, rec);
   const first = saveFiles(dir, task, r.files);
   writeFileSync(join(dir, 'prompt.txt'), first.text, 'utf8');
@@ -824,6 +962,8 @@ export async function agentSay(id, msg) {
   const rec = readJson(join(dir, 'run.json'));
   if (!rec || !UUID_RE.test(String(st.sessionId || rec.sessionId))) return { ok: false, code: 'gone', message: 'This run can’t be continued.' };
   if (!isDir(rec.cwd)) return { ok: false, code: 'folder', message: `Its folder ${rec.cwd} is gone, so it can’t continue.` };
+  // Without its worktree Claude Code would go on in the person's own folder.
+  if (rec.tree && (st.treeFailed || (!LIVE.has(st.status) && !isDir(rec.treePath)))) return { ok: false, code: 'gone', message: st.treeFailed ? 'Its worktree was never made, so this run can’t be continued.' : 'Its worktree was removed, so this run can’t be continued.' };
   const level = AGENT_LEVELS.includes(msg.level) ? msg.level : rec.level;
   if (LIVE.has(st.status) && level !== rec.level) return { ok: false, code: 'busy', message: 'What an agent may do can only change between two answers. Wait for this one.' };
   const model = String(msg.model || rec.model).trim();
@@ -947,9 +1087,15 @@ export async function runAgent(dir, { reply = false } = {}) {
   /** One claude process: the first messages, then whatever comes in while it works. Ends once it has answered. */
   const session = async (first, resume) => {
     err = '';
-    const allow = rec.asks ? cleanRules(rec.allow) : [], settingsFile = allow.length ? join(dir, 'settings.json') : '';
-    if (settingsFile) writeJson(settingsFile, { permissions: { allow } });
-    const args = agentArgs({ model: rec.model, effort: rec.effort, sessionId: st.sessionId || rec.sessionId, resume, systemFile: join(dir, 'system.txt'), budget: rec.usd, name: `Tab Desk · ${rec.name}`, level: rec.level, asks: !!rec.asks, settingsFile });
+    const allow = rec.asks ? cleanRules(rec.allow) : [], keep = !resume && rec.treeKeep, settingsFile = allow.length || keep ? join(dir, 'settings.json') : '';
+    if (settingsFile) writeJson(settingsFile, { ...(allow.length ? { permissions: { allow } } : {}), ...(keep ? { worktree: { baseRef: 'head' } } : {}) });
+    let entered = false, letNext = () => {};
+    if (rec.tree && !resume) {
+      st = { ...st, now: 'Making the worktree…' }; save(true);
+      letNext = await treeLock(dir, rec.treePath, () => stopped || (existsSync(join(dir, 'stop')) && (stop('Stopped by you.'), true)));
+      if (stopped) { letNext(); return; }
+    }
+    const args = agentArgs({ model: rec.model, effort: rec.effort, sessionId: st.sessionId || rec.sessionId, resume, systemFile: join(dir, 'system.txt'), budget: rec.usd, name: `Tab Desk · ${rec.name}`, level: rec.level, asks: !!rec.asks, settingsFile, tree: rec.treeRef });
     child = spawnStreaming(claude, args, { cwd: rec.cwd });
     st = { ...st, claudePid: child.pid || 0 };
     const waiting = []; // messages it was given and hasn't read yet, in order
@@ -1001,6 +1147,10 @@ export async function runAgent(dir, { reply = false } = {}) {
       if (/^control_/.test(ev?.type)) { if (ev.type !== 'control_response') onControl(ev); return; }
       // Claude Code repeats each of our messages at the moment it reads it.
       if (isOurs(ev) && waiting.length) { taken([waiting.shift()]); st = { ...st, updatedAt: Date.now() }; save(true); }
+      if (ev?.type === 'system' && ev.subtype === 'init' && !entered) {
+        entered = true; letNext();
+        if (rec.tree && !samePath(ev.cwd, rec.treePath)) stop('Claude Code didn’t go into this card’s worktree, so it was stopped.');
+      }
       st = foldEvent(st, ev);
       // It answered. Close its input, and it ends. Later messages continue the session. A message it was given and hasn't
       // read yet gets a turn of its own first, which may need the input for a question.
@@ -1027,7 +1177,8 @@ export async function runAgent(dir, { reply = false } = {}) {
     child.stderr.on('data', d => { if (err.length < 64 * 1024) err += d; });
     code = await new Promise(res => { child.on('close', c => res(c)); child.on('error', e => { err += String(e.message || e); res(-1); }); });
     if (buf.trim()) { try { appendFileSync(events, `${lean(buf.trim())}\n`); } catch {} try { onEvent(JSON.parse(buf.trim())); } catch {} }
-    clearInterval(poll); clearTimeout(closing);
+    clearInterval(poll); clearTimeout(closing); letNext();
+    if (rec.tree && !resume && !entered) st = { ...st, treeFailed: true };
     st = { ...st, asks: [] };
     rmSync(join(dir, 'answers'), { recursive: true, force: true });
     taken(waiting);

@@ -2,10 +2,10 @@
 // page sends it (the pump, work-run.js), so nothing is sent twice and a message
 // goes out even when you close Tab Desk right after. Rules and shapes: chat.js.
 
-import { CHATS_KEY, OLD_KEY, emptyChat, syncChat, nextToSend, sessionFor, levelFor, modelFor, chatPrompt, switchChat, closeChat, toResolve, resolveChats, unresolveChats, answerParts, seeOpened } from './chat.js';
+import { CHATS_KEY, OLD_KEY, emptyChat, syncChat, nextToSend, sessionFor, levelFor, modelFor, chatPrompt, oldChat, switchChat, closeChat, toResolve, resolveChats, unresolveChats, answerParts, seeOpened } from './chat.js';
 import { CONTEXT_KEY, applyContext, undoWrote, forgetNote, putBackNote } from './context.js';
-import { startRun, sayRun, needFiles, refreshRuns, listRuns, resolveRuns, loadAgents, loadFolders } from './agent-runs.js';
-import { loadItems, contextOfTabs, repoOf, folderFor, placeOf, pumpSteps, itemFor } from './work-run.js';
+import { sayRun, needFiles, refreshRuns, listRuns, resolveRuns, loadAgents, loadFolders } from './agent-runs.js';
+import { loadItems, contextOfTabs, repoOf, folderFor, placeOf, pumpSteps, itemFor, startOnCard } from './work-run.js';
 import { explainItems } from './guide.js';
 import { loadGuide } from './guide-store.js';
 import { newId } from './work.js';
@@ -141,7 +141,7 @@ async function send(itemId, msg) {
       const folder = folderFor(item, agent, folders, repo);
       if (!folder) throw new Error('Pick the folder it works in, then try again.');
       const p = chatPrompt({ item, msg, chat, stage, items: about, context }), sent = await withFiles(p);
-      const r = await startRun({ agent, level, model, chat: true, chatId: chat.id, itemId, group: item.name, groupId, task: msg.text || 'Look at this', prompt: sent.text, files: sent.files, folder, branch: pr?.head && !/^(main|master)$/.test(pr.head) ? pr.head : '', repo, prUrl: pr?.url || '' });
+      const r = await startOnCard(item, { pr, asBefore: oldChat(chat, item, runs), agent, level, model, chat: true, chatId: chat.id, itemId, group: item.name, groupId, task: msg.text || 'Look at this', prompt: sent.text, files: sent.files, folder, branch: pr?.head && !/^(main|master)$/.test(pr.head) ? pr.head : '', repo, prUrl: pr?.url || '' });
       return { id: r.id, p, joined: false };
     };
     let res;
@@ -165,7 +165,7 @@ async function send(itemId, msg) {
       return false;
     }
     console.warn('A chat message couldn’t be sent', e);
-    await patchMsg(itemId, msg.id, { state: 'failed', error: String(e?.message || e).slice(0, 400) });
+    await patchMsg(itemId, msg.id, { state: 'failed', error: String(e?.message || e).slice(0, 400), noTree: !!e?.tree });
   }
   return true;
 }
