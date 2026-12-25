@@ -2,15 +2,15 @@
 // and its answers, read from the session's log. A fake `claude` stands in for claude.ai/code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync, chmodSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync, chmodSync, copyFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cloudStart, cloudBranches, cloudPush, cloudWhere, agentSay, agentStatus, agentStop, agentRemove, whereText, answerOf, foldLog, newLines } from '../native-host/tab-desk-claude-host.mjs';
+import { cloudStart, cloudBranches, cloudPush, cloudWhere, agentSay, agentStatus, agentStop, agentRemove, whereText, answerOf, foldLog, newLines, winArg, behindShim, noColors } from '../native-host/tab-desk-claude-host.mjs';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude-agent.mjs');
-const skip = process.platform === 'win32' && 'no `script` on Windows';
+const WIN = process.platform === 'win32';
 const g = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
 
 function setUp(env = {}) {
@@ -22,17 +22,23 @@ function setUp(env = {}) {
   as(repo);
   writeFileSync(join(repo, 'a.txt'), 'hi\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'one');
   g(repo, 'remote', 'add', 'origin', 'https://github.com/acme/pay.git');
-  g(repo, 'config', `url.${origin}.insteadOf`, 'https://github.com/acme/pay.git');
+  g(repo, 'config', `url.${origin.replaceAll('\\', '/')}.insteadOf`, 'https://github.com/acme/pay.git');
   g(repo, 'push', '-q', 'origin', 'main', 'main:fix/retry');
   // Somebody else pushes to the branch: this clone hasn't seen it.
   g(root, 'clone', '-q', '-b', 'fix/retry', origin, other); as(other);
   writeFileSync(join(other, 'b.txt'), 'b\n'); g(other, 'add', '.'); g(other, 'commit', '-qm', 'two'); g(other, 'push', '-q', 'origin', 'fix/retry');
-  Object.assign(process.env, { TABDESK_CLAUDE: FAKE, FAKE_CLAUDE_LOG: log, TABDESK_AGENTS_DIR: join(root, 'agents'), FAKE_CLOUD: '', FAKE_CLOUD_GONE: join(root, 'gone'), FAKE_CLOUD_DIR: root, FAKE_CLOUD_WORK: '', TABDESK_CLOUD_POLL_MS: '200', ...env });
+  let claude = FAKE;
+  if (WIN) {
+    // Windows starts no .mjs: put it behind a .cmd like npm's.
+    copyFileSync(FAKE, join(root, 'fake.mjs')); claude = join(root, 'claude.cmd');
+    writeFileSync(claude, `@echo off\r\n"${process.execPath}" "%~dp0\\fake.mjs" %*\r\n`);
+  }
+  Object.assign(process.env, { TABDESK_CLAUDE: claude, FAKE_CLAUDE_LOG: log, TABDESK_AGENTS_DIR: join(root, 'agents'), FAKE_CLOUD: '', FAKE_CLOUD_GONE: join(root, 'gone'), FAKE_CLOUD_DIR: root, FAKE_CLOUD_WORK: '', TABDESK_CLOUD_POLL_MS: '200', ...env });
   return { root, repo, other, logged: () => readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l)) };
 }
 const start = (repo, p = {}) => cloudStart({ id: 'cloud001', folder: repo, branch: 'fix/retry', push: 'fix/retry', pr: true, model: 'sonnet', effort: 'high', level: 'push', system: 'You fix CI.', task: 'Fix “it” $(touch nope) `x`', name: 'CI fixer', ...p });
 
-test('a cloud agent starts from the newest commit of the branch, and the folder stays as it was', { skip }, async () => {
+test('a cloud agent starts from the newest commit of the branch, and the folder stays as it was', async () => {
   const { root, repo, other, logged } = setUp();
   writeFileSync(join(repo, 'a.txt'), 'mine\n');
   const r = await start(repo);
@@ -54,7 +60,7 @@ test('a cloud agent starts from the newest commit of the branch, and the folder 
 
 const ended = async (id = 'cloud001', ms = 15000) => { for (const end = Date.now() + ms; ;) { const r = agentStatus([id]).runs[id]; if (!['starting', 'running'].includes(r.status)) return r; if (Date.now() > end) throw new Error(`still ${JSON.stringify(r)}`); await new Promise(x => setTimeout(x, 50)); } };
 
-test('its steps and its answer come back from the log, like those of an agent here', { skip }, async () => {
+test('its steps and its answer come back from the log, like those of an agent here', async () => {
   const { repo } = setUp({ FAKE_CLOUD_WORK: '800' });
   assert.equal((await start(repo, { task: 'why is it red' })).run.status, 'starting');
   const r = await ended();
@@ -67,7 +73,7 @@ test('its steps and its answer come back from the log, like those of an agent he
   assert.deepEqual(r.answers[0].steps.map(s => [s.kind, s.text, !!s.failed]), [['say', 'Let me look at the code.', false], ['read', 'Read cart/discounts.js', false], ['run', r.answers[0].steps[2].text, true]]);
 });
 
-test('parts of a long answer are put together, and one that was cut says so', { skip }, async () => {
+test('parts of a long answer are put together, and one that was cut says so', async () => {
   const { repo } = setUp();
   await start(repo, { task: 'a long one' });
   assert.equal((await ended()).result, 'First part.\n\n- one\n\n- two\n\nThe end.');
@@ -75,7 +81,7 @@ test('parts of a long answer are put together, and one that was cut says so', { 
   assert.match((await ended('cloud002')).result, /x…\n```\n\n\*\(Cut here: /);
 });
 
-test('a question, an error, and no sign-in', { skip }, async () => {
+test('a question, an error, and no sign-in', async () => {
   const { repo } = setUp();
   await start(repo, { task: 'ask me' });
   const q = await ended();
@@ -90,7 +96,7 @@ test('a question, an error, and no sign-in', { skip }, async () => {
   assert.equal(n.status, 'failed');
 });
 
-test('follow-ups go to the same session, also while it works; an archived one is gone', { skip }, async () => {
+test('follow-ups go to the same session, also while it works; an archived one is gone', async () => {
   const { root, repo, logged } = setUp({ FAKE_CLOUD_WORK: '800' });
   const { run } = await start(repo);
   const more = await agentSay('cloud001', { id: 'm1', text: 'And the docs' });
@@ -116,7 +122,7 @@ test('follow-ups go to the same session, also while it works; an archived one is
   assert.equal((await agentRemove('cloud001')).ok, true);
 });
 
-test('stopping tells the session to stop, and a runner that died is started again', { skip }, async () => {
+test('stopping tells the session to stop, and a runner that died is started again', async () => {
   const { root, repo, logged } = setUp();
   await start(repo, { task: 'sleep' });
   const at = join(root, 'agents', 'cloud001', 'state.json'), read = () => JSON.parse(readFileSync(at, 'utf8'));
@@ -151,7 +157,7 @@ test('an answer without the marks keeps the lines Tab Desk looks for', () => {
   assert.deepEqual([st.files, st.steps[0].kind], [['a.js'], 'edit']);
 });
 
-test('what can’t start in the cloud says why and leaves nothing behind', { skip }, async () => {
+test('what can’t start in the cloud says why and leaves nothing behind', async () => {
   const { root, repo } = setUp();
   assert.match((await start(repo, { branch: 'their/fork' })).message, /isn’t in acme\/pay on GitHub/);
   assert.match((await start(repo, { push: 'main' })).message, /can’t be used/);
@@ -190,4 +196,18 @@ test('what a cloud agent is told about pushing', () => {
   assert.match(w({}), /HEAD:refs\/heads\/claude\/x[\s\S]*draft one into main/);
   assert.match(w({ pr: true }), /updates the pull request/);
   assert.doesNotMatch(w({ level: 'read' }), /git push/);
+});
+
+test('Windows: quoting, what a .cmd starts, and a terminal that moves its cursor', () => {
+  assert.deepEqual(['--model', 'a b', 'say "hi"', 'C:\\a b\\', 'x\\"y', 'one\ntwo', ''].map(winArg), ['--model', '"a b"', '"say \\"hi\\""', '"C:\\a b\\\\"', '"x\\\\\\"y"', '"one\ntwo"', '""']);
+  const dir = mkdtempSync(join(tmpdir(), 'tabdesk-shim-')), cmd = join(dir, 'claude.cmd');
+  writeFileSync(join(dir, 'c.exe'), ''); writeFileSync(join(dir, 'cli.js'), '');
+  writeFileSync(cmd, '@ECHO off\r\n"%dp0%\\c.exe"   %*\r\n');
+  assert.deepEqual(behindShim(cmd), [join(dir, 'c.exe')]);
+  writeFileSync(cmd, '@ECHO off\r\nendLocal & "%_prog%"  "%dp0%\\cli.js" %*\r\n');
+  assert.deepEqual(behindShim(cmd), [process.execPath, join(dir, 'cli.js')]);
+  writeFileSync(cmd, 'something else');
+  assert.equal(behindShim(cmd), null);
+  assert.deepEqual(behindShim('/x/claude.exe'), ['/x/claude.exe']);
+  assert.equal(noColors('\x1b[?25l\x1b[2J\x1b[HView:\x1b[1Chttps://claude.ai/code/session_01A\x1b[2;1HThis'), '\nView: https://claude.ai/code/session_01A\nThis');
 });
