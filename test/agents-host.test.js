@@ -330,6 +330,9 @@ test('foldEvent: how much of its context an agent has used, and what each answer
   s = foldEvent(s, { type: 'system', subtype: 'init', session_id: 'S', model: 'claude-sonnet-5-6' });
   s = foldEvent(s, say({ input_tokens: 5, cache_read_input_tokens: 20000, cache_creation_input_tokens: 900, output_tokens: 1 }));
   assert.equal(s.context, 20906);
+  assert.equal(s.firstInput, 20905, 'all it read to start, without what it wrote');
+  assert.equal(foldEvent(s, say({ input_tokens: 5, cache_read_input_tokens: 30000 })).firstInput, 20905, 'later reads don’t change it');
+  assert.equal(foldEvent({ ...s, firstInput: undefined }, say({ input_tokens: 40000 })).firstInput, undefined, 'a session an older helper started is past its first input');
   s = foldEvent(s, say({ input_tokens: 90000 }, { parent_tool_use_id: 't1' }));
   assert.equal(s.context, 20906, 'a helper agent has a context of its own');
   s = foldEvent(s, say({ input_tokens: 0, output_tokens: 0 }));

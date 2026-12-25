@@ -34,7 +34,7 @@ import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.11.0';
+export const VERSION = '1.13.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -546,7 +546,9 @@ export function agentState(run, patch = {}) {
     steps: [], now: '', files: [], result: '', question: '', error: '', costUsd: 0, turns: 0, denied: 0, level: run.level || '', answers: [], answered: 0, taken: [], turnAt: Date.now(), startedAt: Date.now(), endedAt: 0, updatedAt: Date.now(), ...patch };
 }
 
-const contextOf = u => ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'].reduce((n, k) => n + Math.max(0, +u?.[k] || 0), 0);
+const sumOf = (u, keys) => keys.reduce((n, k) => n + Math.max(0, +u?.[k] || 0), 0);
+const inputOf = u => sumOf(u, ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']);
+const contextOf = u => inputOf(u) + sumOf(u, ['output_tokens']);
 /** The size of the model's context, from a result's modelUsage (which also lists the small models Claude Code uses on the side). */
 const windowOf = (models, model) => +(models?.[model] || Object.values(models || {}).sort((a, b) => (+b?.costUSD || 0) - (+a?.costUSD || 0))[0])?.contextWindow || 0;
 
@@ -572,6 +574,8 @@ export function foldEvent(st, ev, now = Date.now()) {
     s.status = 'running';
     // What the model read for this message, and wrote: how much of the session's context is in use. (A helper agent has its own.)
     const read = ev.parent_tool_use_id ? 0 : contextOf(ev.message.usage);
+    // The session's first input: all it started with. (One an older helper started is past that already.)
+    if (read && !st.context) s.firstInput = inputOf(ev.message.usage);
     if (read) s.context = read;
     for (const c of ev.message.content) {
       if (c?.type === 'tool_use') {

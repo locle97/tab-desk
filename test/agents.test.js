@@ -161,6 +161,7 @@ test('what a working agent is doing, in a few words', () => {
 
 test('token counts read short, and a run keeps its context from the helper', () => {
   assert.deepEqual([0, 400, 1499, 48210, 999700, 1000000, 1250000].map(tokens), ['0', '<1k', '1k', '48k', '1M', '1M', '1.3M']);
-  const r = mergeState({ id: 'a' }, { status: 'running', context: 48210, window: 200000 });
+  const r = mergeState({ id: 'a' }, { status: 'running', context: 48210, firstInput: 14200, window: 200000 });
+  assert.equal(r.firstInput, 14200);
   assert.deepEqual([r.context, r.window], [48210, 200000]);
 });
