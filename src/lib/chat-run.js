@@ -4,11 +4,12 @@
 
 import { CHATS_KEY, OLD_KEY, emptyChat, syncChat, nextToSend, sessionFor, levelFor, modelFor, chatPrompt, switchChat, closeChat, toResolve, resolveChats, unresolveChats, answerParts, seeOpened } from './chat.js';
 import { CONTEXT_KEY, applyContext, undoWrote, forgetNote, putBackNote } from './context.js';
-import { startRun, sayRun, needFiles, refreshRuns, listRuns, resolveRuns, loadAgents, loadFolders } from './agent-runs.js';
-import { loadItems, contextOfTabs, repoOf, folderFor, placeOf, pumpSteps, itemFor } from './work-run.js';
+import { inWords, sayRun, needFiles, refreshRuns, listRuns, resolveRuns, loadAgents, loadFolders } from './agent-runs.js';
+import { loadItems, contextOfTabs, repoOf, folderFor, placeOf, pumpSteps, itemFor, startOnCard } from './work-run.js';
 import { explainItems } from './guide.js';
 import { loadGuide } from './guide-store.js';
 import { newId } from './work.js';
+import { inCloud } from './agents.js';
 import { imageData, cleanImages } from './images.js';
 
 /** { all: { item id: its open chat }, old: { item id: [earlier chats] }, context: { item id: what its agents wrote down (context.js) } } */
@@ -38,9 +39,9 @@ const editChatOf = (itemId, id, fn) => edit(({ all, old }) => {
 const patchMsg = (itemId, id, p) => editChatOf(itemId, id, c => ({ ...c, msgs: c.msgs.map(m => (m.id === id ? { ...m, ...p } : m)) }));
 
 /** Say something in a card's chat. group: { id, name }; o: { text, agent, edit (may change files), model, keep (as it was allowed before), images, about, save (chat.js) }. */
-export async function say(group, { text, agent, edit: allow = false, model = '', keep = false, images = [], about = null, save = null }) {
+export async function say(group, { text, agent, edit: allow = false, model = '', branch = '', keep = false, images = [], about = null, save = null }) {
   const item = await itemFor(group);
-  const msg = { id: newId(), at: Date.now(), from: 'you', text: text.trim(), agentId: agent.id, agentName: agent.name, edit: allow, ...(model ? { model } : {}), keep, state: 'queued', ...(images.length ? { images } : {}), ...(about ? { about } : {}), ...(save ? { save } : {}) };
+  const msg = { id: newId(), at: Date.now(), from: 'you', text: text.trim(), agentId: agent.id, agentName: agent.name, edit: allow, ...(model ? { model } : {}), ...(branch ? { branch } : {}), keep, state: 'queued', ...(images.length ? { images } : {}), ...(about ? { about } : {}), ...(save ? { save } : {}) };
   await edit(({ all }) => { const c = all[item.id] || emptyChat(); return { all: { ...all, [item.id]: { ...c, id: c.id || newId(), msgs: [...c.msgs, msg] } } }; });
   return msg;
 }
@@ -136,20 +137,21 @@ async function send(itemId, msg) {
     const { groupId, tabs, stage } = await placeOf(item);
     const c = contextOfTabs(tabs, got.prBadges || {}), repo = repoOf(c), pr = c.prs[0];
     const about = explainItems(guide, [...c.prs, ...c.runs, ...c.others], msg.text);
-    const run = sessionFor(chat, item, runs, agent.id), level = levelFor(msg, agent, run), model = modelFor(msg, agent, run);
+    const cloud = inCloud(agent), run = sessionFor(chat, item, runs, agent.id, { cloud, branch: msg.branch, model: msg.model }), level = levelFor(msg, agent, run), model = modelFor(msg, agent, run);
+    if (cloud && msg.images?.length) throw new Error('An agent in the cloud can’t get images. Remove the message and send it without them, or pick an agent that runs on this computer.');
     const fresh = async () => {
       const folder = folderFor(item, agent, folders, repo);
       if (!folder) throw new Error('Pick the folder it works in, then try again.');
-      const p = chatPrompt({ item, msg, chat, stage, items: about, context }), sent = await withFiles(p);
-      const r = await startRun({ agent, level, model, chat: true, chatId: chat.id, itemId, group: item.name, groupId, task: msg.text || 'Look at this', prompt: sent.text, files: sent.files, folder, branch: pr?.head && !/^(main|master)$/.test(pr.head) ? pr.head : '', repo, prUrl: pr?.url || '' });
+      const p = chatPrompt({ item, msg, chat, stage, items: about, context }), sent = cloud ? p : await withFiles(p);
+      const r = await startOnCard(item, { pr, from: msg.branch, agent, level, model, chat: true, chatId: chat.id, itemId, group: item.name, groupId, task: msg.text || 'Look at this', prompt: sent.text, files: sent.files, folder, branch: pr?.head && !/^(main|master)$/.test(pr.head) ? pr.head : '', repo, prUrl: pr?.url || '' });
       return { id: r.id, p, joined: false };
     };
     let res;
     if (!run) res = await fresh();
     else {
-      const p = chatPrompt({ item, msg, chat, run, stage, items: about, context }), sent = await withFiles(p);
+      const p = chatPrompt({ item, msg, chat, run, stage, items: about, context }), sent = cloud ? { text: inWords(p.text, p.files, 38000), files: [] } : await withFiles(p);
       // The helper may have lost the session (dismissed, another computer): start a new one, with the chat so far.
-      res = await sayRun(run.id, { msgId: msg.id, text: sent.text, files: sent.files, level, model }).then(r => ({ id: run.id, p, joined: r.joined }), e => { if (e.code === 'gone') return fresh(); throw e; });
+      res = await sayRun(run.id, { msgId: msg.id, text: sent.text, files: sent.files, level, model: cloud ? '' : model }).then(r => ({ id: run.id, p, joined: r.joined }), e => { if (e.code === 'gone') return fresh(); throw e; });
     }
     await editChatOf(itemId, msg.id, c => {
       const kept = new Set(c.msgs.map(m => m.id));

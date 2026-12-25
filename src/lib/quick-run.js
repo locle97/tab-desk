@@ -6,9 +6,9 @@
 // folder known yet, the Delegate sheet opens with that agent picked instead.
 
 import * as AI from './ai.js';
-import { startRun, loadAgents, loadFolders, listRuns } from './agent-runs.js';
-import { LIVE, MAX_RUNNING } from './agents.js';
-import { itemFor } from './work-run.js';
+import { loadAgents, loadFolders, listRuns } from './agent-runs.js';
+import { LIVE, MAX_RUNNING, inCloud } from './agents.js';
+import { itemFor, startOnCard } from './work-run.js';
 import { say } from './chat-run.js';
 import { pageOf, itemOf, tabItem, taskForTab, groupTitleFor } from './quick-delegate.js';
 import { prKey, summarizePr } from './pr.js';
@@ -60,15 +60,15 @@ export async function delegateTabTo(tab, agentId) {
   if (!(await native)) throw new Error('Chrome didn’t allow talking to the Claude Code helper. Set it up in Tab Desk › Settings › General › Cloud › Claude Code.');
   const branch = page?.kind === 'pr' ? details.head : page?.kind === 'run' ? details.branch : '';
   const task = taskForTab(agent, { url, title: tab.title });
-  const busy = (await listRuns()).filter(r => LIVE.has(r.status)).length >= MAX_RUNNING;
+  const busy = !inCloud(agent) && (await listRuns()).filter(r => LIVE.has(r.status) && !r.cloud).length >= MAX_RUNNING;
   if (busy) {
     // It waits its turn as a message in the card's chat.
     await say({ id: g.id, name: g.name }, { text: task, agent, edit: agent.level !== 'read' });
     return { queued: agent.name, group: g, folder, branch };
   }
   const item = await itemFor({ id: g.id, name: g.name });
-  const run = await startRun({
-    agent, itemId: item.id, group: g.name, groupId: g.id, task, items: [page ? itemOf(page, details) : tabItem({ url, title: tab.title })], folder,
+  const run = await startOnCard(item, {
+    pr: page?.kind === 'pr' ? { repo: page.repo, number: page.number, state: details.state } : null, agent, itemId: item.id, group: g.name, groupId: g.id, task, items: [page ? itemOf(page, details) : tabItem({ url, title: tab.title })], folder,
     branch: branch && !MAIN.test(branch) ? branch : '', repo: page?.repo || '', prUrl: page?.kind === 'pr' ? page.url : '',
   });
   return { run, group: g, folder, branch };

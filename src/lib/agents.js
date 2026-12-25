@@ -41,6 +41,9 @@ export const LEVELS = {
   edit: { label: 'Edit and run', sub: 'Also edit files and run any command (tests, builds), and commit. It can’t push.' },
   push: { label: 'Edit, run, commit and push', sub: 'Everything above, plus git push to a branch. Never to main or master, never with --force, never merges.' },
 };
+/** Where an agent's sessions run. In the cloud it's a session at claude.ai/code, from a branch on GitHub. */
+export const PLACES = { local: 'This computer', cloud: 'The cloud (claude.ai/code)' };
+export const inCloud = a => a?.where === 'cloud';
 export const LEVEL_SHORT = { read: 'read only', edit: 'edit and run, no push', push: 'edit, run, commit and push' };
 export const MINUTES = [15, 30, 45, 60, 120, 240];
 
@@ -76,6 +79,7 @@ export function cleanAgent(a, i = 0) {
     model: MODEL_RE.test(model) ? model : 'sonnet',
     effort: CLAUDE_EFFORTS.includes(a?.effort) ? a.effort : '',
     folder: str(a?.folder, 500),
+    where: inCloud(a) ? 'cloud' : 'local',
     level: LEVELS[a?.level] ? a.level : 'edit',
     minutes: Math.round(num(a?.minutes, 1, 24 * 60, 45)),
     usd: Math.round(num(a?.usd, 0, 1000, 3) * 100) / 100,
@@ -137,7 +141,7 @@ export const newRunId = (now = Date.now()) => `${now.toString(36)}${Math.random(
 /** The fields of a helper state kept on a run in storage (steps capped, so storage stays small). */
 export function mergeState(run, st) {
   if (!st) return run;
-  const pick = ['status', 'sessionId', 'cwd', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'context', 'firstInput', 'window', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
+  const pick = ['status', 'sessionId', 'cwd', 'cloud', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'context', 'firstInput', 'window', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
   const out = { ...run };
   for (const k of pick) if (st[k] !== undefined) out[k] = st[k];
   out.asks = st.asks || [];
@@ -186,7 +190,7 @@ export function folderBusy(runs, folder) {
   const norm = p => String(p || '').trim().replace(/[\\/]+$/, '');
   const f = norm(folder);
   if (!f) return [];
-  return (runs || []).filter(r => LIVE.has(r.status) && !r.worktree && (norm(r.folder) === f || norm(r.cwd) === f));
+  return (runs || []).filter(r => LIVE.has(r.status) && !r.cloud && !r.worktree && (norm(r.folder) === f || norm(r.cwd) === f));
 }
 
 /** A command to take the session over in a terminal. */
@@ -284,7 +288,7 @@ export function chipText(run) {
   const n = run.name || 'Agent';
   if (askOf(run)) return `${n} needs your OK`;
   if (LIVE.has(run.status)) return `${n} · ${lower(doingOf(run))}`;
-  return { done: run.talk ? `${n} answered` : `${n} done`, needs_you: `${n} needs you`, failed: `${n} failed`, stopped: `${n} stopped` }[run.status] || n;
+  return { done: run.talk ? `${n} answered` : `${n} done`, needs_you: `${n} needs you`, failed: `${n} failed`, stopped: `${n} stopped`, cloud: `${n} in the cloud` }[run.status] || n;
 }
 
 /** What an answer that only wrote to the card's context says in a notification. */

@@ -36,6 +36,30 @@ export function forgetItems(items, links = {}, now = Date.now()) {
   return Object.fromEntries(Object.entries(items || {}).filter(([id, i]) => open.has(id) || now - (i.updated || 0) < FORGET_MS));
 }
 
+/* ---------- a card and its cloud agents ---------- */
+// A cloud agent starts from a branch on GitHub and pushes to one. info: what the helper says of the repo (cloud-branches):
+// { repo, def, branches, here: { branch, ahead, dirty } }, where here is the folder itself: its branch, and what GitHub hasn't got of it.
+
+/** The branch a new cloud session starts from: the open pull request's, else the main one. '' while that isn't known. */
+export const startBranch = (pr, info) => (pr?.head && !/^(merged|closed)$/.test(pr.state || '') && (!info || info.branches.includes(pr.head)) ? pr.head : info?.def || '');
+/** Why Tab Desk can't tell the branch by itself ('' when it can): starting from the main one instead would be the wrong code. */
+export function branchTrouble(pr, info) {
+  if (!pr || !info || /^(merged|closed)$/.test(pr.state || '')) return '';
+  if (!pr.head) return `Tab Desk doesn’t know the branch of pull request #${pr.number} yet.`;
+  return info.branches.includes(pr.head) ? '' : `The branch ${pr.head} of pull request #${pr.number} isn’t in ${info.repo} on GitHub, so it may come from a fork.`;
+}
+/** A card's name as part of a branch name. */
+const branchWords = name => String(name || '').normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30).replace(/^-+|-+$/g, '') || 'card';
+/** The branch it pushes to: a pull request's own, else a new one for the card. */
+export const pushBranch = (item, from, pr) => (pr?.head && from === pr.head && !/^(main|master)$/.test(from) ? from : `claude/${branchWords(item.name)}-${newId().slice(-4)}`);
+/** The branches to pick from: those with every typed word in them, the likely ones first. */
+export function pickBranches(info, pr, query = '') {
+  const words = String(query).toLowerCase().split(/\s+/).filter(Boolean), all = info?.branches || [];
+  return [...new Set([startBranch(pr, info), info?.def, info?.here?.branch, ...all])].filter(b => b && all.includes(b) && words.every(w => b.toLowerCase().includes(w))).slice(0, 60);
+}
+/** The branch of the newest cloud agent of a card that may have pushed something, for a local agent that goes on in the same folder. */
+export const cloudWork = (runs, itemId, folder) => (itemId && runs.filter(r => r.itemId === itemId && r.cloud?.push && normFolder(r.folder) === normFolder(folder)).sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0))[0]?.cloud.push) || '';
+
 /* ---------- naming an agent with @ ---------- */
 
 const wordEnd = c => c === undefined || !/[\p{L}\p{N}_-]/u.test(c);
@@ -78,8 +102,8 @@ export function matchAgents(query, agents) {
 /* ---------- who works where ---------- */
 
 const editing = level => level !== 'read';
-/** What works now: [{ folder, cwd, level, name }]. */
-export const runningNow = runs => runs.filter(r => LIVE.has(r.status)).map(r => ({ folder: normFolder(r.folder), cwd: normFolder(r.cwd), level: r.level, name: r.name }));
+/** What works on this computer now: [{ folder, cwd, level, name }]. */
+export const runningNow = runs => runs.filter(r => LIVE.has(r.status) && !r.cloud).map(r => ({ folder: normFolder(r.folder), cwd: normFolder(r.cwd), level: r.level, name: r.name }));
 /** The working agent that may edit in this folder, or nothing. */
 export const editorIn = (busy, folder) => { const f = normFolder(folder); return f ? busy.find(b => editing(b.level) && (b.folder === f || b.cwd === f)) : null; };
 

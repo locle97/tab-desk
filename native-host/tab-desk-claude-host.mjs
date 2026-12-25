@@ -16,6 +16,7 @@
 //            { id, type: 'agent-status', ids }  { id, type: 'agent-reply', id, text }  { id, type: 'agent-stop', run }
 //            { id, type: 'agent-say', run, msg: { id, text, level, model, files, asks, allow } }  (a chat message: given to the agent while it works, or continues it)
 //            { id, type: 'agent-answer', run, answer: { ask, say: 'once' | 'always' | 'no', wide } }  (the person's answer to a permission question)
+//            { id, type: 'cloud-start', run: { id, folder, branch, push, pr, … } }  { id, type: 'cloud-branches', folder }  { id, type: 'cloud-push', folder, branch }   (see "Cloud agents")
 //            { id, type: 'agent-remove', run }  { id, type: 'agent-folder', folder }   (see "Agents" below)
 // Responses: { id, ok: true, version, claude: { path, version }, gh: { path, version } | null }  (ping)
 //            { id, ok: true, data }                                        (gh: what `gh … --json` printed, trimmed)
@@ -34,7 +35,7 @@ import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.13.0';
+export const VERSION = '1.16.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -357,6 +358,9 @@ export async function handle(msg) {
     else if (msg.type === 'agent-stop') res = agentStop(msg.run);
     else if (msg.type === 'agent-remove') res = await agentRemove(msg.run);
     else if (msg.type === 'agent-folder') res = await agentFolder(msg.folder);
+    else if (msg.type === 'cloud-start') res = await cloudStart(msg.run);
+    else if (msg.type === 'cloud-branches') res = await cloudBranches(msg.folder);
+    else if (msg.type === 'cloud-push') res = await cloudPush(msg.folder, msg.branch);
     else res = { ok: false, code: 'bad-request', message: `Unknown request “${String(msg.type).slice(0, 40)}”.` };
   } catch (e) {
     res = { ok: false, code: 'other', message: `The helper failed: ${e?.message || e}` };
@@ -652,6 +656,13 @@ function readState(id) {
   if (!st) return null;
   if (LIVE.has(st.status) && !alive(st.pid) && Date.now() - (st.updatedAt || 0) > 5000) {
     const stopped = existsSync(join(dir, 'stop'));
+    // The cloud agent goes on by itself: only its runner here is gone. Follow it again.
+    if (st.cloud && !stopped && (st.revived || 0) < 5) {
+      const next = { ...st, revived: (st.revived || 0) + 1, updatedAt: Date.now() };
+      writeJson(join(dir, 'state.json'), next);
+      next.pid = spawnRunner(dir);
+      return next;
+    }
     const out = { ...st, status: stopped ? 'stopped' : 'failed', error: stopped ? 'Stopped by you.' : 'The agent’s process ended unexpectedly (was the computer restarted?). Reply to continue it.', now: '', endedAt: Date.now(), pid: 0, asks: [] };
     writeJson(join(dir, 'state.json'), out);
     return out;
@@ -694,7 +705,7 @@ export async function agentFolder(folder) {
  * Where the agent works, for its instructions: the folder, the pull request branch the task is about
  * (prBranch) and the other agents working in the same folder now (others: their names).
  */
-export function whereText({ cwd, prBranch = '', others = [], level }) {
+export function whereText({ cwd, prBranch = '', others = [], level, cloudBranch = '' }) {
   const lines = ['', '# Where you work', `You work right in the person's own folder, ${cwd} (not a copy). Don't discard changes you didn't make: no git reset --hard, git checkout -- <file>, git clean or git stash.`];
   if (level === 'read') {
     lines.push('For now you may only look: reading and searching work, changing anything is refused. If the person wants a change, say what you would do; they can allow it in their next message.');
@@ -703,10 +714,362 @@ export function whereText({ cwd, prBranch = '', others = [], level }) {
     lines.push(`The task is about the pull request branch ${prBranch}. If the folder isn't on it, switch to it first (git fetch origin ${prBranch} && git checkout ${prBranch}), but only when git status shows no uncommitted changes; otherwise stop and ask.`);
     if (level === 'push') lines.push(`To update the pull request, commit on that branch and push with: git push origin HEAD:${prBranch}`);
   } else if (level === 'push') lines.push('To share your work, commit on a new branch and push it (git push -u origin <branch>), and say so in your summary. Don’t push to main or master.');
+  // The same branch as the pull request's is dealt with above.
+  if (cloudBranch) lines.push(`An agent in the cloud worked on this task too, and pushes its work to the branch ${cloudBranch} on GitHub. What you need of it, look at with git fetch origin ${cloudBranch} and git show origin/${cloudBranch}:<path>${level === 'read' ? '' : ', or merge it when git status shows no changes'}. If the branch isn't there yet, it hasn't pushed.`);
   const names = (others || []).map(n => String(n).slice(0, 60)).filter(Boolean).slice(0, 5);
   if (names.length) lines.push(`Other agents (${names.join(', ')}) are working in this same folder right now. Don't switch branches, and only touch the files your task needs: changes you didn't make are theirs.`);
   return lines.join('\n');
 }
+
+/* ---------- Cloud agents ---------- */
+// A cloud agent is a Claude Code session at claude.ai/code. `claude --cloud "<prompt>"` starts it from what its folder has
+// checked out, so it runs in an empty git worktree set to the newest commit of the branch: no files are copied, and the
+// person's own checkout isn't touched. It refuses to run without a terminal, so it gets one from `script`.
+// `claude -p --cloud <session>` sends a follow-up. Neither says what the agent answers: a runner (followCloud) reads that from
+// the session's log, with Claude Code's own RemoteTrigger tool, and keeps state.json as for an agent on this computer.
+
+const CLOUD_TIMEOUT_MS = Number(process.env.TABDESK_CLOUD_TIMEOUT_MS) || 90000;
+const CLOUD_URL_RE = /https:\/\/claude\.ai\/code\/((?:session|cse)_[A-Za-z0-9]+)/;
+const cloudError = (message, code = 'cloud') => ({ ok: false, code, message });
+const noColors = s => String(s).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>78]/g, '').replace(/\r/g, '');
+const NEXT_PART = ': next part';
+const oneBranch = b => `+refs/heads/${b}:refs/remotes/origin/${b}`;
+
+/** The top folder of the git checkout this folder is in, or ''. */
+async function topOf(folder) { const r = await git(['rev-parse', '--show-toplevel'], folder, 20000); return r.code === 0 ? r.out.trim() : ''; }
+
+/** The branches on GitHub, newest first as far as this clone knows, and what the folder itself is on and has that GitHub hasn't. */
+export async function cloudBranches(folder) {
+  const at = expandFolder(folder);
+  if (!at || !isDir(at)) return { ok: false, code: 'folder', message: `The folder ${at || folder} doesn’t exist on this computer.` };
+  const top = await topOf(at);
+  if (!top) return cloudError('An agent in the cloud needs a git repository. This folder isn’t one.');
+  // As written, or as git rewrites it (url.<base>.insteadOf).
+  const [asIs, used] = [await git(['config', '--get', 'remote.origin.url'], top, 20000), await git(['remote', 'get-url', 'origin'], top, 20000)];
+  const repo = repoOfRemote(asIs.out) || repoOfRemote(used.out);
+  if (!repo) return cloudError('An agent in the cloud needs a repository on GitHub, as the remote “origin” of this folder.');
+  const ls = await git(['ls-remote', '--symref', 'origin', 'HEAD', 'refs/heads/*'], top, 40000);
+  if (ls.code !== 0) return cloudError(`Git couldn’t read the branches on GitHub: ${cut1(ls.err || ls.out, 200)}`);
+  const there = [...ls.out.matchAll(/^[0-9a-f]+\trefs\/heads\/(.+)$/gm)].map(m => m[1]).filter(BRANCH_OK), has = new Set(there);
+  const def = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(ls.out)?.[1] || (has.has('main') ? 'main' : there[0] || '');
+  const known = await git(['for-each-ref', '--sort=-committerdate', '--format=%(refname)', 'refs/remotes/origin'], top, 30000);
+  const dated = known.out.split('\n').map(l => l.replace(/^refs\/remotes\/origin\//, '')).filter(b => has.has(b));
+  const on = await git(['symbolic-ref', '--short', '-q', 'HEAD'], top, 20000), ahead = await git(['rev-list', '--count', 'HEAD', '--not', '--remotes=origin'], top, 30000), st = await git(['status', '--porcelain'], top, 60000);
+  const here = { branch: on.code === 0 ? on.out.trim() : '', ahead: ahead.code === 0 ? +ahead.out.trim() || 0 : 0, dirty: st.code === 0 && !!st.out.trim() };
+  return { ok: true, repo, def, branches: [...new Set([def, ...dated, ...there])].filter(Boolean).slice(0, 1000), here };
+}
+
+/** Push the branch the folder is on, because the person asked. Never forced, never the default branch. */
+export async function cloudPush(folder, branch) {
+  const info = await cloudBranches(folder);
+  if (!info.ok) return info;
+  if (!BRANCH_OK(branch) || branch === info.def || /^(main|master)$/.test(branch)) return cloudError('Tab Desk doesn’t push to the main branch.');
+  if (info.here.branch !== branch) return cloudError(`The folder isn’t on ${branch} any more.`);
+  const p = await git(['push', 'origin', `refs/heads/${branch}:refs/heads/${branch}`], expandFolder(folder), 120000);
+  return p.code === 0 ? { ok: true, branch } : cloudError(`Git couldn’t push to ${branch}: ${cut1(p.err || p.out, 300)}`);
+}
+
+/** What a cloud agent may do with its work. to: the branch it pushes to; pr: that is a pull request's. */
+function cloudRules({ to, pr, base, level }) {
+  if (level === 'read') return 'Only look: read, search and run what changes nothing. Don’t commit or push. If the person wants a change, say what you would do.';
+  return [`Commit your work and push it to the branch ${to}, and to no other: git push origin HEAD:refs/heads/${to}. This replaces any other branch you were told to use. Push before you finish, since what isn’t pushed is lost.`,
+    pr ? 'That updates the pull request.' : `When there is something to review and ${to} has no pull request yet, open a draft one into ${base}.`,
+    'Never push to main or master, never force-push, and never merge.'].join('\n');
+}
+/** Where a cloud agent works, at the end of its instructions, and how to write so that its answer gets through (see answerOf). */
+export const cloudWhere = c => `# Where you work\nYou work in the cloud, in a fresh clone of ${c.repo} that starts from the newest commit of the branch ${c.branch}. Files, programs and sign-ins of the person’s own computer aren’t here.\n${cloudRules(c)}
+
+# How the person reads your answer
+The person reads your last message in Tab Desk, not here, so put all they need in it. It gets there through a log that drops line breaks and cuts a message after 2,000 characters. So in that message:
+- End every line with ¶, also empty lines, table rows and the lines of code blocks. Write the spaces a line starts with as ·, one for each.
+- Stay under 1,800 characters. When it can’t be shorter, send it in parts of up to 1,800: after each part but the last, run the command \`${NEXT_PART}\` and nothing else.
+Don’t mention these marks.`;
+
+/** Run a command in a terminal of its own and return what it printed. stop(text): kill it early. */
+function inTerminal(command, { cwd, env, timeout, stop }) {
+  return new Promise(done => {
+    const sh = `stty cols 500 rows 50 2>/dev/null; ${command}`;
+    const args = process.platform === 'darwin' ? ['-q', '/dev/null', '/bin/sh', '-c', sh] : ['-qec', sh, '/dev/null'];
+    // No pipe for stdin: macOS's script wants a terminal or a file there.
+    const child = spawn('script', args, { cwd, env: { ...childEnv(), TERM: 'xterm-256color', SHELL: '/bin/sh', ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    let out = '', timedOut = false, ended = false;
+    const kill = () => { killTree(child); setTimeout(() => { if (!ended) killTree(child, 'SIGKILL'); }, 3000).unref(); };
+    const timer = setTimeout(() => { timedOut = true; kill(); }, timeout);
+    const add = d => { if (out.length < 512 * 1024) out += d; if (stop(noColors(out))) kill(); };
+    child.stdout.on('data', add); child.stderr.on('data', add);
+    child.on('error', error => { ended = true; clearTimeout(timer); done({ error, out: '' }); });
+    child.on('close', code => { ended = true; clearTimeout(timer); done({ code, out: noColors(out), timedOut }); });
+  });
+}
+const TRUST_RE = /trust\s*this\s*(?:repository|folder)/i, SIGNIN_RE = /select\s*login\s*method|claude\s*auth\s*login|run\s*\/login/i;
+
+/**
+ * Start a cloud agent. run: { id, folder, branch (on GitHub, to start from), push (the branch it pushes to), pr (that is a pull request's), model, effort,
+ * level, system (its instructions), task, name }. Replies { ok, run: state }; the state's `cloud` is { id, url, repo, branch, commit, to, push ('' while it may only look), pr, base, sure }.
+ */
+export async function cloudStart(r) {
+  if (!r || typeof r !== 'object' || !RUN_ID_RE.test(String(r.id || ''))) return { ok: false, code: 'bad-request', message: 'Bad agent run.' };
+  if (WIN) return cloudError('Starting agents in the cloud works on macOS and Linux for now. In Settings › Agents, let this one run on this computer.');
+  const model = String(r.model || 'sonnet').trim(), task = String(r.task || '').trim(), effort = EFFORTS.includes(r.effort) ? r.effort : DEFAULT_EFFORT, level = AGENT_LEVELS.includes(r.level) ? r.level : 'edit';
+  if (!MODEL_RE.test(model)) return { ok: false, code: 'model', message: 'That model name isn’t valid. Try “sonnet”.' };
+  if (!task) return { ok: false, code: 'bad-request', message: 'Write a task for the agent.' };
+  if (!BRANCH_OK(r.branch) || !BRANCH_OK(r.push) || /^(main|master)$/.test(r.push)) return { ok: false, code: 'bad-request', message: 'That branch name can’t be used.' };
+  const folder = expandFolder(r.folder);
+  const claude = findClaude();
+  if (!claude) return { ok: false, ...NO_CLI };
+  const dir = runDir(r.id);
+  if (existsSync(dir)) return { ok: false, code: 'bad-request', message: 'That run already exists.' };
+  const info = await cloudBranches(folder);
+  if (!info.ok) return info;
+  if (r.push === info.def) return cloudError(`An agent can’t push to ${info.def}.`);
+  if (!info.branches.includes(r.branch)) return cloudError(`The branch ${r.branch} isn’t in ${info.repo} on GitHub. If it’s a fork’s, or was never pushed, pick another branch or an agent that runs on this computer.`);
+  const place = { repo: info.repo, branch: r.branch, to: r.push, pr: !!r.pr, base: info.def };
+  const text = [String(r.system || '').trim(), cloudWhere({ ...place, level }), `# The task\n${task}`].filter(Boolean).join('\n\n');
+  if (text.length > MAX_TASK) return { ok: false, code: 'bad-request', message: 'The task and instructions are too long.' };
+
+  const top = await topOf(folder);
+  const f = await git(['fetch', '--no-tags', 'origin', oneBranch(r.branch)], top, 120000);
+  const c = f.code === 0 ? await git(['rev-parse', '--verify', `refs/remotes/origin/${r.branch}^{commit}`], top, 20000) : f;
+  if (c.code !== 0) return cloudError(`Git couldn’t fetch ${r.branch}: ${cut1(c.err || c.out, 300)}`);
+  const commit = c.out.trim(), at = join(dir, 'at');
+  mkdirSync(dir, { recursive: true });
+  const fail = res => { try { rmSync(dir, { recursive: true, force: true }); } catch {} return res; };
+  let res;
+  try {
+    const w = await git(['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--no-checkout', '--detach', at, commit], top, 60000);
+    if (w.code !== 0) return fail(cloudError(`Git couldn’t get ${r.branch} ready: ${cut1(w.err || w.out, 300)}`));
+    // Its files aren't there on purpose: git mustn't take them for deleted.
+    const idx = await run('/bin/sh', ['-c', 'git read-tree HEAD && git ls-files -z | git update-index -z --skip-worktree --stdin'], { cwd: at, timeout: 60000 });
+    if (idx.code !== 0) return fail(cloudError(`Git couldn’t get ${r.branch} ready: ${cut1(idx.err, 300)}`));
+    writeFileSync(join(dir, 'prompt.txt'), text, 'utf8');
+    res = await inTerminal('exec "$TABDESK_BIN" --model "$TABDESK_MODEL" --effort "$TABDESK_EFFORT" --name "$TABDESK_NAME" --cloud "$(cat "$TABDESK_PROMPT")"', {
+      cwd: at, timeout: CLOUD_TIMEOUT_MS, stop: t => !CLOUD_URL_RE.test(t) && (TRUST_RE.test(t) || SIGNIN_RE.test(t)),
+      env: { TABDESK_BIN: claude, TABDESK_MODEL: model, TABDESK_EFFORT: effort, TABDESK_NAME: cut1(`${r.name || 'Agent'} · ${r.group || info.repo}`, 80), TABDESK_PROMPT: join(dir, 'prompt.txt'), CCR_FORCE_BUNDLE: '' },
+    });
+  } finally { await git(['worktree', 'remove', '--force', at], top, 60000); }
+  const url = CLOUD_URL_RE.exec(res.out);
+  if (!url) {
+    if (res.error) return fail(cloudError(res.error.code === 'ENOENT' ? 'Starting in the cloud needs the `script` command, which this computer doesn’t have.' : `Claude Code didn’t start: ${res.error.message}`));
+    if (TRUST_RE.test(res.out)) return fail(cloudError(`Claude Code asks once whether you trust this repository. Run \`claude\` in ${top} in a terminal, say yes, then try again.`));
+    if (SIGNIN_RE.test(res.out)) return fail({ ok: false, ...classify('not logged in') });
+    if (res.timedOut) return fail(cloudError('Claude Code didn’t say whether the cloud session started. Look at claude.ai/code before you try again, so it doesn’t run twice.'));
+    const why = /^.*?Error: (.+)$/m.exec(res.out)?.[1] || res.out;
+    return fail(/\b401\b|not logged in|sign in/i.test(why) ? { ok: false, ...classify('not logged in') } : cloudError(`Claude Code couldn’t start the cloud session: ${cut1(why, 300)}`));
+  }
+  // Claude Code names the commit it starts from. When it doesn't, say so instead of claiming the branch.
+  const cloud = { ...place, id: url[1], url: url[0], commit, push: level === 'read' ? '' : r.push, sure: res.out.includes(commit.slice(0, 12)) };
+  const rec = { id: r.id, folder, cwd: folder, model, effort, level, name: String(r.name || 'Agent').slice(0, 60), sessionId: '', createdAt: Date.now(), cloud };
+  writeJson(join(dir, 'run.json'), rec);
+  const st = agentState(rec, { model, cloud, awaiting: [{ id: '', head: headOf(text) }] });
+  writeJson(join(dir, 'state.json'), st);
+  const out = { ...st, pid: spawnRunner(dir) };
+  writeJson(join(dir, 'state.json'), out);
+  return { ok: true, run: out };
+}
+
+/** Send words to a cloud session. null when they got there, else what to reply. */
+async function toCloud(id, text) {
+  const claude = findClaude();
+  if (!claude) return { ok: false, ...NO_CLI };
+  const r = await run(claude, ['-p', '--cloud', id, '--output-format', 'json'], { input: text, timeout: 60000, cwd: workDir() });
+  let j = null;
+  try { j = JSON.parse(r.out.trim().split('\n').at(-1)); } catch {}
+  if (j?.ok) return null;
+  const why = String(j?.error || r.err || r.out || r.error?.message || (r.timedOut ? 'it took too long' : ''));
+  if (/archived|not found/i.test(why)) return { ok: false, code: 'gone', message: 'Its cloud session is archived or gone.' };
+  return /not logged in|sign in|\b401\b/i.test(why) ? { ok: false, ...classify('not logged in') } : cloudError(`The message didn’t reach the cloud session: ${cut1(why, 300)}`);
+}
+
+/** What to say to a cloud agent for a message. level: what it may do from now on; it's told when that changes. */
+const cloudWords = (rec, said, level) => ((level === 'read') !== (rec.level === 'read') ? `${said}\n\n(What you may do changed. From now on:\n${cloudRules({ ...rec.cloud, level })})` : said);
+
+/* What a cloud agent does and says, from its log */
+
+// The log is text, a line for each event, oldest first: "[time] assistant: …", "[time] tool_use Bash: {…}", "[time] result: …".
+// Claude Code drops the line breaks of what's said and cuts it after 2,000 characters.
+const LOG_RE = /^\[(\d{4}-\d\d-\d\dT[^\]]+)\] (user|init|assistant|tool_use|tool_result|result)\b(.*)$/;
+const CUT_RE = /… \[\+\d+ chars\]$/;
+const CUT_SAYS = '*(Cut here: only the first 2,000 characters get to Tab Desk. The rest is at claude.ai.)*';
+const headOf = t => String(t).replace(/\s+/g, ' ').trim().slice(0, 60);
+
+/** What the agent wrote, with the lines it had (cloudWhere tells it to mark them). */
+export function answerOf(text) {
+  const cut = CUT_RE.test(text);
+  let t = text.replace(CUT_RE, '');
+  if (t.includes('¶')) t = t.replace(/[ \t]*¶ ?/g, '\n').replace(/^·+/gm, m => ' '.repeat(m.length)).trim();
+  // It forgot the marks: at least the lines that Tab Desk looks for stand alone.
+  else t = t.replace(/\s+(?=[*_]*(?:NEEDS YOU|NOT DONE|ASK NEXT|REMEMBER|CARD NOW):)/g, '\n\n');
+  if (!cut) return t;
+  return `${t}…${(t.match(/^\s*```/gm) || []).length % 2 ? '\n```' : ''}\n\n${CUT_SAYS}`;
+}
+/** A tool's input. The log may cut it: then as much of its fields as is there. */
+function inputOfLog(text) {
+  try { return JSON.parse(text); } catch {}
+  const out = {};
+  for (const [, k, v] of text.matchAll(/"(\w+)":"((?:[^"\\]|\\.)*)/g)) if (!(k in out)) try { out[k] = JSON.parse(`"${v.replace(CUT_RE, '…')}"`); } catch {}
+  return out;
+}
+
+/** Fold a line of the log into the run's state, as foldEvent does for an agent on this computer. */
+export function foldLog(st, line, now = Date.now()) {
+  const m = LOG_RE.exec(line);
+  if (!m) return st;
+  const [, ts, kind, tail] = m, at = Math.max(st.turnAt || 0, Math.min(now, Date.parse(ts) || now));
+  const text = tail.replace(/^[^:]*:\s*/, '');
+  // Something after an answer: another turn.
+  let s = st.final && kind !== 'result' ? { ...st, status: 'running', final: undefined, endedAt: 0, result: '', question: '', error: '', lastText: '', part: '', turnAt: at } : st;
+  const say = content => foldEvent(s, { type: 'assistant', message: { content: [content] } }, at);
+  if (kind === 'user') {
+    const i = (s.awaiting || []).findIndex(w => headOf(text).startsWith(w.head));
+    if (i < 0) return { ...s, updatedAt: now };
+    const id = s.awaiting[i].id;
+    return { ...s, status: 'running', updatedAt: now, awaiting: s.awaiting.filter((_, k) => k !== i), taken: id ? [...(s.taken || []), id].slice(-50) : s.taken };
+  }
+  if (kind === 'init') return { ...s, status: 'running', updatedAt: now, cwd: /\bcwd=(\/\S+)/.exec(text)?.[1] || s.cwd };
+  if (kind === 'assistant') {
+    if (!text.trim()) return s;
+    const said = answerOf(text);
+    // The parts of one answer count as one.
+    if (s.part) s = { ...s, steps: s.steps.at(-1)?.kind === 'say' ? s.steps.slice(0, -1) : s.steps };
+    const whole = [s.part, said].filter(Boolean).join('\n\n');
+    return { ...say({ type: 'text', text: whole }), part: '' };
+  }
+  if (kind === 'tool_use') {
+    const name = /^ ?([^:]*)/.exec(tail)[1].trim(), input = inputOfLog(text), uses = (s.uses || 0) + 1, id = `c${uses}`;
+    if (name === 'Bash' && String(input.command || '').trim() === NEXT_PART) return { ...s, part: s.lastText || '', open: [...(s.open || []), ''], updatedAt: now };
+    return { ...say({ type: 'tool_use', id, name, input }), uses, part: '', open: [...(s.open || []), id].slice(-50) };
+  }
+  if (kind === 'tool_result') {
+    // Results come in the order of the calls, without their ids.
+    const [id, ...open] = s.open || [];
+    s = { ...s, open, updatedAt: now };
+    return id && /^ ERROR/.test(tail) ? foldEvent(s, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: text }] } }, at) : s;
+  }
+  const bad = /\bis_error=true\b/.test(text), why = /\berrors=(\[.*)$/.exec(text)?.[1] || /— (.*)$/.exec(text)?.[1] || '';
+  return { ...foldEvent(s, { type: 'result', subtype: /^\S+/.exec(text)?.[0] || '', is_error: bad, result: bad ? why : s.lastText || answerOf(why), num_turns: +/\bturns=(\d+)/.exec(text)?.[1] || 0 }, at), open: [], part: '' };
+}
+
+/** The lines of the log that weren't folded yet. mark: { ts, n } the newest time folded, and how many lines had it. */
+export function newLines(lines, mark = null) {
+  const out = [], next = { ts: mark?.ts || '', n: mark?.n || 0 };
+  let same = 0;
+  for (const l of lines) {
+    const ts = LOG_RE.exec(l)?.[1] || /^\[(\d{4}-[^\]]+)\] /.exec(l)?.[1];
+    if (!ts || ts < (mark?.ts || '')) continue;
+    if (ts === mark?.ts && ++same <= mark.n) continue;
+    out.push(l);
+    if (ts > next.ts) { next.ts = ts; next.n = 1; } else next.n++;
+  }
+  return { lines: out, mark: next };
+}
+
+/** Reads the logs of cloud sessions through Claude Code (`claude mcp serve`), which uses its own sign-in. No model runs. */
+function logReader() {
+  let child = null, buf = '', n = 0, ready = null;
+  const waits = new Map();
+  const end = () => { for (const w of waits.values()) w({ gone: true }); waits.clear(); child = null; ready = null; buf = ''; };
+  const ask = (method, params) => new Promise(done => {
+    const id = ++n, timer = setTimeout(() => { waits.delete(id); done({ late: true }); }, 45000);
+    waits.set(id, r => { clearTimeout(timer); done(r); });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+  });
+  const open = async () => {
+    const mine = child = spawnStreaming(findClaude(), ['mcp', 'serve'], { cwd: workDir() });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', d => {
+      buf += d;
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) { let m = null; try { m = JSON.parse(buf.slice(0, nl)); } catch {} buf = buf.slice(nl + 1); if (m && waits.has(m.id)) { const w = waits.get(m.id); waits.delete(m.id); w(m); } }
+    });
+    child.stderr.resume();
+    child.on('error', () => { if (child === mine) end(); }); child.on('close', () => { if (child === mine) end(); });
+    const hi = await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'tab-desk', version: VERSION } });
+    if (!hi.result) return false;
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+    return true;
+  };
+  const page = async (session_id, cursor) => {
+    if (!findClaude()) return { error: NO_CLI.message, final: true };
+    if (!(await (ready ||= open()))) { killTree(child); ready = null; return { error: 'Claude Code didn’t start.' }; }
+    const r = await ask('tools/call', { name: 'RemoteTrigger', arguments: { action: 'get_run_log', session_id, ...(cursor ? { cursor } : {}) } });
+    const text = String(r.result?.content?.find(c => c?.type === 'text')?.text || r.error?.message || '');
+    let j = null, about = null;
+    try { j = JSON.parse(text); about = JSON.parse(j.json); } catch {}
+    if (j?.status === 200 && typeof j.summary === 'string') {
+      const lines = j.summary.split('\n').filter(l => /^\[\d{4}-/.test(l));
+      return !lines.length && about?.events_shown > 0 ? { error: 'This version of Claude Code writes its log in a way Tab Desk can’t read yet.', final: true } : { lines, cursor: about?.next_cursor || '' };
+    }
+    if (j?.status === 401 || /not authenticated|not logged in|\/login/i.test(text)) return { error: classify('not logged in').message, final: true };
+    if (/unknown tool|not found.*RemoteTrigger|RemoteTrigger.*(?:not found|not available|disabled|not enabled)/i.test(text) || (!j && /unavailable|disabled/i.test(text))) return { error: 'Claude Code doesn’t offer its cloud log here. Sign in with your Claude account (`claude auth login`) and run `claude update`.', final: true };
+    return { error: r.late || r.gone ? 'Claude Code didn’t answer.' : cut1(about?.error?.message || text || 'no answer', 200) };
+  };
+  return {
+    /** What's new since mark: { lines, mark }, or { error, final: trying again is no use }. */
+    async read(session, mark) {
+      let lines = [], cursor = '';
+      for (let i = 0; i < 20; i++) {
+        const p = await page(session, cursor);
+        if (p.error) return p;
+        lines = [...p.lines, ...lines];
+        cursor = p.cursor;
+        // The newest 200 come first: older ones only when they're new too.
+        if (!cursor || !p.lines.length || (mark?.ts && /^\[([^\]]+)/.exec(p.lines[0])[1] < mark.ts)) break;
+      }
+      return newLines(lines, mark);
+    },
+    close() { const c = child; if (!c) return; end(); try { c.stdin.end(); } catch {} killTree(c); },
+  };
+}
+
+const POLL_MS = Number(process.env.TABDESK_CLOUD_POLL_MS) || 4000;
+const LINGER = 8 * POLL_MS;              // after an answer, how long a message that the log doesn't show yet may still start a turn
+const QUIET_MS = 6 * 3600 * 1000;        // no news for so long: stop asking
+/** The runner of a cloud agent: read its log until it has answered, keeping state.json up to date. */
+async function followCloud(dir, rec) {
+  const path = join(dir, 'state.json'), log = logReader();
+  let st = { ...(readJson(path) || agentState(rec, { cloud: rec.cloud })), pid: process.pid, updatedAt: Date.now() };
+  const save = () => writeJson(path, st);
+  const nap = ms => new Promise(r => setTimeout(r, ms));
+  let stopped = false, error = '', fails = 0, news = Date.now(), answeredAt = 0;
+  const stop = () => { stopped = true; log.close(); };
+  process.on('SIGTERM', stop); process.on('SIGINT', stop);
+  save();
+  for (;;) {
+    for (const m of takeInbox(dir)) { st = { ...st, level: m.level || st.level, cloud: { ...st.cloud, push: m.push ?? st.cloud.push }, awaiting: [...(st.awaiting || []), { id: m.id, head: headOf(m.text) }] }; answeredAt = 0; news = Date.now(); }
+    if (stopped || existsSync(join(dir, 'stop'))) { stopped = true; break; }
+    const got = await log.read(rec.cloud.id, st.mark);
+    if (got.error) {
+      if (got.final || ++fails >= 8) { error = got.error; break; }
+    } else {
+      fails = 0;
+      if (got.lines.length) { news = Date.now(); answeredAt = 0; }
+      for (const l of got.lines) st = foldLog(st, l);
+      st = { ...st, mark: got.mark, revived: 0, ...(st.status === 'starting' ? { now: 'Starting in the cloud' } : {}) };
+      if (st.final && !answeredAt) answeredAt = Date.now();
+    }
+    st.updatedAt = Date.now();
+    // It answered, and nothing it was told waits to be read.
+    if (st.final && (!st.awaiting?.length || Date.now() - answeredAt > LINGER) && !readdirSafe(join(dir, 'inbox')).length) break;
+    if (Date.now() - news > QUIET_MS) { error = 'Nothing new came from the cloud for 6 hours.'; break; }
+    save();
+    const quiet = Date.now() - news, wait = got.error ? Math.min(60000, POLL_MS * 2 ** fails) : quiet > 600000 ? POLL_MS * 7 : quiet > 120000 ? POLL_MS * 2.5 : POLL_MS;
+    for (const end = Date.now() + wait; Date.now() < end && !stopped && !existsSync(join(dir, 'stop')) && !readdirSafe(join(dir, 'inbox')).length;) await nap(Math.min(300, wait));
+  }
+  log.close();
+  let end;
+  if (stopped) {
+    st = { ...st, now: 'Stopping…', updatedAt: Date.now() }; save();
+    // Nothing ends a turn in the cloud from here, but the agent reads this after its current step.
+    const no = await toCloud(rec.cloud.id, 'Stop now. Don’t change, commit or push anything more, and don’t go on with the task.');
+    end = { status: 'stopped', question: '', error: no ? `Tab Desk doesn’t follow it any more, but couldn’t tell it to stop: ${no.message} Stop it at claude.ai.` : 'Stopped by you. The cloud agent was told to stop after its current step.' };
+  } else if (error) end = { status: 'failed', question: '', error: `Tab Desk couldn’t get its answer. ${error} It may still be working: look at claude.ai.` };
+  else end = settle(st);
+  st = { ...st, ...end, now: '', awaiting: (stopped || error) ? [] : st.awaiting, taken: [...(st.taken || []), ...(st.awaiting || []).map(w => w.id).filter(Boolean)].slice(-50), endedAt: Date.now(), updatedAt: Date.now(), pid: 0 };
+  if (!st.final) addAnswer(st, st.lastText || '', Date.now(), end.error);
+  else if (end.status === 'failed') st.answers = st.answers.map((a, i, l) => (i === l.length - 1 ? { ...a, text: st.final.isError ? '' : a.text, error: end.error } : a));
+  save();
+}
+const readdirSafe = p => { try { return readdirSync(p).filter(f => f.endsWith('.json')); } catch { return []; } };
 
 const BRANCH_OK = b => typeof b === 'string' && /^[A-Za-z0-9_./-]{1,200}$/.test(b) && !b.includes('..') && !b.startsWith('-') && !b.endsWith('.lock');
 
@@ -787,7 +1150,7 @@ export async function agentStart(r) {
   const minutes = Math.min(24 * 60, Math.max(1, Math.round(+r.minutes || 60)));
   const usd = Math.min(1000, Math.max(0, +r.usd || 0));
   const effort = EFFORTS.includes(r.effort) ? r.effort : DEFAULT_EFFORT;
-  const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now(), system: String(r.system || ''), others, asks: !!r.asks, allow: cleanRules(r.allow) };
+  const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now(), system: String(r.system || ''), others, asks: !!r.asks, allow: cleanRules(r.allow), cloudBranch: BRANCH_OK(r.cloudBranch) ? r.cloudBranch : '' };
   writeRun(dir, rec);
   const first = saveFiles(dir, task, r.files);
   writeFileSync(join(dir, 'prompt.txt'), first.text, 'utf8');
@@ -822,16 +1185,25 @@ export async function agentSay(id, msg) {
   if (!st) return { ok: false, code: 'gone', message: 'The helper no longer has this run.' };
   const dir = runDir(id);
   const rec = readJson(join(dir, 'run.json'));
-  if (!rec || !UUID_RE.test(String(st.sessionId || rec.sessionId))) return { ok: false, code: 'gone', message: 'This run can’t be continued.' };
-  if (!isDir(rec.cwd)) return { ok: false, code: 'folder', message: `Its folder ${rec.cwd} is gone, so it can’t continue.` };
+  if (!rec || (!rec.cloud && !UUID_RE.test(String(st.sessionId || rec.sessionId)))) return { ok: false, code: 'gone', message: 'This run can’t be continued.' };
+  if (!rec.cloud && !isDir(rec.cwd)) return { ok: false, code: 'folder', message: `Its folder ${rec.cwd} is gone, so it can’t continue.` };
   const level = AGENT_LEVELS.includes(msg.level) ? msg.level : rec.level;
-  if (LIVE.has(st.status) && level !== rec.level) return { ok: false, code: 'busy', message: 'What an agent may do can only change between two answers. Wait for this one.' };
+  if (!rec.cloud && LIVE.has(st.status) && level !== rec.level) return { ok: false, code: 'busy', message: 'What an agent may do can only change between two answers. Wait for this one.' };
   const model = String(msg.model || rec.model).trim();
   if (!MODEL_RE.test(model)) return { ok: false, code: 'model', message: 'That model name isn’t valid. Try “sonnet”.' };
   if (LIVE.has(st.status) && model !== rec.model) return { ok: false, code: 'busy', message: 'An agent’s model can only change between two answers. Wait for this one.' };
+  let words = t;
+  if (rec.cloud) {
+    words = cloudWords(rec, t, level);
+    const no = await toCloud(rec.cloud.id, words);
+    if (no) return no;
+    rec.cloud = { ...rec.cloud, push: level === 'read' ? '' : rec.cloud.to };
+    if (level !== rec.level) writeJson(join(dir, 'run.json'), { ...rec, level });
+    st = readState(id) || st;
+  }
   const file = join(dir, 'inbox', `${Date.now()}-${String(said++).padStart(4, '0')}-${process.pid}.json`);
   mkdirSync(join(dir, 'inbox'), { recursive: true });
-  writeJson(file, { id: String(msg.id || '').slice(0, 60), ...saveFiles(dir, t, msg.files) });
+  writeJson(file, { id: String(msg.id || '').slice(0, 60), ...(rec.cloud ? { text: words, level, push: rec.cloud.push } : saveFiles(dir, t, msg.files)) });
   // The runner takes it within a moment. When the run ends right now instead, its session is continued below.
   for (const end = Date.now() + 3000; LIVE.has(st.status) && existsSync(file) && Date.now() < end;) { await new Promise(r => setTimeout(r, 100)); st = readState(id) || st; }
   if (LIVE.has(st.status) || !existsSync(file)) return { ok: true, run: readState(id) || st, joined: true };
@@ -840,9 +1212,9 @@ export async function agentSay(id, msg) {
   try { if (Date.now() - statSync(lock).mtimeMs > 10000) rmSync(lock, { recursive: true, force: true }); } catch {}
   try { mkdirSync(lock); } catch { return { ok: true, run: st, joined: true }; }
   try { rmSync(join(dir, 'stop'), { force: true }); } catch {}
-  writeRun(dir, { ...rec, level, model, asks: msg.asks === undefined ? !!rec.asks : !!msg.asks, allow: msg.allow ? cleanRules(msg.allow) : rec.allow, others: Array.isArray(msg.others) ? msg.others.map(String) : rec.others });
+  writeRun(dir, { ...rec, cloudBranch: BRANCH_OK(msg.cloudBranch) ? msg.cloudBranch : '', level, model, asks: msg.asks === undefined ? !!rec.asks : !!msg.asks, allow: msg.allow ? cleanRules(msg.allow) : rec.allow, others: Array.isArray(msg.others) ? msg.others.map(String) : rec.others });
   const now = Date.now();
-  const next = { ...st, status: 'starting', now: '', error: '', question: '', final: undefined, asks: [], level, endedAt: 0, updatedAt: now, turnAt: now, costBefore: st.costUsd || 0, turnsBefore: st.turns || 0,
+  const next = { ...st, status: 'starting', now: '', error: '', question: '', final: undefined, asks: [], level, ...(rec.cloud ? { cloud: rec.cloud, lastText: '', part: '', open: [] } : {}), endedAt: 0, updatedAt: now, turnAt: now, costBefore: st.costUsd || 0, turnsBefore: st.turns || 0,
     steps: [...(st.steps || []), { at: now, kind: 'you', text: cut1(t, 200) }].slice(-MAX_STEPS) };
   writeJson(join(dir, 'state.json'), next);
   const pid = spawnRunner(dir, { reply: true });
@@ -918,6 +1290,7 @@ function killTree(child, sig = 'SIGTERM') {
 export async function runAgent(dir, { reply = false } = {}) {
   const rec = readJson(join(dir, 'run.json'));
   if (!rec) { process.exitCode = 1; return; }
+  if (rec.cloud) return followCloud(dir, rec);
   const statePath = join(dir, 'state.json');
   let st = readJson(statePath) || agentState(rec);
   st = { ...st, pid: process.pid, status: 'starting', updatedAt: Date.now() };

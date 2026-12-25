@@ -1,9 +1,9 @@
 // Work items in storage, and the pump: what the background page does whenever a run, a chat or a group
 // changes. Only that page runs it, so nothing is sent twice. Rules and shapes: work.js.
 
-import { ITEMS_KEY, LINKS_KEY, newItem, findItem, forgetItems } from './work.js';
-import { AGENTS_KEY, RUNS_KEY, FOLDERS_KEY } from './agents.js';
-import { adoptRuns, renameRuns } from './agent-runs.js';
+import { ITEMS_KEY, LINKS_KEY, newItem, findItem, forgetItems, startBranch, branchTrouble, pushBranch } from './work.js';
+import { AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, inCloud } from './agents.js';
+import { adoptRuns, renameRuns, startRun, cloudBranches } from './agent-runs.js';
 import { prsOfTabs, prKey } from './pr.js';
 import { runsOfTabs } from './run.js';
 import { LANES_KEY } from './lanes.js';
@@ -52,6 +52,22 @@ export async function updateItem(group, fn) {
 /** The item of a tab group, made when it has none: what a new run belongs to. */
 export const itemFor = group => updateItem(group, i => ({ ...i }));
 export const setFolder = (group, folder) => updateItem(group, i => ({ ...i, folder: String(folder).trim().slice(0, 500) }));
+
+/**
+ * Start a run for a card, here or in the cloud. o: as startRun. pr: the card's pull request ({ repo, number, head, state }); branch: its branch.
+ * An agent that runs in the cloud starts from `from` (a branch you picked), else the pull request's or the main one (work.js startBranch).
+ */
+export async function startOnCard(item, { pr: of = null, from = '', ...o }) {
+  if (!inCloud(o.agent)) return startRun(o);
+  const pr = of && { ...of, head: of.head || o.branch }, open = !/^(merged|closed)$/.test(of?.state || '');
+  const info = await cloudBranches(o.folder);
+  // A pull request of another repo on the card isn't in this folder's.
+  const mine = pr && pr.repo?.toLowerCase() === info.repo.toLowerCase() ? pr : null;
+  const trouble = !from && branchTrouble(mine, info);
+  if (trouble) throw new Error(`${trouble} Pick a branch in the card’s chat, or an agent that runs on this computer.`);
+  const branch = from || startBranch(mine, info), push = pushBranch(item, branch, open ? mine : null);
+  return startRun({ ...o, cloud: { branch, push, pr: push === branch } });
+}
 
 /* ---------- what an agent gets from the card's tabs ---------- */
 

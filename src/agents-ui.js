@@ -4,13 +4,13 @@
 
 import * as AR from './lib/agent-runs.js';
 import {
-  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, LEVELS, LEVEL_SHORT, MODELS, MINUTES, MAX_AGENTS, MAX_TASK, MAX_INSTRUCTIONS, COLORS, DEFAULT_AGENTS,
+  AGENTS_KEY, RUNS_KEY, PLACES, inCloud, FOLDERS_KEY, LIVE, LEVELS, LEVEL_SHORT, MODELS, MINUTES, MAX_AGENTS, MAX_TASK, MAX_INSTRUCTIONS, COLORS, DEFAULT_AGENTS,
   STATUS_LABEL, cleanAgents, runMeta, terminalCommand, money, runsOfGroup, isResolved, finishOf, groupChipText, groupChipShort, folderBusy, MAX_RUNNING, askOf,
 } from './lib/agents.js';
 import { factsOf } from './lib/guide.js';
 import { markdown } from './lib/markdown.js';
 import { CLAUDE_EFFORTS } from './lib/ai-core.js';
-import { contextOfTabs, itemFor } from './lib/work-run.js';
+import { contextOfTabs, itemFor, startOnCard } from './lib/work-run.js';
 import * as AI from './lib/ai.js';
 import { PRESETS, presetById, agentFor, presetOfAgent, taskForTab } from './lib/quick-delegate.js';
 import { delegateTabTo, ensureGroup } from './lib/quick-run.js';
@@ -253,7 +253,7 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
     return;
   }
   const live = runs.filter(x => LIVE.has(x.status));
-  if (live.length >= MAX_RUNNING) { ctx.toast(`${MAX_RUNNING} agents are already working. Ask in the card’s chat instead: your message goes out when one finishes.`); return; }
+  if (live.filter(x => !x.cloud).length >= MAX_RUNNING && !agents.some(inCloud)) { ctx.toast(`${MAX_RUNNING} agents are already working. Ask in the card’s chat instead: your message goes out when one finishes.`); return; }
   const here = live.filter(x => x.group === r.name);
   const c = await contextOf(r);
   const repo = c.prs[0]?.repo || c.runs[0]?.repo || '';
@@ -275,7 +275,7 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
   ];
   const cardsHtml = () => shown.map(a => `<button class="ag-pick" type="button" data-agent="${esc(a.id)}" aria-pressed="${a.id === pick.id}" style="--ac:var(--g-${esc(a.color)})"><b>${esc(a.name)}</b><span>${esc(a.instructions.split(/(?<=[.!?])\s/)[0].slice(0, 90))}</span><span class="m">${esc(a.model)} · ${esc(LEVEL_SHORT[a.level])}</span></button>`).join('');
   const modelOpts = a => [...new Set([a.model, ...MODELS])].map(m => `<option value="${esc(m)}"${m === a.model ? ' selected' : ''}>${esc(m)}${m === a.model ? ' (agent default)' : ''}</option>`).join('');
-  ctx.openModal(`<div class="dialog-head"><h2>Delegate “${esc(r.name)}” to an agent</h2><p>It runs as a Claude Code session on this computer, in the background, even with Chrome closed. You’ll see its steps on this task’s card and get a notification when it’s done or needs you.</p></div>
+  ctx.openModal(`<div class="dialog-head"><h2>Delegate “${esc(r.name)}” to an agent</h2><p id="agHow"></p></div>
     <div class="dialog-body w-sheet ag-sheet">
       ${here.length ? `<p class="ag-also">${BOT}<span>${here.map(x => `<b>${esc(x.name)}</b>`).join(', ')} ${here.length === 1 ? 'is' : 'are'} already working on this task. This one runs alongside${here.length === 1 ? ' it' : ''}.</span></p>` : ''}
       ${presets.length ? `<div class="w-field"><span class="w-label">Quick tasks</span><div class="ag-presets" id="agPresets">${presets.map(p => `<button class="chip" type="button" data-preset="${p.id}" aria-pressed="false">${esc(p.title)}</button>`).join('')}</div></div>` : ''}
@@ -295,11 +295,15 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
   box => {
     const $b = q => box.querySelector(q);
     let folderTouched = false;
-    const paintPerm = () => { $b('#agPerm').textContent = `May ${LEVEL_SHORT[pick.level]}. Stops after ${pick.minutes} min${pick.usd ? ` or ${money(pick.usd)} of usage` : ''}.`; };
+    const paintPerm = () => {
+      const cloud = inCloud(pick);
+      $b('#agHow').textContent = cloud ? 'It runs as a session at claude.ai/code, from the newest commit on GitHub of the pull request’s branch, or of the main one. You’ll see its steps and its answer on this task’s card.' : 'It runs as a Claude Code session on this computer, in the background, even with Chrome closed. You’ll see its steps on this task’s card and get a notification when it’s done or needs you.';
+      $b('#agPerm').textContent = cloud ? (pick.level === 'read' ? 'Runs in the cloud. Told to only look.' : 'Runs in the cloud. Pushes its work to a branch, never to main.') : `May ${LEVEL_SHORT[pick.level]}. Stops after ${pick.minutes} min${pick.usd ? ` or ${money(pick.usd)} of usage` : ''}.`;
+    };
     paintPerm();
     // Agents work right in the folder: say so when another one works there now (they share one checkout).
     const paintShared = () => {
-      const busy = folderBusy(runs, $b('#agFolder').value);
+      const busy = inCloud(pick) ? [] : folderBusy(runs, $b('#agFolder').value);
       const el = $b('#agShared');
       el.hidden = !busy.length;
       el.innerHTML = busy.length ? `${BOT}<span><b>${busy.map(x => esc(x.name)).join(', ')}</b> ${busy.length === 1 ? 'is' : 'are'} working in this folder too. They share one checkout: give them tasks on different files, and this one won’t switch branches.</span>` : '';
@@ -368,13 +372,14 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
       if (!(await native)) { ctx.toast('Chrome didn’t allow talking to the Claude Code helper. Set it up in Settings › General › Cloud › Claude Code.'); return; }
       btn.disabled = true; btn.textContent = 'Starting…';
       try {
-        const run = await AR.startRun({ agent: pick, itemId: (await itemFor({ id: r.g.id, name: r.name })).id, group: r.name, groupId: r.g.id, task, items: chosen, folder, model: $b('#agModel').value, effort: $b('#agEffort').value,
+        const item = await itemFor({ id: r.g.id, name: r.name });
+        const run = await startOnCard(item, { pr, agent: pick, itemId: item.id, group: r.name, groupId: r.g.id, task, items: chosen, folder, model: $b('#agModel').value, effort: $b('#agEffort').value,
           branch: pr?.head || '', repo, prUrl: pr?.url || '' });
         ctx.closeModal();
         toggled.set(run.id, true);
         ctx.openCard?.(r.g.id);
         ctx.renderBoardIfShown?.();
-        ctx.toast(`${esc(run.name)} is working on ${esc(r.name)}${here.length ? `, alongside ${here.length === 1 ? esc(here[0].name) : `${here.length} other agents`}` : ''}. You’ll get a notification when it’s done or needs you.`);
+        ctx.toast(`${esc(run.name)} is working on ${esc(r.name)}${run.cloud ? ` in the cloud, from ${esc(run.cloud.branch)}` : ''}${here.length ? `, alongside ${here.length === 1 ? esc(here[0].name) : `${here.length} other agents`}` : ''}. You’ll get a notification when it’s done or needs you.`);
       } catch (e) {
         btn.disabled = false; btn.textContent = 'Start agent';
         ctx.toast(esc(e.message || String(e)));
@@ -388,6 +393,7 @@ export async function openDelegate(r, { preset: presetId = '', tabId: tabFor = n
 export function agentsPanelHtml() {
   return `<h3 class="first">Agents</h3>
     <p class="ai-muted ai-small">Hand a task to an agent from a task’s <b>Delegate</b> button. Each run is a Claude Code session on this computer, through the Claude Code helper (Settings › General › Cloud), with your Claude Code sign-in. It works right in the folder you pick (switching to the pull request’s branch when the checkout is clean), keeps going with Chrome closed, and notifies you when it’s done or needs you. A task can have several agents working at once (up to 5 in all). Usage counts toward that Claude account.</p>
+    <p class="ai-muted ai-small">An agent can also run in <b>the cloud</b>: a session at claude.ai/code that starts from a branch on GitHub, the pull request’s or one you pick in the chat. Its steps and answers show on the card like the others’. Keep agents that need this computer’s programs, such as a browser, here.</p>
     <div class="ag-list" id="agList"></div>
     <div class="wp-foot"><button class="link ai-small" id="agAdd" type="button">+ Add an agent</button><button class="link ai-small" id="agReset" type="button">Add the starter agents</button></div>
     <p class="ai-muted ai-small">What it may do is enforced with Claude Code’s own permission rules: a guard against mistakes, not a sandbox. For anything else the agent asks you in the chat; what you always allow is under <b>Permissions</b>.</p>`;
@@ -401,11 +407,13 @@ export function wireAgents(box, saved, { esc, toast }) {
   const add = box.querySelector('#agAdd');
   const radio = (i, a, v) => `<label class="ai-radio"><input type="radio" name="agLevel${i}" data-f="level" value="${v}" ${a.level === v ? 'checked' : ''}><span><b>${LEVELS[v].label}</b><span>${LEVELS[v].sub}</span></span></label>`;
   function render() {
-    el.innerHTML = list.length ? list.map((a, i) => `<details class="ag-edit" data-i="${i}" ${a.open ? 'open' : ''}><summary><span class="ag-av" style="background:var(--g-${esc(a.color)})">${esc((a.name || '?').slice(0, 1).toUpperCase())}</span><span class="ag-sum"><b>${esc(a.name || 'New agent')}</b><span>${esc(a.model)} · ${esc(a.folder || 'asks for a folder')} · ${esc(LEVEL_SHORT[a.level])}</span></span></summary>
+    el.innerHTML = list.length ? list.map((a, i) => `<details class="ag-edit" data-i="${i}" ${a.open ? 'open' : ''}><summary><span class="ag-av" style="background:var(--g-${esc(a.color)})">${esc((a.name || '?').slice(0, 1).toUpperCase())}</span><span class="ag-sum"><b>${esc(a.name || 'New agent')}</b><span>${esc(a.model)} ${inCloud(a) ? ' · in the cloud' : ''} · ${esc(a.folder || 'asks for a folder')} · ${esc(LEVEL_SHORT[a.level])}</span></span></summary>
         <div class="ag-form">
           <div class="ai-grid2"><label class="ai-field"><span>Name</span><input type="text" data-f="name" maxlength="40" value="${esc(a.name)}" placeholder="CI fixer"></label>
           <label class="ai-field"><span>Model</span><input type="text" data-f="model" list="agModels" spellcheck="false" maxlength="80" value="${esc(a.model)}" placeholder="sonnet"></label></div>
           <label class="ai-field"><span>Instructions</span><textarea data-f="instructions" rows="5" maxlength="${MAX_INSTRUCTIONS}" placeholder="What this agent does and how. For example: You fix failing CI on a pull request. Read the failed run, reproduce it, make the smallest fix, run the tests, commit and push.">${esc(a.instructions)}</textarea></label>
+          <label class="ai-field"><span>Runs on</span><select data-f="where">${Object.entries(PLACES).map(([v, t]) => `<option value="${v}"${v === (a.where || 'local') ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+          <p class="ai-muted ai-small ag-cloudnote"${inCloud(a) ? '' : ' hidden'}>It gets the repo of its folder from GitHub, without this computer’s files and programs. Its answers come back here; what’s past 2,000 characters of a message stays at claude.ai/code. The limits under Stop after don’t apply there, and what it may do is only told to it: with either of the two edit options it pushes its work to a branch. The first time, open Claude Code once in the folder and trust it.</p>
           <div class="ai-grid2"><label class="ai-field"><span>Folder</span><input type="text" data-f="folder" spellcheck="false" maxlength="500" value="${esc(a.folder)}" placeholder="Empty: pick one each time"></label>
           <label class="ai-field"><span>Effort</span><select data-f="effort"><option value="">From Settings › General</option>${CLAUDE_EFFORTS.map(x => `<option value="${x}"${a.effort === x ? ' selected' : ''}>${x}</option>`).join('')}</select></label></div>
           <div class="ai-grid2"><label class="ai-field"><span>Stop after</span><select data-f="minutes">${[...new Set([...MINUTES, a.minutes])].sort((x, y) => x - y).map(m => `<option value="${m}"${m === a.minutes ? ' selected' : ''}>${m >= 60 ? `${m / 60} h` : `${m} min`}</option>`).join('')}</select></label>
@@ -424,7 +432,7 @@ export function wireAgents(box, saved, { esc, toast }) {
     a[f] = f === 'minutes' || f === 'usd' ? +e.target.value : e.target.value;
     dirty = true;
   });
-  el.addEventListener('change', e => { const a = rowOf(e.target); if (a && e.target.dataset.f === 'level') { a.level = e.target.value; dirty = true; } });
+  el.addEventListener('change', e => { const a = rowOf(e.target); if (a && e.target.dataset.f === 'level') { a.level = e.target.value; dirty = true; } if (a && e.target.dataset.f === 'where') e.target.closest('.ag-form').querySelector('.ag-cloudnote').hidden = !inCloud(a); });
   el.addEventListener('toggle', e => { const a = rowOf(e.target); if (a) a.open = e.target.open; }, true);
   el.addEventListener('click', e => {
     const c = e.target.closest('[data-color]');
@@ -434,7 +442,7 @@ export function wireAgents(box, saved, { esc, toast }) {
   });
   add.onclick = () => {
     list.forEach(a => { a.open = false; });
-    list.push({ id: '', name: '', instructions: '', model: 'sonnet', effort: '', folder: '', level: 'edit', minutes: 45, usd: 3, color: COLORS[list.length % COLORS.length], open: true });
+    list.push({ id: '', name: '', instructions: '', model: 'sonnet', effort: '', folder: '', where: 'local', level: 'edit', minutes: 45, usd: 3, color: COLORS[list.length % COLORS.length], open: true });
     dirty = true; render();
     el.querySelector('.ag-edit:last-of-type input')?.focus();
   };
