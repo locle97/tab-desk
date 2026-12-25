@@ -119,6 +119,7 @@ test('a new agent gets the whole chat: a long one as a file, with the images in 
   assert.match(p.files[2].text, /tabdesk-file:p1\.png/);
   assert.deepEqual(p.got, { msgs: 2, images: 1, tabs: 0, again: false });
   assert.equal(chatPrompt({ item: item(), msg: you({ id: 'm9' }), chat: { msgs: msgs.slice(0, 2) } }).got.again, true);
+  assert.deepEqual(chatPrompt({ item: item(), msg: you(), chat: { msgs: [] } }).got, { msgs: 0, images: 0, tabs: 0, again: false }, 'the first agent on a card without context too');
 });
 
 test('a new chat keeps the old one, and going back to it brings its agents along', () => {

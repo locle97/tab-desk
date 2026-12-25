@@ -264,7 +264,7 @@ const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
 function gotHtml(m, { chat }) {
   const esc = ctx.esc, g = m.got, open = given.has(m.id), n = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
   const seen = new Set([...(chat.opened?.[m.runId] || []), ...notesIn(AG.allRuns().find(x => x.id === m.runId)?.steps)]);
-  return `<div class="ch-got" data-msg="${esc(m.id)}"><span>${esc(m.agentName)} ${!g.msgs ? 'started with this card’s context.' : `${g.again ? 'started again' : 'joined'} and got this whole chat${g.context ? ' and the card’s context' : ''}.`}</span> ${btn('got', open ? 'Hide' : 'See what it got', { cls: 'link', data: ` aria-expanded="${open}"` })}
+  return `<div class="ch-got" data-msg="${esc(m.id)}"><span>${esc(m.agentName)} ${!g.msgs ? (g.context ? 'started with this card’s context.' : g.tabs ? 'started with this card’s tabs.' : 'started a new session.') : `${g.again ? 'started again' : 'joined'} and got this whole chat${g.context ? ' and the card’s context' : ''}.`}</span> ${btn('got', open ? 'Hide' : 'See what it got', { cls: 'link', data: ` aria-expanded="${open}"` })}
     ${open ? `<ul>${firstInputLi(m, chat)}${g.context ? ctxLis(g.context, seen) : ''}${!g.msgs ? '' : `<li>${g.msgs === 1 ? 'The earlier message' : `All ${g.msgs} earlier messages`}, word for word</li>`}${g.images ? `<li>${n(g.images, 'image')} from the chat, as ${g.images === 1 ? 'a file' : 'files'} it can open</li>` : ''}${g.tabs ? `<li>The card’s ${n(g.tabs, 'tab')}</li>` : ''}<li>Your Agent guide, and what agents remember about this folder</li></ul>` : ''}</div>`;
 }
 

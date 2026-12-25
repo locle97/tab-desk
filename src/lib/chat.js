@@ -308,7 +308,7 @@ export function chatPrompt({ item, msg, chat, run = null, stage = '', items = []
     }
   }
   return { text: out.join('\n'), told: key, heard: said.map(m => m.id), toldContext: kept.told, files,
-    got: !run && (said.length || hasContext(context)) ? { msgs: said.length, images: pics.length, tabs: tabs.length, again, ...(hasContext(context) ? { context: { now: context.now?.text || '', notes: notesOf(context).map(n => ({ id: n.id, title: n.title })) } } : {}) } : null };
+    got: !run ? { msgs: said.length, images: pics.length, tabs: tabs.length, again, ...(hasContext(context) ? { context: { now: context.now?.text || '', notes: notesOf(context).map(n => ({ id: n.id, title: n.title })) } } : {}) } : null };
 }
 
 /* ---------- what the composer starts from ---------- */
