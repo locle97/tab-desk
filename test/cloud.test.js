@@ -1,12 +1,12 @@
 // The rules for agents that run in the cloud: which branch, which session, and what they get.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startBranch, branchTrouble, pushBranch, pickBranches, cloudWork } from '../src/lib/work.js';
-import { sessionFor, chatWait } from '../src/lib/chat.js';
+import { startBranch, branchTrouble, pushBranch, pickBranches, cloudWork, runningNow } from '../src/lib/work.js';
+import { sessionFor, chatWait, syncChat } from '../src/lib/chat.js';
 import { inWords } from '../src/lib/agent-runs.js';
-import { cleanAgent, terminalCommand, inCloud, mergeState } from '../src/lib/agents.js';
+import { cleanAgent, folderBusy, inCloud, mergeState } from '../src/lib/agents.js';
 
-const info = { repo: 'acme/pay', def: 'main', branches: ['main', 'fix/retry', 'worktree-pay-1', 'feat/cards'], card: { own: 'worktree-pay-1', branch: 'worktree-pay-1', ahead: 0, dirty: false } };
+const info = { repo: 'acme/pay', def: 'main', branches: ['main', 'fix/retry', 'mine/wip', 'feat/cards'], here: { branch: 'mine/wip', ahead: 0, dirty: false } };
 const pr = { head: 'fix/retry', state: 'open', repo: 'acme/pay', number: 7 };
 
 test('an agent runs on this computer unless you say otherwise', () => {
@@ -15,10 +15,10 @@ test('an agent runs on this computer unless you say otherwise', () => {
   assert.equal(cleanAgent({ name: 'CI', where: 'moon' }).where, 'local');
 });
 
-test('the branch it starts from: the open pull request, the card’s own, the main one', () => {
+test('the branch it starts from: the open pull request’s, else the main one', () => {
   assert.equal(startBranch(pr, info), 'fix/retry');
-  assert.equal(startBranch({ ...pr, state: 'merged' }, info), 'worktree-pay-1');
-  assert.equal(startBranch(null, { ...info, card: { ...info.card, branch: '' } }), 'main');
+  assert.equal(startBranch({ ...pr, state: 'merged' }, info), 'main');
+  assert.equal(startBranch(null, info), 'main');
   assert.equal(startBranch(null, null), '');
 });
 
@@ -33,18 +33,18 @@ test('a pull request whose branch it can’t start from asks you, instead of sta
 test('it pushes to the pull request’s branch only when it started there', () => {
   const item = { id: 'abcde', name: 'Pay later' };
   assert.equal(pushBranch(item, 'fix/retry', pr), 'fix/retry');
-  assert.match(pushBranch(item, 'main', pr), /^claude\/pay-later-abcde-\w{4}$/);
+  assert.match(pushBranch(item, 'main', pr), /^claude\/pay-later-\w{4}$/);
   assert.match(pushBranch(item, 'main', { ...pr, head: 'main' }), /^claude\//);
 });
 
 test('the likely branches come first, and every typed word counts', () => {
-  assert.deepEqual(pickBranches(info, pr), ['fix/retry', 'worktree-pay-1', 'main', 'feat/cards']);
+  assert.deepEqual(pickBranches(info, pr), ['fix/retry', 'main', 'mine/wip', 'feat/cards']);
   assert.deepEqual(pickBranches(info, pr, 'CARDS feat'), ['feat/cards']);
   assert.deepEqual(pickBranches(undefined, pr), []);
 });
 
 const agent = { id: 'a1', name: 'CI', where: 'cloud', level: 'push' };
-const run = { id: 'r1', agentId: 'a1', itemId: 'i1', chatId: 'c1', chat: true, status: 'cloud', folder: '/pay', model: 'sonnet', created: 5, endedAt: 9, cloud: { id: 'session_1', branch: 'fix/retry', push: 'fix/retry' } };
+const run = { id: 'r1', agentId: 'a1', itemId: 'i1', chatId: 'c1', chat: true, status: 'done', folder: '/pay', model: 'sonnet', created: 5, endedAt: 9, cloud: { id: 'session_1', branch: 'fix/retry', push: 'fix/retry' } };
 const item = { id: 'i1', name: 'Pay' }, chat = { id: 'c1', since: 0, msgs: [] };
 
 test('another branch or model is another session; an agent moved to the cloud doesn’t go on with its local one', () => {
@@ -79,7 +79,10 @@ test('files that go with a message are written into it, as far as there’s room
   assert.ok(long.length <= 1500 && long.endsWith('END'));
 });
 
-test('its session opens in a terminal, and its state is kept', () => {
-  assert.equal(terminalCommand({ ...run, folder: "/it's" }), "cd '/it'\\''s' && claude --teleport session_1");
-  assert.equal(mergeState({ id: 'r1' }, { status: 'cloud', cloud: run.cloud }).cloud.branch, 'fix/retry');
+test('a cloud agent at work takes no place here, and its answers say where they come from', () => {
+  const live = { ...run, status: 'running', cwd: '/home/user/pay', level: 'push' };
+  assert.deepEqual([runningNow([live]), folderBusy([live], '/pay')], [[], []]);
+  assert.equal(mergeState({ id: 'r1' }, { status: 'done', cloud: run.cloud }).cloud.branch, 'fix/retry');
+  const { msgs } = syncChat({ ...chat, msgs: [{ id: 'm', at: 1, from: 'you', state: 'sent', runId: 'r1', agentId: 'a1' }] }, item, [{ ...run, cloud: { ...run.cloud, url: 'https://claude.ai/code/session_1' }, answers: [{ n: 1, at: 9, text: 'Hi', steps: [] }] }], 10);
+  assert.deepEqual(msgs[1].cloud, { url: 'https://claude.ai/code/session_1', branch: 'fix/retry' });
 });

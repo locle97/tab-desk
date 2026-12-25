@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newItem, findItem, forgetItems, parseMention, mentionAt, matchAgents, runningNow, editorIn, teamLine, FORGET_MS, treeIn, treeName, placeFits, withTree, withoutTree, withInFolder } from '../src/lib/work.js';
+import { newItem, findItem, forgetItems, parseMention, mentionAt, matchAgents, runningNow, editorIn, teamLine, FORGET_MS } from '../src/lib/work.js';
 import { finishOf, notification, cleanAgents } from '../src/lib/agents.js';
 
 const agents = [{ id: 'ci', name: 'CI fixer', level: 'push' }, { id: 'pr', name: 'PR', level: 'push' }, { id: 'baby', name: 'PR babysitter', level: 'push' }, { id: 'inv', name: 'Investigator', level: 'read' }];
@@ -71,28 +71,4 @@ test('teamLine: what needs you first, then done, then working; a finished agent 
   assert.equal(done.ready.length, agents.length);
   // Seen, stopped or resolved work is not on the line.
   assert.deepEqual(teamLine(agents, [run('ci', 'done', { seen: true }), run('ci', 'failed'), run('inv', 'needs_you', { resolvedAt: 9, endedAt: 5 })]).busy, []);
-});
-
-test('a card’s worktree: its name, which sessions go on in it, and switching to the folder and back', () => {
-  assert.equal(treeName({ id: 'mk1abcDEF', name: 'Sửa lỗi Đăng nhập (#12)!' }), 'sua-loi-dang-nhap-12-cdef'.replace('cdef', 'bcdef'));
-  assert.match(treeName({ id: 'x1y2z3', name: '日本' }), /^task-1y2z3$/);
-  const card = { id: 'c', name: 'A' }, before = { folder: '/app' }, inTree = { folder: '/app/', tree: 'a-1' }, inPlace = { folder: '/app', tree: '' };
-  assert.equal(treeIn(card, '/app'), undefined);
-  assert.deepEqual([before, inTree, inPlace].map(r => placeFits(card, r)), [true, false, false]);
-  const has = withTree(card, '/app/', 'a-1');
-  assert.deepEqual([before, inTree, inPlace].map(r => placeFits(has, r)), [true, true, false]);
-  assert.equal(placeFits(has, { ...inTree, treeFailed: true }), false);
-  const folder = withInFolder(has, true);
-  assert.deepEqual([before, inTree, inPlace].map(r => placeFits(folder, r)), [true, false, true]);
-  const back = withInFolder(folder, false);
-  assert.deepEqual([before, inTree, inPlace].map(r => placeFits(back, r)), [false, true, false], 'you asked for a worktree: a session in the folder ends');
-  assert.equal(treeIn(withInFolder(withTree(card, '/plain', ''), false), '/plain'), undefined, 'asked for: tried again');
-  assert.equal(placeFits(withoutTree(has, '/app'), inTree), false);
-});
-
-test('editorIn: agents in different worktrees of one folder don’t wait for each other', () => {
-  const busy = runningNow([{ status: 'running', folder: '/app', cwd: '/app/.claude/worktrees/a-1', tree: 'a-1', level: 'edit', name: 'One' }]);
-  assert.equal(editorIn(busy, '/app', 'a-1').name, 'One');
-  assert.equal(editorIn(busy, '/app', 'b-2'), undefined);
-  assert.equal(editorIn(busy, '/app'), undefined);
 });

@@ -15,7 +15,7 @@ import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
 import { LIVE, LEVELS, MAX_MESSAGE, inCloud, MODEL_SUBS, modelName, money, tokens, doingOf, doingDetail, askOf } from './lib/agents.js';
 import { askWords } from './lib/allowed.js';
-import { parseMention, mentionAt, matchAgents, treeIn, startBranch, branchTrouble, pickBranches } from './lib/work.js';
+import { parseMention, mentionAt, matchAgents, startBranch, branchTrouble, pickBranches } from './lib/work.js';
 import { markdown, plain } from './lib/markdown.js';
 import { prKey } from './lib/pr.js';
 
@@ -219,7 +219,7 @@ export function chatHtml(r) {
   const log = [
     ...said.map(m => (m.from === 'you' ? yours(m, joining(m) ? `${esc(m.agentName)} reads this after its current step` : '', { chat, item, waitOf }) : theirs(m, { repo, last: m === last && !live.length, r, chat, item, waitOf }))),
     ...live.filter(x => !noting(x)).map(x => working(x, live.length > 1)),
-    ...rest.map(m => { const w = waitOf(m); return yours(m, w ? `${esc(w.text)}${w.why === 'folder' ? ` ${btn('anyway', 'Send anyway', { cls: 'link' })}` : ''} ${btn('unsay', 'Cancel', { cls: 'link' })}` : m.state === 'failed' ? `<span class="bad">${esc(m.error)}</span> ${btn('again', 'Try again', { cls: 'link' })} ${m.noTree ? `${btn('infolder', IN_FOLDER, { cls: 'link', title: IN_FOLDER_SAYS })} ` : ''}${btn('unsay', 'Remove', { cls: 'link' })}` : '', { chat, item, waitOf }); }),
+    ...rest.map(m => { const w = waitOf(m); return yours(m, w ? `${esc(w.text)}${w.why === 'folder' ? ` ${btn('anyway', 'Send anyway', { cls: 'link' })}` : ''} ${btn('unsay', 'Cancel', { cls: 'link' })}` : m.state === 'failed' ? `<span class="bad">${esc(m.error)}</span> ${btn('again', 'Try again', { cls: 'link' })} ${btn('unsay', 'Remove', { cls: 'link' })}` : '', { chat, item, waitOf }); }),
     ...starting.filter(m => !live.some(x => x.agentId === m.agentId)).map(m => entry(agentOf(m), '', `<div class="ch-now" role="status">${SPIN}<span>Starting…</span></div>`, `s-${m.id}`)),
   ];
   const n = r.g.tabs.length;
@@ -329,6 +329,8 @@ function addedHtml(id) {
 }
 const entry = (a, meta, body, key) => `<article class="ch-msg" data-msg="${ctx.esc(key)}">${AG.avatar(a)}<div class="ch-body"><header><b>${ctx.esc(a.name)}</b>${meta ? `<span>${meta}</span>` : ''}</header>${body}</div></article>`;
 
+/** Where to see a cloud agent's session itself. */
+const cloudLink = c => (/^https:\/\/claude\.ai\/code\//.test(c?.url) ? `<a class="ch-cloud" href="${ctx.esc(c.url)}" target="_blank" rel="noopener" title="Runs in the cloud, from the branch ${ctx.esc(c.branch)}. Open it at claude.ai.">${ICO.cloud}Cloud</a>` : '');
 /** An agent at work: what it does right now, and what it did so far when you ask. */
 function working(x, several) {
   const esc = ctx.esc, key = `live-${x.id}`, open = stepsOpen.has(key);
@@ -337,7 +339,7 @@ function working(x, several) {
   const said = [...steps].reverse().find(s => s.kind === 'say');
   const detail = doingDetail(x), ask = askOf(x), asks = ask && !answering.has(ask.id);
   const told = steps.filter(s => s.kind === 'ok' || s.kind === 'no').slice(-4);
-  return entry(agentOf(x), '', `${said ? `<p class="ch-aside">${esc(plain(said.text))}</p>` : ''}${told.length ? `<ul class="ch-told">${told.map(s => `<li class="${s.kind}">${s.kind === 'ok' ? ICO.ok : ICO.x}<span>${esc(s.text)}</span></li>`).join('')}</ul>` : ''}${asks ? permHtml(x, ask) : `<div class="ch-now">${SPIN}<b role="status">${esc(ask ? 'Going on' : doingOf(x))}</b>${detail && !ask ? `<span title="${esc(detail)}">${esc(detail)}</span>` : ''}</div>`}
+  return entry(agentOf(x), cloudLink(x.cloud), `${x.cloud && !x.cloud.sure ? '<p class="ch-aside bad">Claude Code didn’t confirm the commit it started from. Check the branch at claude.ai.</p>' : ''}${said ? `<p class="ch-aside">${esc(plain(said.text))}</p>` : ''}${told.length ? `<ul class="ch-told">${told.map(s => `<li class="${s.kind}">${s.kind === 'ok' ? ICO.ok : ICO.x}<span>${esc(s.text)}</span></li>`).join('')}</ul>` : ''}${asks ? permHtml(x, ask) : `<div class="ch-now">${SPIN}<b role="status">${esc(ask ? 'Going on' : doingOf(x))}</b>${detail && !ask ? `<span title="${esc(detail)}">${esc(detail)}</span>` : ''}</div>`}
     <div class="ch-tools">${steps.length ? btn('steps', `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} so far`, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(key)}"` }) : ''}${several ? btn('stop', 'Stop', { cls: 'link', data: ` data-run="${esc(x.id)}"` }) : ''}</div>${open ? stepList(steps) + AG.terminalLink(x) : ''}`, key);
 }
 
@@ -351,18 +353,8 @@ function permHtml(x, ask) {
     ${w.scope ? `<p class="s">${esc(w.scope)}</p>` : ''}${w.all ? `<label><input type="checkbox" data-permwide${wideAsks.has(ask.id) ? ' checked' : ''}><span>${esc(w.all)}</span></label>` : ''}${more ? `<p class="s">${more === 1 ? 'One more question' : `${more} more questions`} after this.</p>` : ''}</div>`;
 }
 
-/** A cloud agent started, or got a message. Its answers are at claude.ai/code. */
-function cloudMsg(m) {
-  const esc = ctx.esc, c = m.cloud, url = /^https:\/\/claude\.ai\/code\//.test(c.url) ? c.url : 'https://claude.ai/code';
-  return entry(agentOf(m), `<time title="${esc(new Date(m.at).toLocaleString())}">${esc(clock(m.at))}</time>`, `<div class="ch-box cloud"><b>${ICO.cloud}${c.say === 'started' ? 'Started in the cloud' : 'Sent to its cloud session'}</b>
-    ${c.say === 'started' ? `<p>From <code>${esc(c.branch)}</code>${c.push ? (c.push === c.branch ? ', and it pushes there.' : `. It pushes to <code>${esc(c.push)}</code>.`) : '. It only looks.'}</p>${c.sure ? '' : `<p class="bad">Claude Code didn’t confirm the commit. Check the branch in the session.</p>`}` : ''}
-    <div class="ch-acts"><a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener">Read its answer at claude.ai</a></div></div>`, m.id);
-}
-
-const IN_FOLDER = 'Work in my folder instead', IN_FOLDER_SAYS = 'No worktree on this card, nor on new cards in this repo. You can change it on the card, under Tabs.';
 /** An agent's answer. */
 function theirs(m, { repo, last, r, chat, item, waitOf }) {
-  if (m.cloud) return cloudMsg(m);
   const esc = ctx.esc, a = agentOf(m), p = answerParts(m.text), open = stepsOpen.has(m.id);
   const took = m.startedAt && m.at > m.startedAt ? mins(m.at - m.startedAt) : '';
   const steps = m.count ? `${m.count} ${m.count === 1 ? 'step' : 'steps'}${took ? ` in ${took}` : ''}` : '';
@@ -373,16 +365,13 @@ function theirs(m, { repo, last, r, chat, item, waitOf }) {
     const ask = editOf(r, chat, item, a) ? false : wantsEdit(m, p);
     if (ask) acts.push(btn('allow', 'Allow changes', { cls: 'btn sm primary' }), btn('no', 'Not now'));
     else if (yesNo(p.question)) acts.push(btn('yes', 'Yes, go ahead', { cls: 'btn sm primary' }), btn('no', 'Not now'));
-  } else if (can && m.error) {
-    acts.push(btn('retry', m.stopped ? 'Continue' : 'Try again'));
-    if (AG.allRuns().find(x => x.id === m.runId)?.treeFailed && !m.stopped) acts.push(btn('infolder', IN_FOLDER, { title: IN_FOLDER_SAYS }));
-  }
+  } else if (can && m.error) acts.push(btn('retry', m.stopped ? 'Continue' : 'Try again'));
   else if (can) {
     if (m.level === 'read' && (canFix(p) || wantsEdit(m, p))) acts.push(btn('fix', 'Fix it', { cls: 'btn sm primary', title: 'Let it change files, and do what it found' }));
     acts.push(...next.map(q => btn('next', esc(plain(q)), { cls: 'btn sm soft' })));
   }
   const tools = p.body || p.question ? `<div class="ch-tools">${btn('copy', 'Copy', { cls: 'link', title: 'Copy this answer as Markdown' })}${btn('save', `${ICO.note}Save to context`, { cls: 'link', title: 'The agent writes this down for later chats on this card' })}</div>` : '';
-  return entry(a, `<time title="${esc(new Date(m.at).toLocaleString())}">${esc(clock(m.at))}</time>`, `
+  return entry(a, `<time title="${esc(new Date(m.at).toLocaleString())}">${esc(clock(m.at))}</time>${m.cloud ? ` ${cloudLink(m.cloud)}` : ''}`, `
     ${steps ? `<div class="ch-tools top">${m.steps.length ? btn('steps', steps, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(m.id)}"` }) : `<span>${steps}</span>`}</div>` : ''}${open ? stepList(m.steps) + AG.terminalLink(AG.allRuns().find(x => x.id === m.runId)) : ''}
     ${p.body ? md(p.body) : !p.question && !m.error && !p.notDone && !p.context.length ? '<p class="ch-aside">It finished without saying anything.</p>' : ''}
     ${p.notDone ? `<div class="ch-box bad"><b>Not done</b>${md(p.notDone)}</div>` : ''}
@@ -419,20 +408,20 @@ function composer(r, { chat, item, agent, live }) {
 /* ---------- the branch a cloud agent starts from ---------- */
 
 const pickedBranch = new Map();  // the branch you picked, per card
-const cloudInfo = new Map();     // what the helper said of a folder and worktree: { at, info, error, asking }
+const cloudInfo = new Map();     // what the helper said of a folder: { at, info, error, asking }
 /** What GitHub has for the card's repo. Asks the helper when it isn't known, or is over a minute old; the chat is drawn again when it answers. */
 function cloudOf(r, item, agent, { fresh = false } = {}) {
   const folder = WR.folderFor(item, agent, AG.folderMap(), WR.repoOf(contextOf(r)));
   if (!folder) return {};
-  const tree = treeIn(item, folder) || '', key = `${folder}\n${tree}`, got = cloudInfo.get(key) || {};
+  const got = cloudInfo.get(folder) || {};
   if (!got.asking && (fresh || Date.now() - (got.at || 0) > 60000)) {
     const next = { ...got, asking: true };
-    cloudInfo.set(key, next);
-    AR.cloudBranches(folder, tree).then(info => ({ info, error: '' }), e => ({ info: got.info, error: e?.message || String(e) }))
-      .then(x => { cloudInfo.set(key, { ...x, at: Date.now() }); ctx.renderBoardIfShown(); });
-    return { ...next, folder, tree };
+    cloudInfo.set(folder, next);
+    AR.cloudBranches(folder).then(info => ({ info, error: '' }), e => ({ info: got.info, error: e?.message || String(e) }))
+      .then(x => { cloudInfo.set(folder, { ...x, at: Date.now() }); ctx.renderBoardIfShown(); });
+    return { ...next, folder };
   }
-  return { ...got, folder, tree };
+  return { ...got, folder };
 }
 /** The card's pull request, when it's one of the repo the agent works in. */
 const prFor = (r, info) => { const pr = contextOf(r).prs[0]; return pr && (!info || pr.repo.toLowerCase() === info.repo.toLowerCase()) ? pr : null; };
@@ -449,22 +438,20 @@ function branchButton(id, b) {
   const esc = ctx.esc, name = b.branch || (b.error || b.trouble || !b.folder ? 'Pick a branch' : 'Finding the branch…');
   return `<button class="ch-branch" data-act="ch-branch" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id && !!menu.branch}" title="${esc(b.run ? `This session runs in the cloud and started from ${name}. Pick another branch to start a new one.` : b.branch ? `Runs in the cloud, from the newest commit of ${name} on GitHub. Click to pick another branch.` : 'Runs in the cloud, from a branch on GitHub. Click to pick one.')}" aria-label="In the cloud. ${esc(b.branch ? `Branch: ${name}` : name)}">${ICO.cloud}<span>${esc(name)}</span>${ICO.down}</button>`;
 }
-/** What the cloud won't have, before a new session starts. */
+/** What the cloud won't have, before a new session starts: what the folder has of this branch that GitHub hasn't. */
 function branchNote(r, b) {
-  const esc = ctx.esc, card = b.info?.card;
+  const esc = ctx.esc, here = b.info?.here;
   if (b.run) return '';
   if (b.error && !b.info) return `<p class="ch-local bad">${esc(b.error)}</p>`;
   if (b.trouble) return `<p class="ch-local bad">${esc(b.trouble)} Pick a branch, or an agent that runs on this computer.</p>`;
-  if (!card || (!card.ahead && !card.dirty)) return '';
-  const to = pushTarget(r, b), n = card.ahead === 1 ? '1 commit' : `${card.ahead} commits`;
-  return `<p class="ch-local">${card.ahead ? `${n} on this computer ${card.ahead === 1 ? 'isn’t' : 'aren’t'} on GitHub, so the cloud won’t have ${card.ahead === 1 ? 'it' : 'them'}. ${b.pushing ? 'Pushing…' : btn('push', `Push to ${esc(to)}`, { cls: 'link' })}` : ''}${card.dirty ? ` Changes that aren’t committed stay on this computer.` : ''}</p>`;
+  if (!here || here.branch !== b.branch || (!here.ahead && !here.dirty)) return '';
+  const n = here.ahead === 1 ? '1 commit' : `${here.ahead} commits`, can = b.branch !== b.info.def;
+  return `<p class="ch-local">${here.ahead ? `${n} on this computer ${here.ahead === 1 ? 'isn’t' : 'aren’t'} on GitHub, so the cloud won’t have ${here.ahead === 1 ? 'it' : 'them'}. ${b.pushing ? 'Pushing…' : can ? btn('push', `Push to ${esc(b.branch)}`, { cls: 'link' }) : ''}` : ''}${here.dirty ? ' Changes that aren’t committed stay on this computer.' : ''}</p>`;
 }
-/** Where the card's own commits go: its open pull request, else its worktree's branch. */
-const pushTarget = (r, b) => { const pr = prFor(r, b.info); return pr?.head && !/^(merged|closed)$/.test(pr.state) && b.info.branches.includes(pr.head) ? pr.head : b.info.card.branch || b.info.card.own || `worktree-${b.tree}`; };
 function branchesHtml(r, b) {
   const esc = ctx.esc, info = b.info, pr = prFor(r, info), list = menuList();
   menu.i = Math.max(0, Math.min(menu.i, list.length - 1));
-  const tag = x => (x === pr?.head ? `#${pr.number}` : x === info?.card?.branch ? 'this card' : x === info?.def ? 'default' : '');
+  const tag = x => (x === pr?.head ? `#${pr.number}` : x === info?.def ? 'default' : x === info?.here?.branch ? 'your folder' : '');
   const none = !b.folder ? 'Say which folder it works in first: send your message, and the chat asks.' : !info ? (b.error ? esc(b.error) : 'Reading the branches on GitHub…') : 'No branch with these words.';
   return `<div class="ch-menu branches" data-gid="${r.g.id}"><input type="text" id="chBranch-${r.g.id}" data-wk="chat" data-chb spellcheck="false" autocomplete="off" placeholder="Search branches" aria-label="Search branches" value="${esc(menu.query)}"><div role="listbox" aria-label="Start from">${list.map((x, i) => `<button type="button" role="option" tabindex="-1" data-act="ch-pick" data-branch="${esc(x)}" aria-selected="${i === menu.i}"><span><b title="${esc(x)}">${esc(x)}</b></span>${tag(x) || x === b.branch ? `<i>${[tag(x), x === b.branch && 'now'].filter(Boolean).map(esc).join(', ')}</i>` : ''}</button>`).join('')}</div>${list.length ? '' : `<p>${none}</p>`}</div>`;
 }
@@ -654,14 +641,6 @@ export function handleChatAction(a, el, e, r) {
     if (edit) pickedEdit.set(id, true); else if (agent.id !== target?.id) pickedEdit.delete(id);
     sendMessage(r, text, { agent, edit: edit || editOf(r, chat, item, agent) });
   };
-  /** Ask again for the answer m. */
-  const retry = () => {
-    const i = chat.msgs.indexOf(m), asked = chat.msgs.slice(0, i).reverse().find(x => x.from === 'you' && x.runId === m.runId);
-    if (asked?.save) { answered.add(m.id); saveToContext(r, asked.save); return; }
-    const agent = agents.find(x => x.id === m.agentId) || target;
-    answered.add(m.id);
-    sendMessage(r, m.stopped || !asked ? 'Go on where you stopped.' : asked.text, { agent, ...(m.stopped || !asked ? {} : { images: asked.images, about: asked.about }), edit: !!asked?.edit, keep: !asked || !!asked.todo || !!asked.keep });
-  };
   switch (a) {
     case 'ch-send': {
       const typed = document.getElementById(key)?.value || '';
@@ -683,11 +662,12 @@ export function handleChatAction(a, el, e, r) {
     case 'ch-fix': reply('Fix it.', true); return true;
     case 'ch-allow': reply('Yes, you may change files now. Go ahead.', true); return true;
     case 'ch-yes': reply('Yes, go ahead.'); return true;
-    case 'ch-retry': retry(); return true;
-    case 'ch-infolder': {
-      const folder = AG.allRuns().find(x => x.id === m.runId)?.folder || WR.folderFor(item, agents.find(x => x.id === m.agentId), AG.folderMap(), WR.repoOf(contextOf(r)));
-      AI.requestNativeAccess();
-      WR.setInFolder(groupOf(r), true, { folder, repo: true }).then(() => (m.from === 'you' ? CR.resend(item.id, m.id) : retry())).catch(fail);
+    case 'ch-retry': {
+      const i = chat.msgs.indexOf(m), asked = chat.msgs.slice(0, i).reverse().find(x => x.from === 'you' && x.runId === m.runId);
+      if (asked?.save) { answered.add(m.id); saveToContext(r, asked.save); return true; }
+      const agent = agents.find(x => x.id === m.agentId) || target;
+      answered.add(m.id);
+      sendMessage(r, m.stopped || !asked ? 'Go on where you stopped.' : asked.text, { agent, ...(m.stopped || !asked ? {} : { images: asked.images, about: asked.about }), edit: !!asked?.edit, keep: !asked || !!asked.todo || !!asked.keep });
       return true;
     }
     case 'ch-no': answered.add(m.id); ctx.renderMain(); return true;
@@ -696,11 +676,11 @@ export function handleChatAction(a, el, e, r) {
     case 'ch-model': menu = menu?.gid === id && menu.model ? null : { gid: id, model: true, i: Math.max(0, modelsFor(r).findIndex(x => x.id === modelOf(r, chat, item, target))) }; focus(id); return true;
     case 'ch-branch': openBranches(r, branchOf(r, chat, item, target)); return true;
     case 'ch-push': {
-      const c = cloudOf(r, item, target), to = pushTarget(r, c), key = `${c.folder}\n${c.tree}`;
+      const { folder } = cloudOf(r, item, target), { branch } = branchOf(r, chat, item, target), pushing = on => { cloudInfo.set(folder, { ...cloudInfo.get(folder), pushing: on }); };
       AI.requestNativeAccess();
-      cloudInfo.set(key, { ...cloudInfo.get(key), pushing: true }); ctx.renderMain();
-      AR.cloudPush(c.folder, c.tree, to).then(() => { pickedBranch.set(id, to); ctx.toast(`Pushed to ${ctx.esc(to)}. The cloud starts from there.`); }, fail)
-        .then(() => { cloudInfo.set(key, { ...cloudInfo.get(key), pushing: false }); cloudOf(r, item, target, { fresh: true }); ctx.renderMain(); });
+      pushing(true); ctx.renderMain();
+      AR.cloudPush(folder, branch).then(() => ctx.toast(`Pushed to ${ctx.esc(branch)}. The cloud starts from there.`), fail)
+        .then(() => { pushing(false); cloudOf(r, item, target, { fresh: true }); ctx.renderMain(); });
       return true;
     }
     case 'ch-pick': if (el.dataset.branch) pickBranch(r, el.dataset.branch); else if (el.dataset.model) pickModel(r, el.dataset.model); else pick(r, el.dataset.agent); return true;

@@ -141,7 +141,7 @@ export const newRunId = (now = Date.now()) => `${now.toString(36)}${Math.random(
 /** The fields of a helper state kept on a run in storage (steps capped, so storage stays small). */
 export function mergeState(run, st) {
   if (!st) return run;
-  const pick = ['status', 'sessionId', 'cwd', 'tree', 'treeFailed', 'cloud', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'context', 'firstInput', 'window', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
+  const pick = ['status', 'sessionId', 'cwd', 'cloud', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'context', 'firstInput', 'window', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
   const out = { ...run };
   for (const k of pick) if (st[k] !== undefined) out[k] = st[k];
   out.asks = st.asks || [];
@@ -157,7 +157,7 @@ export function trimRuns(list) {
   return out;
 }
 
-const RANK = { needs_you: 0, starting: 1, running: 1, cloud: 1.5, failed: 2, done: 3, stopped: 4 };
+const RANK = { needs_you: 0, starting: 1, running: 1, failed: 2, done: 3, stopped: 4 };
 const rank = r => (askOf(r) ? 0 : RANK[r.status] ?? 5);
 /** You resolved it, and it hasn't worked since: its card says nothing about it any more. Going on with it brings it back by itself. */
 export const isResolved = r => !!r.resolvedAt && !LIVE.has(r.status) && (r.endedAt || 0) <= r.resolvedAt;
@@ -182,26 +182,25 @@ export function groupChipShort(list) {
   const head = list[0];
   if (askOf(head)) return 'Needs your OK';
   if (LIVE.has(head.status)) return working > 1 ? `${working} agents working` : doingOf(head);
-  return { needs_you: 'Needs you', done: head.talk ? 'Answered' : 'Done', cloud: 'In the cloud', failed: 'Failed', limit: 'Hit its limit', stopped: 'Stopped' }[head.status] || STATUS_LABEL[head.status] || '';
+  return { needs_you: 'Needs you', done: head.talk ? 'Answered' : 'Done', failed: 'Failed', limit: 'Hit its limit', stopped: 'Stopped' }[head.status] || STATUS_LABEL[head.status] || '';
 }
 
-/** The working runs (of any task) in this folder now, or in this worktree of it (tree: its name). Agents share one checkout there, so the sheet says so and each is told. */
-export function folderBusy(runs, folder, tree = '') {
+/** The working runs (of any task) in this folder now. Agents share one checkout there, so the sheet says so and each is told. */
+export function folderBusy(runs, folder) {
   const norm = p => String(p || '').trim().replace(/[\\/]+$/, '');
   const f = norm(folder);
   if (!f) return [];
-  return (runs || []).filter(r => LIVE.has(r.status) && !r.worktree && (r.tree || '') === (tree || '') && (norm(r.folder) === f || norm(r.cwd) === f));
+  return (runs || []).filter(r => LIVE.has(r.status) && !r.cloud && !r.worktree && (norm(r.folder) === f || norm(r.cwd) === f));
 }
 
 /** A command to take the session over in a terminal. */
 export function terminalCommand(run, os = 'mac') {
-  if (run?.cloud) return os === 'win' ? `cd /d "${run.folder}" && claude --teleport ${run.cloud.id}` : `cd '${String(run.folder).replace(/'/g, `'\\''`)}' && claude --teleport ${run.cloud.id}`;
   if (!run?.sessionId || !run?.cwd) return '';
   if (os === 'win') return `cd /d "${run.cwd}" && claude --resume ${run.sessionId}`;
   return `cd '${String(run.cwd).replace(/'/g, `'\\''`)}' && claude --resume ${run.sessionId}`;
 }
 
-export const STATUS_LABEL = { starting: 'Starting', running: 'Working', done: 'Done', needs_you: 'Needs you', failed: 'Failed', stopped: 'Stopped', cloud: 'In the cloud' };
+export const STATUS_LABEL = { starting: 'Starting', running: 'Working', done: 'Done', needs_you: 'Needs you', failed: 'Failed', stopped: 'Stopped' };
 
 const mins = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 export const money = v => (v > 0 ? (v < 0.01 ? '<$0.01' : `$${v.toFixed(2)}`) : '');
@@ -214,8 +213,8 @@ export function runMeta(run, now = Date.now()) {
   const cost = money(run.costUsd);
   if (LIVE.has(run.status)) return [run.status === 'starting' ? 'Starting' : `Working for ${mins(now - (run.created ?? run.startedAt ?? now))}`, cost && `${cost} so far`].filter(Boolean).join(' · ');
   const ago = run.endedAt ? `${mins(now - run.endedAt)} ago` : '';
-  const took = run.endedAt && !run.cloud ? mins(run.endedAt - (run.created ?? run.startedAt ?? run.endedAt)) : '';
-  const head = { done: 'Finished', needs_you: 'Stopped with a question', failed: 'Failed', stopped: 'Stopped', cloud: 'Last message to the cloud' }[run.status] || 'Ended';
+  const took = run.endedAt ? mins(run.endedAt - (run.created ?? run.startedAt ?? run.endedAt)) : '';
+  const head = { done: 'Finished', needs_you: 'Stopped with a question', failed: 'Failed', stopped: 'Stopped' }[run.status] || 'Ended';
   return [ago ? `${head} ${ago}` : head, took, cost].filter(Boolean).join(' · ');
 }
 
@@ -257,7 +256,7 @@ function stepNow(run) {
 export function doingOf(run) {
   if (!LIVE.has(run?.status)) return '';
   if (/^Stopping/.test(run.now || '')) return 'Stopping';
-  if (run.status === 'starting') return /worktree/.test(run.now || '') ? 'Making its worktree' : 'Starting';
+  if (run.status === 'starting') return 'Starting';
   if (askOf(run)) return 'Waiting for your OK';
   const s = stepNow(run);
   if (!s) return 'Thinking';

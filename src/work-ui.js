@@ -2,10 +2,8 @@
 // Also keeps what you type in a card through redraws (the chat's fields use it too).
 // Rules: lib/work.js. Storage: lib/work-run.js. Agents and their runs: agents-ui.js.
 
-import * as AI from './lib/ai.js';
 import * as WR from './lib/work-run.js';
-import { ITEMS_KEY, LINKS_KEY, findItem, teamLine, treeIn } from './lib/work.js';
-import { LIVE } from './lib/agents.js';
+import { ITEMS_KEY, LINKS_KEY, findItem, teamLine } from './lib/work.js';
 import * as AG from './agents-ui.js';
 
 let ctx = null;
@@ -92,20 +90,14 @@ export function cardLine(r, resolve = '') {
   return say ? `<div class="wk-line1">${say}${resolve}</div>` : '';
 }
 
-/** Where agents work, at the foot of the open card: the repo and the branch of the card's worktree. Change has the rest. */
+/** Where agents work, at the foot of the open card. */
 export function folderLine(r) {
-  const esc = ctx.esc, id = r.g.id, item = itemOf(r), folder = placeOf(item);
+  const esc = ctx.esc, id = r.g.id, folder = itemOf(r)?.folder;
   if (!folder) return '';
-  const key = `wkFolder-${id}`, tree = treeIn(item, folder);
-  if (moving.has(id)) return `<div class="wk-ask-folder"><label for="${key}">Which folder on this computer should agents work in?</label><div class="wk-line"><input type="text" id="${key}" data-wk="folder" list="wkFolders" spellcheck="false" value="${esc(drafts.get(key) ?? folder)}"><button class="btn sm primary" data-act="wk-folder" type="button">Use this folder</button></div>${folderOptions('wkFolders')}
-    <label class="wk-tree"><input type="checkbox" data-act="wk-intree"${item.inFolder ? '' : ' checked'}><span>In a git worktree of its own<span class="s">Its agents work on a branch, apart from your folder and other cards. Off: right in your folder, where they see changes you haven’t committed. An agent starts a new session when you switch.</span></span></label>
-    ${tree ? `<div class="wk-line"><button class="btn sm" data-act="wk-untree" type="button">Remove the worktree</button><span class="s">Its branch stays. Ignored files in it, such as a copied .env, are deleted.</span></div>` : ''}</div>`;
-  const name = `<b>${esc(folder.split(/[\\/]/).filter(Boolean).at(-1) || folder)}</b>`;
-  const where = tree ? `Agents work in ${name} on <code>worktree-${esc(tree)}</code>` : `Agents work ${item.inFolder ? 'right ' : ''}in ${name}`;
-  return `<span class="wk-folder" title="${esc(tree ? `${folder}/.claude/worktrees/${tree}` : folder)}"><span class="at">${where}</span> <button class="link" data-act="wk-refolder" type="button">Change</button> <button class="link" data-act="wk-guide" type="button" title="What agents know about this project: its context and memory">Agent guide</button></span>`;
+  const key = `wkFolder-${id}`;
+  if (moving.has(id)) return `<div class="wk-ask-folder"><label for="${key}">Which folder on this computer should agents work in?</label><div class="wk-line"><input type="text" id="${key}" data-wk="folder" list="wkFolders" spellcheck="false" value="${esc(drafts.get(key) ?? folder)}"><button class="btn sm primary" data-act="wk-folder" type="button">Use this folder</button></div>${folderOptions('wkFolders')}</div>`;
+  return `<span class="wk-folder" title="${esc(folder)}">Agents work in <b>${esc(folder.split(/[\\/]/).filter(Boolean).at(-1) || folder)}</b> <button class="link" data-act="wk-refolder" type="button">Change</button> <button class="link" data-act="wk-guide" type="button" title="What agents know about this project: its context and memory">Agent guide</button></span>`;
 }
-/** The folder a card's agents work in: its own, or where it has a worktree. */
-const placeOf = item => item?.folder || Object.entries(item?.trees || {}).find(([, t]) => t)?.[0] || '';
 
 /* ---------- events ---------- */
 
@@ -150,18 +142,6 @@ export function handleWorkAction(a, el, e, r) {
     moving.add(r.g.id);
     ctx.renderBoardIfShown();
     requestAnimationFrame(() => input()?.select());
-    return true;
-  }
-  if (a === 'wk-intree') {
-    WR.setInFolder({ id: r.g.id, name: r.name }, !el.checked, { folder: placeOf(itemOf(r)) }).catch(fail);
-    return true;
-  }
-  if (a === 'wk-untree') {
-    const item = itemOf(r), folder = placeOf(item), tree = treeIn(item, folder);
-    if (AG.allRuns().some(x => LIVE.has(x.status) && x.tree === tree)) { ctx.toast('An agent is working in it. Stop it first, or wait for it.'); return true; }
-    AI.requestNativeAccess();
-    el.disabled = true; el.textContent = 'Removing…';
-    WR.dropTree(item, folder).then(branch => { stopMoving(r); ctx.toast(`Worktree removed. Its branch ${ctx.esc(branch)} stays.`); }, e => { ctx.renderBoardIfShown(); fail(e); });
     return true;
   }
   if (a === 'wk-folder') {

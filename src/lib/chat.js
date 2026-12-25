@@ -15,7 +15,7 @@
 import { LIVE, MAX_RUNNING, contextLines, isResolved, inCloud } from './agents.js';
 import { factsOf, withoutFacts } from './guide.js';
 import { takeContext, contextFor, hasContext, notesOf, notesIn, saveRequest } from './context.js';
-import { runningNow, editorIn, newId, placeFits, treeIn } from './work.js';
+import { runningNow, editorIn, newId } from './work.js';
 import { plain } from './markdown.js';
 
 export const CHATS_KEY = 'cardChats';
@@ -113,7 +113,7 @@ export function syncChat(chat, item, runs, now = Date.now()) {
     for (const a of answersOf(run)) {
       // Already here, or from before what this chat still keeps.
       if (msgs.some(m => m.id === a.id) || (a.at || now) <= (was.cutAt || 0)) continue;
-      put({ id: a.id, at: a.at || now, from: 'agent', runId: run.id, agentId: run.agentId, name: run.name, text: a.text || '', error: a.error || '', ...(a.cost ? { cost: a.cost } : {}), ...(a.cloud && run.cloud ? { cloud: { ...run.cloud, say: a.cloud } } : {}), stopped: run.status === 'stopped' && !!a.error, startedAt: a.startedAt || 0, count: a.count ?? a.steps?.length ?? 0, steps: a.steps || [], level: a.level || run.level || '' });
+      put({ id: a.id, at: a.at || now, from: 'agent', runId: run.id, agentId: run.agentId, name: run.name, text: a.text || '', error: a.error || '', ...(a.cost ? { cost: a.cost } : {}), ...(run.cloud ? { cloud: { url: run.cloud.url, branch: run.cloud.branch } } : {}), stopped: run.status === 'stopped' && !!a.error, startedAt: a.startedAt || 0, count: a.count ?? a.steps?.length ?? 0, steps: a.steps || [], level: a.level || run.level || '' });
     }
   }
   msgs = msgs.map(m => (m.state === 'sending' && now - (m.sendingAt || m.at) > SEND_LIMIT_MS ? { ...m, state: 'failed', error: 'It didn’t go through. Try again.' } : m));
@@ -209,12 +209,8 @@ export function findChats(list, query = '') {
 export function sessionFor(chat, item, runs, agentId, { cloud = false, branch = '', model = '' } = {}) {
   // A cloud session keeps its branch and model: another one is a new session.
   if (cloud) return runsOfChat(chat, item, runs).reverse().find(r => r.agentId === agentId && r.cloud && (!branch || r.cloud.branch === branch) && (!model || r.model === model) && (!item.folder || same(r.folder, item.folder))) || null;
-  return runsOfChat(chat, item, runs).reverse().find(r => r.agentId === agentId && r.sessionId && !r.worktree && placeFits(item, r) && (!item.folder || same(r.folder, item.folder))) || null;
+  return runsOfChat(chat, item, runs).reverse().find(r => r.agentId === agentId && r.sessionId && !r.worktree && (!item.folder || same(r.folder, item.folder))) || null;
 }
-/** A chat from before cards had worktrees goes on right in the folder, for every agent in it, until you say otherwise. */
-export const oldChat = (chat, item, runs) => item?.inFolder !== false && runsOfChat(chat, item, runs).some(r => r.sessionId && !r.worktree && r.tree === undefined);
-/** Where a new session of this chat works in the folder: a worktree's name, '' for the folder itself, undefined for a worktree still to be made. */
-export const newRunTree = (chat, item, runs, folder) => (oldChat(chat, item, runs) ? '' : treeIn(item, folder));
 /**
  * What a chat has cost so far (in dollars, by Claude Code's count), and how full the context of the agent you write to is:
  * { cost, now: { name, context, window, full (0 to 1; 0 while the window isn't known) }, run }. now is null until that agent has read something.
@@ -246,10 +242,8 @@ export function chatWait(msg, { chat, item, runs, agents }) {
   if (live) return modelFor(msg, agent, run) === run.model ? null : { why: 'model', text: `${agent.name} gets this after its answer, since the model changes` };
   const busy = runningNow(runs);
   if (busy.length >= MAX_RUNNING) return { why: 'full', text: `Waiting: ${MAX_RUNNING} agents are already working` };
-  // A worktree that isn't made yet has nobody in it.
-  const folder = run?.folder || item.folder, tree = run ? run.tree || '' : newRunTree(chat, item, runs, folder);
-  const other = level !== 'read' && !msg.anyway && tree !== undefined && editorIn(busy, folder, tree);
-  return other ? { why: 'folder', text: `Waiting for ${other.name}, which is editing in the same ${tree ? 'worktree' : 'folder'}` } : null;
+  const other = level !== 'read' && !msg.anyway && editorIn(busy, run?.folder || item.folder);
+  return other ? { why: 'folder', text: `Waiting for ${other.name}, which is editing in the same folder` } : null;
 }
 /** The next message to send, oldest first: { itemId, msg }, or null. chats: [[item id, chat]], earlier chats too. */
 export function nextToSend(chats, { items, runs, agents }) {

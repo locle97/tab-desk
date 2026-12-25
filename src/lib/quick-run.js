@@ -2,7 +2,7 @@
 // › Delegate this tab to › one of your agents. No task to write: the agent gets the tab's address and
 // title (and, on a GitHub pull request or Actions run, its repo and branch) and does its own job on it;
 // a starter agent on a page it fits does its preset (lib/quick-delegate.js), e.g. PR babysitter babysits
-// the PR. It works in the card's worktree, made from the folder you last used for that repo (or the agent's own folder). With no
+// the PR. It works right in the folder you last used for that repo (or the agent's own folder). With no
 // folder known yet, the Delegate sheet opens with that agent picked instead.
 
 import * as AI from './ai.js';
@@ -21,8 +21,8 @@ const MAIN = /^(main|master)$/;
 async function detailsOf(page) {
   if (page.kind === 'pr') {
     const cached = (await chrome.storage.local.get('prBadges').catch(() => ({}))).prBadges?.[prKey(page.repo, page.number)]?.data;
-    if (cached?.head) return { head: cached.head, base: cached.base || '', title: cached.title || '', state: cached.state || '' };
-    try { const d = summarizePr(await AI.readPrBadge(page.repo, page.number)); return { head: d?.head || '', base: d?.base || '', title: d?.title || '', state: d?.state || '' }; } catch { return {}; }
+    if (cached?.head) return { head: cached.head, base: cached.base || '', title: cached.title || '' };
+    try { const d = summarizePr(await AI.readPrBadge(page.repo, page.number)); return { head: d?.head || '', base: d?.base || '', title: d?.title || '' }; } catch { return {}; }
   }
   try { const d = summarizeRun(await AI.readRunBadge({ kind: 'run', repo: page.repo, run: page.run })); return { branch: d?.branch || '', title: d?.name || '' }; } catch { return {}; }
 }
@@ -60,7 +60,7 @@ export async function delegateTabTo(tab, agentId) {
   if (!(await native)) throw new Error('Chrome didn’t allow talking to the Claude Code helper. Set it up in Tab Desk › Settings › General › Cloud › Claude Code.');
   const branch = page?.kind === 'pr' ? details.head : page?.kind === 'run' ? details.branch : '';
   const task = taskForTab(agent, { url, title: tab.title });
-  const busy = !inCloud(agent) && (await listRuns()).filter(r => LIVE.has(r.status)).length >= MAX_RUNNING;
+  const busy = !inCloud(agent) && (await listRuns()).filter(r => LIVE.has(r.status) && !r.cloud).length >= MAX_RUNNING;
   if (busy) {
     // It waits its turn as a message in the card's chat.
     await say({ id: g.id, name: g.name }, { text: task, agent, edit: agent.level !== 'read' });

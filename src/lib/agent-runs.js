@@ -67,17 +67,14 @@ export async function checkFolder(folder) { return ask({ type: 'agent-folder', f
  * Start a run. A task can have several at once (up to MAX_RUNNING in all). o: { agent, group, groupId, task, items, folder, model, effort, branch (the PR's), repo, prUrl }.
  * itemId: the work item (work-run.js itemFor) it belongs to, so it shows in the card's chat.
  * For a chat (chat-run.js): prompt (the whole prompt; task stays the short words the card shows), level (what it may do this time), chat: true, chatId and files (images, see chatPrompt).
- * tree: { name, pr } for the card's worktree, or '' to work right in the folder (work-run.js startOnCard says which); not given, the run counts as one from before worktrees.
  * cloud: { branch, push, pr } to start it at claude.ai/code instead, from that branch.
- * Agents already working there are named in its instructions.
+ * It works right in the folder; agents already working there are named in its instructions.
  * Returns the stored run. Throws AgentError with a plain message.
  */
 export async function startRun(o) {
-  const all = await listRuns(), running = all.filter(r => LIVE.has(r.status));
+  const all = await listRuns(), running = all.filter(r => LIVE.has(r.status) && !r.cloud);
   if (!o.cloud && running.length >= MAX_RUNNING) throw new AgentError(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`, 'busy');
-  // An older helper would work right in the folder and not say so.
-  if (o.cloud) await needHelper(15);
-  else if (o.tree) await needHelper(14);
+  if (o.cloud) await needHelper(16);
   const settings = await AI.getSettings();
   const a = o.agent;
   const effort = o.effort || a.effort || settings.claudeCodeEffort || 'medium';
@@ -95,7 +92,7 @@ export async function startRun(o) {
     id, folder: o.folder, branch: o.cloud.branch, push: o.cloud.push, pr: !!o.cloud.pr, model: o.model || a.model, effort, level: o.level || a.level, name: a.name, group: o.group,
     system: system(HELPER_ROOM - 1500 - system(0).length - task.length), task,
   } }, 240000) : await ask({ type: 'agent-start', run: {
-    id, folder: o.folder, model: o.model || a.model, effort, level: o.level || a.level, branch: o.branch || '', others: folderBusy(running, o.folder, o.tree?.name).map(r => r.name), ...(o.tree === undefined ? {} : { tree: o.tree }),
+    id, folder: o.folder, model: o.model || a.model, effort, level: o.level || a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
     system: system(HELPER_ROOM - system(0).length - task.length), task, cloudBranch: cloudWork(all, o.itemId, o.folder), asks: true, allow: rulesOf(await loadAllowed()), minutes: a.minutes, usd: a.usd, name: a.name, ...(files?.length ? { files } : {}),
   } }, 240000);
   const rec = mergeState({
@@ -107,7 +104,7 @@ export async function startRun(o) {
     const f = await loadFolders();
     await chrome.storage.local.set({ [FOLDERS_KEY]: { ...f, [o.repo]: o.folder } });
   }
-  if (!o.cloud) await ensureAlarm();
+  await ensureAlarm();
   return rec;
 }
 
@@ -126,10 +123,10 @@ export function inWords(text, files = [], room = Infinity) {
   return out;
 }
 
-/** What GitHub has for this folder's repo, and what the card's worktree (tree: its name) has besides: see work.js startBranch. */
-export async function cloudBranches(folder, tree = '') { await needHelper(15); return ask({ type: 'cloud-branches', folder, tree }, 90000); }
-/** Push the card's worktree to a branch, because you clicked it. */
-export const cloudPush = (folder, tree, branch) => ask({ type: 'cloud-push', folder, tree, branch }, 150000);
+/** What GitHub has for this folder's repo, and what the folder has besides: see work.js startBranch. */
+export async function cloudBranches(folder) { await needHelper(16); return ask({ type: 'cloud-branches', folder }, 90000); }
+/** Push the folder's branch, because you clicked it. */
+export const cloudPush = (folder, branch) => ask({ type: 'cloud-push', folder, branch }, 150000);
 
 /** Notify once per settled run (the id names the run and when it ended, so two pages make one notification). */
 export async function notifyRun(run) {
@@ -198,7 +195,7 @@ export async function stopRun(id) {
 
 /** Continue a settled run with your reply: the same Claude Code session. */
 export async function replyRun(id, text) {
-  const list = await listRuns(), running = list.filter(r => LIVE.has(r.status));
+  const list = await listRuns(), running = list.filter(r => LIVE.has(r.status) && !r.cloud);
   if (!list.find(r => r.id === id)?.cloud && running.length >= MAX_RUNNING) throw new AgentError(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`, 'busy');
   const reply = await ask({ type: 'agent-reply', run: id, text }, 60000);
   await edit(list => list.map(r => (r.id === id ? mergeState({ ...r, seen: false, question: '', error: '' }, reply.run) : r)));
@@ -213,10 +210,10 @@ export async function sayRun(id, { msgId = '', text, level = '', model = '', fil
   const list = await listRuns(), run = list.find(r => r.id === id);
   // An older helper would go on with the old model and not say so.
   if (model && run && model !== run.model) await needHelper(10);
-  const others = folderBusy(list, run?.folder, run?.tree).filter(r => r.id !== id).map(r => r.name);
+  const others = folderBusy(list, run?.folder).filter(r => r.id !== id).map(r => r.name);
   const reply = await ask({ type: 'agent-say', run: id, msg: { id: msgId, text, level, ...(model ? { model } : {}), asks: true, allow: rulesOf(await loadAllowed()), others, cloudBranch: cloudWork(list, run?.itemId, run?.folder), ...(files.length ? { files } : {}) } }, 60000);
   await edit(cur => cur.map(r => (r.id === id ? mergeState({ ...r, ...(model ? { model } : {}), talk: true, seen: false, question: '', error: '' }, reply.run) : r)));
-  if (!run?.cloud) await ensureAlarm();
+  await ensureAlarm();
   return { joined: !!reply.joined };
 }
 
@@ -228,9 +225,6 @@ export async function addAssistant() {
   if (list && !list.some(a => a.id === 'assistant' || a.name.toLowerCase() === 'assistant') && list.length < MAX_AGENTS) await saveAgents([DEFAULT_AGENTS[0], ...list]);
   await chrome.storage.local.set({ assistantAdded: true });
 }
-
-/** Remove a card's worktree. Throws, with the reason, when it stays (uncommitted changes, a session in it). Returns { branch }, which is kept. */
-export const removeTree = (folder, name) => ask({ type: 'tree-remove', folder, name }, 6 * 60000);
 
 /** Forget a run (Dismiss). An old run's worktree is removed unless it has uncommitted changes. Returns { kept, branch }. */
 export async function dismissRun(id) {

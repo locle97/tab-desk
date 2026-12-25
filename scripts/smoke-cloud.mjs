@@ -1,5 +1,5 @@
 // End-to-end smoke test for agents in the cloud: the setting, the branch a session starts from, picking another one,
-// follow-ups, and pushing the card's own commits first.
+// its steps and answers on the card, follow-ups, stopping, and pushing the folder's own commits first.
 // Loads the extension in Chromium with the real Claude Code helper and a fake `claude`.
 // Run with: npm run smoke:cloud   (SHOTS_DIR=… saves screenshots)
 
@@ -58,7 +58,7 @@ const fake = join(ROOT, 'test', 'fixtures', 'fake-claude-agent.mjs');
 chmodSync(fake, 0o755);
 const agentsDir = join(root, 'agents');
 const wrapper = join(root, 'host');
-writeFileSync(wrapper, `#!/bin/sh\nTABDESK_AGENTS_DIR=${JSON.stringify(agentsDir)} TABDESK_GH=/nonexistent FAKE_CLAUDE_DELAY=500 TABDESK_CLAUDE=${JSON.stringify(fake)} FAKE_CLAUDE_LOG=${JSON.stringify(join(root, 'log'))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(ROOT, 'native-host', 'tab-desk-claude-host.mjs'))} "$@"\n`);
+writeFileSync(wrapper, `#!/bin/sh\nTABDESK_AGENTS_DIR=${JSON.stringify(agentsDir)} TABDESK_GH=/nonexistent FAKE_CLOUD_WORK=5000 TABDESK_CLOUD_POLL_MS=400 FAKE_CLOUD_DIR=${JSON.stringify(root)} FAKE_CLAUDE_DELAY=500 TABDESK_CLAUDE=${JSON.stringify(fake)} FAKE_CLAUDE_LOG=${JSON.stringify(join(root, 'log'))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(ROOT, 'native-host', 'tab-desk-claude-host.mjs'))} "$@"\n`);
 chmodSync(wrapper, 0o755);
 const hosts = join(userDir, 'NativeMessagingHosts');
 mkdirSync(hosts, { recursive: true });
@@ -121,19 +121,34 @@ try {
   assert.equal(await page.locator('.ch-add').count(), 0, 'no images for the cloud');
   await both('composer');
   await send('Why does the retry fire twice?');
-  await page.waitForSelector('.ch-box.cloud a');
-  assert.match(await page.textContent('.ch-box.cloud'), /Started in the cloud\s*From fix\/webhook-retry, and it pushes there\./);
-  assert.match(await page.getAttribute('.ch-box.cloud a', 'href'), /^https:\/\/claude\.ai\/code\/session_/);
+  await page.waitForSelector('.ch-msg .ch-now');
+  await page.waitForSelector('.ch-tools:has-text("steps so far")');
+  assert.match(await page.getAttribute('a.ch-cloud', 'href'), /^https:\/\/claude\.ai\/code\/session_/);
+  await both('working');
   assert.equal(logged()[0].commit, git(origin, 'rev-parse', 'fix/webhook-retry'));
   assert.equal(git(repo, 'status', '--porcelain'), '');
   assert.equal(git(repo, 'branch', '--show-current'), 'main');
-  await both('started');
-  step('a cloud agent starts from the pull request’s branch, and the card links to its session');
+  await page.waitForSelector('.md table');
+  assert.equal(await page.locator('.md table tbody tr').count(), 2);
+  assert.equal(await page.locator('.md pre').count(), 2);
+  assert.match(await page.textContent('.md pre >> nth=1'), /=> \{\n {2}expect/);
+  assert.equal(await page.locator('.md').getByText('¶').count(), 0);
+  await page.evaluate(() => document.querySelector('.ch-msg:has(.md)').scrollIntoView({ block: 'start' }));
+  await both('answer');
+  step('a cloud agent starts from the pull request’s branch, and its steps and answer show on the card');
 
   await send('Add a test too');
-  await page.waitForSelector('.ch-box.cloud:has-text("Sent to its cloud session")');
+  await page.waitForSelector('.md:has-text("Done in the cloud: Add a test too")');
   assert.equal(logged()[1].args[1], '--cloud');
-  step('the next message goes to the same session');
+  step('the next message goes to the same session, and its answer comes back');
+
+  await send('sleep on it');
+  await page.waitForSelector('.ch-send.stop');
+  await page.waitForSelector('.ch-tools:has-text("steps so far")');
+  await page.click('.ch-send.stop');
+  await page.waitForSelector('.ch-box:has-text("told to stop after its current step")');
+  assert.match(logged().at(-1).said, /^Stop now/);
+  step('Stop tells the session to stop');
 
   await page.click('.ch-branch');
   await page.waitForSelector('.ch-menu.branches [data-branch="feat/saved-cards"]');
@@ -144,31 +159,34 @@ try {
   await page.keyboard.press('Enter');
   await page.waitForSelector('.ch-branch:has-text("feat/saved-cards")');
   await send('Try it on this one');
-  await page.waitForSelector('.ch-box.cloud:has-text("From feat/saved-cards")');
-  assert.equal(logged()[2].commit, git(origin, 'rev-parse', 'feat/saved-cards'));
-  assert.match(await page.locator('.ch-box.cloud').last().textContent(), /It pushes to claude\/webhook-retries-/);
+  await page.waitForSelector('.md:has-text("Done in the cloud: Try it on this one")');
+  assert.equal(logged().at(-1).commit, git(origin, 'rev-parse', 'feat/saved-cards'));
+  assert.match(logged().at(-1).args.at(-1), /HEAD:refs\/heads\/claude\/webhook-retries-\w{4}/);
   await both('another-branch');
   step('another branch, picked by typing, starts another session there');
 
-  // The card's own worktree has a commit that GitHub doesn't.
-  const other = row('Saved cards');
-  await page.click('.b-dhead [data-act=b-close]');
-  await other.locator('.b-name').click();
-  const tree = 'saved-cards-x1';
-  git(repo, 'worktree', 'add', '-q', '-b', `worktree-${tree}`, join(repo, '.claude', 'worktrees', tree), 'origin/main');
-  const at = join(repo, '.claude', 'worktrees', tree);
-  writeFileSync(join(at, 'card.ts'), 'x\n'); git(at, 'add', '.'); git(at, 'commit', '-qm', 'cards');
-  await send('Look at this');
-  await page.waitForSelector('.ch-box.cloud, .ch-msg');
-  await page.evaluate(async ([folder, tree]) => { const { workItems } = await chrome.storage.local.get('workItems'); const i = Object.values(workItems).find(x => x.name === 'Saved cards'); i.trees = { [folder]: tree }; await chrome.storage.local.set({ workItems }); }, [repo, tree]);
+  // The folder is on the branch, with a commit that GitHub doesn't have.
+  git(repo, 'checkout', '-q', 'fix/webhook-retry');
+  writeFileSync(join(repo, 'more.ts'), 'x\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'more');
   await page.click('.b-dhead [data-act=ch-new], [data-act=ch-new]');
+  await page.waitForSelector('.md', { state: 'detached' });
+  await page.reload();
+  await row('Webhook retries').waitFor();
+  if (!await page.locator('.ch-who').count()) await row('Webhook retries').locator('.b-name').click();
+  await page.click('.ch-who');
+  await page.click(`.ch-menu [data-agent="${id}"]`);
   await page.waitForSelector('.ch-local:has-text("1 commit on this computer isn’t on GitHub")');
   await both('unpushed');
   await page.click('.ch-local [data-act=ch-push]');
-  await page.waitForSelector(`.ch-branch:has-text("worktree-${tree}")`);
   await page.waitForSelector('.ch-local', { state: 'detached' });
-  assert.equal(git(origin, 'rev-parse', `worktree-${tree}`), git(at, 'rev-parse', 'HEAD'));
+  assert.equal(git(origin, 'rev-parse', 'fix/webhook-retry'), git(repo, 'rev-parse', 'HEAD'));
   step('commits that aren’t on GitHub are counted, and pushed on a click');
+
+  // Delegating a tab starts it there too.
+  const run = await page.evaluate(async ([url, id]) => { const { delegateTabTo } = await import('/lib/quick-run.js'); return (await delegateTabTo((await chrome.tabs.query({})).find(t => t.url === url), id)).run; }, [PR, id]);
+  assert.deepEqual([run.cloud.branch, run.cloud.push], ['fix/webhook-retry', 'fix/webhook-retry']);
+  await until('the delegated agent answered', async () => (await chrome.storage.local.get('agentRuns')).agentRuns?.some(r => !r.chat && r.cloud && r.status === 'done'));
+  step('delegating a tab runs in the cloud, from the pull request’s branch');
 
   const panel = await ctx.newPage();
   await panel.setViewportSize({ width: 380, height: 800 });
