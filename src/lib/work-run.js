@@ -1,7 +1,7 @@
 // Work items in storage, and the pump: what the background page does whenever a run, a chat or a group
 // changes. Only that page runs it, so nothing is sent twice. Rules and shapes: work.js.
 
-import { ITEMS_KEY, LINKS_KEY, newItem, findItem, forgetItems, treeIn, treeName, withTree, withoutTree, withInFolder, startBranch, pushBranch } from './work.js';
+import { ITEMS_KEY, LINKS_KEY, newItem, findItem, forgetItems, treeIn, treeName, withTree, withoutTree, withInFolder, startBranch, branchTrouble, pushBranch } from './work.js';
 import { AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, inCloud } from './agents.js';
 import { adoptRuns, renameRuns, startRun, removeTree, cloudBranches } from './agent-runs.js';
 import { prsOfTabs, prKey } from './pr.js';
@@ -70,7 +70,8 @@ export async function startOnCard(item, { pr: of = null, asBefore = false, from 
     const info = await cloudBranches(o.folder, treeIn(item, o.folder) || '');
     // A pull request of another repo on the card isn't in this folder's.
     const mine = pr && pr.repo?.toLowerCase() === info.repo.toLowerCase() ? pr : null;
-    if (!from && mine?.head && open && !info.branches.includes(mine.head)) throw new Error(`The pull request’s branch ${mine.head} isn’t in ${info.repo} on GitHub (a fork’s?). Pick another branch, or an agent that runs on this computer.`);
+    const trouble = !from && branchTrouble(mine, info);
+    if (trouble) throw new Error(`${trouble} Pick a branch in the card’s chat, or an agent that runs on this computer.`);
     const branch = from || startBranch(mine, info), push = pushBranch(item, branch, open ? mine : null);
     return startRun({ ...o, cloud: { branch, push, pr: push === branch } });
   }

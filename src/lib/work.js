@@ -44,6 +44,12 @@ export function forgetItems(items, links = {}, now = Date.now()) {
 
 /** The branch a new cloud session starts from: the open pull request's, else the card's own when it's on GitHub, else the main one. '' while that isn't known. */
 export const startBranch = (pr, info) => (pr?.head && !/^(merged|closed)$/.test(pr.state || '') && (!info || info.branches.includes(pr.head)) ? pr.head : info?.card?.branch || info?.def || '');
+/** Why Tab Desk can't tell the branch by itself ('' when it can): starting from the main one instead would be the wrong code. */
+export function branchTrouble(pr, info) {
+  if (!pr || !info || /^(merged|closed)$/.test(pr.state || '')) return '';
+  if (!pr.head) return `Tab Desk doesn’t know the branch of pull request #${pr.number} yet.`;
+  return info.branches.includes(pr.head) ? '' : `The branch ${pr.head} of pull request #${pr.number} isn’t in ${info.repo} on GitHub, so it may come from a fork.`;
+}
 /** The branch it pushes to: a pull request's own, else a new one for the card. */
 export const pushBranch = (item, from, pr) => (pr?.head && from === pr.head && !/^(main|master)$/.test(from) ? from : `claude/${treeName(item)}-${newId().slice(-4)}`);
 /** The branches to pick from: those with every typed word in them, the likely ones first. */

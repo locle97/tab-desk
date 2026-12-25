@@ -1,7 +1,7 @@
 // The rules for agents that run in the cloud: which branch, which session, and what they get.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startBranch, pushBranch, pickBranches, cloudWork } from '../src/lib/work.js';
+import { startBranch, branchTrouble, pushBranch, pickBranches, cloudWork } from '../src/lib/work.js';
 import { sessionFor, chatWait } from '../src/lib/chat.js';
 import { inWords } from '../src/lib/agent-runs.js';
 import { cleanAgent, terminalCommand, inCloud, mergeState } from '../src/lib/agents.js';
@@ -20,6 +20,14 @@ test('the branch it starts from: the open pull request, the card’s own, the ma
   assert.equal(startBranch({ ...pr, state: 'merged' }, info), 'worktree-pay-1');
   assert.equal(startBranch(null, { ...info, card: { ...info.card, branch: '' } }), 'main');
   assert.equal(startBranch(null, null), '');
+});
+
+test('a pull request whose branch it can’t start from asks you, instead of starting from the main one', () => {
+  assert.equal(branchTrouble(pr, info), '');
+  assert.equal(branchTrouble(null, info), '');
+  assert.equal(branchTrouble({ ...pr, head: 'theirs', state: 'closed' }, info), '');
+  assert.match(branchTrouble({ ...pr, head: 'theirs' }, info), /fork/);
+  assert.match(branchTrouble({ ...pr, head: '', state: '' }, info), /doesn’t know the branch of pull request #7/);
 });
 
 test('it pushes to the pull request’s branch only when it started there', () => {

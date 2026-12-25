@@ -15,7 +15,7 @@ import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
 import { LIVE, LEVELS, MAX_MESSAGE, inCloud, MODEL_SUBS, modelName, money, tokens, doingOf, doingDetail, askOf } from './lib/agents.js';
 import { askWords } from './lib/allowed.js';
-import { parseMention, mentionAt, matchAgents, treeIn, startBranch, pickBranches } from './lib/work.js';
+import { parseMention, mentionAt, matchAgents, treeIn, startBranch, branchTrouble, pickBranches } from './lib/work.js';
 import { markdown, plain } from './lib/markdown.js';
 import { prKey } from './lib/pr.js';
 
@@ -54,7 +54,7 @@ export async function initChat(c) {
   chats = got[CHATS_KEY] || {}; older = got[OLD_KEY] || {}; prCache = got.prBadges || {};
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local') return;
-    if (ch.prBadges) prCache = ch.prBadges.newValue || {};
+    if (ch.prBadges) { prCache = ch.prBadges.newValue || {}; ctx.renderBoardIfShown(); }
     if (ch[CHATS_KEY]) chats = ch[CHATS_KEY].newValue || {};
     if (ch[OLD_KEY]) older = ch[OLD_KEY].newValue || {};
     if (ch[CHATS_KEY] || ch[OLD_KEY]) ctx.renderBoardIfShown();
@@ -408,10 +408,10 @@ function composer(r, { chat, item, agent, live }) {
   return `<div class="ch-compose" data-gid="${id}">
     ${waiting.has(id) ? `<div class="wk-ask-folder"><label for="chFolder-${id}">Which folder on this computer should it work in? You’re asked once per card.</label><div class="wk-line"><input type="text" id="chFolder-${id}" data-wk="chat" data-chf list="chFolders" spellcheck="false" placeholder="~/code/app" value="${esc(WK.draftOf(`chFolder-${id}`))}">${btn('folder', 'Use this folder', { cls: 'btn sm primary' })}</div>${WK.folderOptions('chFolders')}</div>` : ''}
     ${menu?.gid === id ? (menu.model ? modelsHtml(r, chat, item, agent) : menu.branch ? (cloud ? branchesHtml(r, { ...cloudOf(r, item, agent), branch: cloud.branch }) : '') : menuHtml(agent)) : ''}
-    ${cloud ? branchNote(r, cloud) : ''}<div class="ch-field${plus.images.length ? ' has' : ''}">${addedHtml(id)}<textarea id="${key}" data-wk="chat" rows="2" maxlength="${MAX_MESSAGE}" placeholder="${esc(hint)}" aria-label="Message to ${esc(agent.name)}">${esc(draft)}</textarea>
+    ${cloud ? `<div class="ch-from"><span>${cloud.run ? 'In the cloud, started from' : 'Starts in the cloud from'}</span>${branchButton(id, cloud)}</div>${branchNote(r, cloud)}` : ''}<div class="ch-field${plus.images.length ? ' has' : ''}">${addedHtml(id)}<textarea id="${key}" data-wk="chat" rows="2" maxlength="${MAX_MESSAGE}" placeholder="${esc(hint)}" aria-label="Message to ${esc(agent.name)}">${esc(draft)}</textarea>
       <div class="ch-row"><button class="ch-who" data-act="ch-who" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id && !menu.model && !menu.branch}" title="Who gets your message. You can also type @">${AG.avatar(agent)}<span>${esc(agent.name)}</span>${ICO.down}</button>
         <button class="ch-model" data-act="ch-model" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id && !!menu.model}" title="The model that answers your next message" aria-label="Model: ${esc(modelName(model))}"><span>${esc(modelName(model))}</span>${ICO.down}</button>
-        ${cloud ? branchButton(id, cloud) : ''}<button class="ch-mode${allow ? ' on' : ''}" data-act="ch-mode" type="button" aria-pressed="${allow}" title="${esc(allow ? `${LEVELS[lv].sub} Click for Look only.` : 'It reads and searches, and changes nothing. Click to let it change files.')}">${allow ? ICO.pen : ICO.eye}${allow ? '<span class="long">Can change files</span><span class="short">Can edit</span>' : '<span>Look only</span>'}</button>
+        <button class="ch-mode${allow ? ' on' : ''}" data-act="ch-mode" type="button" aria-pressed="${allow}" title="${esc(allow ? `${LEVELS[lv].sub} Click for Look only.` : 'It reads and searches, and changes nothing. Click to let it change files.')}">${allow ? ICO.pen : ICO.eye}${allow ? '<span class="long">Can change files</span><span class="short">Can edit</span>' : '<span>Look only</span>'}</button>
         ${cloud ? '' : `<label class="ch-add" title="Add an image. ${esc(PASTE)} pastes one.">${ICO.img}<input type="file" data-chpics accept="image/png,image/jpeg,image/gif,image/webp" multiple aria-label="Add an image"></label>`}
         <span class="grow"></span>
         ${stop ? `<button class="ch-send stop" data-act="ch-stop" data-run="${esc(stop.id)}" type="button" title="Stop ${esc(stop.name)}" aria-label="Stop ${esc(stop.name)}">${ICO.stop}</button>` : `<button class="ch-send" data-act="ch-send" type="button" title="Send (Enter)" aria-label="Send">${ICO.send}</button>`}</div></div><div class="ch-foot">${usageHtml(chatUsage(chat, item, AG.allRuns(), agent.id, whereOf(r, agent)))}<p class="ch-keys">Enter sends. ${ALT}+Enter starts a new line.${cloud ? '' : ` ${PASTE} pastes an image.`}</p></div></div>`;
@@ -441,20 +441,20 @@ function branchOf(r, chat, item, agent) {
   const run = item && sessionFor(chat, item, AG.allRuns(), agent.id, { ...whereOf(r, agent), model: modelOf(r, chat, item, agent) });
   if (run) return { branch: run.cloud.branch, run };
   const c = cloudOf(r, item, agent), pr = prFor(r, c.info), picked = pickedBranch.get(r.g.id);
-  // The pull request comes from another repo: starting from main instead would be the wrong code.
-  if (!picked && c.info && pr?.head && !/^(merged|closed)$/.test(pr.state) && !c.info.branches.includes(pr.head)) return { ...c, branch: '', fork: pr.head };
-  return { ...c, branch: pickedBranch.get(r.g.id) || startBranch(prFor(r, c.info), c.info) };
+  const trouble = !picked && branchTrouble(pr, c.info);
+  if (trouble) return { ...c, branch: '', trouble };
+  return { ...c, branch: picked || startBranch(pr, c.info) };
 }
 function branchButton(id, b) {
-  const esc = ctx.esc, name = b.branch || (b.error || b.fork || !b.folder ? 'Pick a branch' : 'Finding the branch…');
-  return `<button class="ch-branch" data-act="ch-branch" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id && !!menu.branch}" title="${esc(b.run ? `This session runs in the cloud and started from ${name}. Pick another branch to start a new one.` : `Runs in the cloud, from the newest commit of ${name} on GitHub. Click to pick another branch.`)}" aria-label="In the cloud, from the branch ${esc(name)}">${ICO.cloud}<span>${esc(name)}</span>${ICO.down}</button>`;
+  const esc = ctx.esc, name = b.branch || (b.error || b.trouble || !b.folder ? 'Pick a branch' : 'Finding the branch…');
+  return `<button class="ch-branch" data-act="ch-branch" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id && !!menu.branch}" title="${esc(b.run ? `This session runs in the cloud and started from ${name}. Pick another branch to start a new one.` : b.branch ? `Runs in the cloud, from the newest commit of ${name} on GitHub. Click to pick another branch.` : 'Runs in the cloud, from a branch on GitHub. Click to pick one.')}" aria-label="In the cloud. ${esc(b.branch ? `Branch: ${name}` : name)}">${ICO.cloud}<span>${esc(name)}</span>${ICO.down}</button>`;
 }
 /** What the cloud won't have, before a new session starts. */
 function branchNote(r, b) {
   const esc = ctx.esc, card = b.info?.card;
   if (b.run) return '';
   if (b.error && !b.info) return `<p class="ch-local bad">${esc(b.error)}</p>`;
-  if (b.fork) return `<p class="ch-local bad">The pull request’s branch <code>${esc(b.fork)}</code> isn’t in ${esc(b.info.repo)} on GitHub, so it may come from a fork. Pick another branch, or an agent that runs on this computer.</p>`;
+  if (b.trouble) return `<p class="ch-local bad">${esc(b.trouble)} Pick a branch, or an agent that runs on this computer.</p>`;
   if (!card || (!card.ahead && !card.dirty)) return '';
   const to = pushTarget(r, b), n = card.ahead === 1 ? '1 commit' : `${card.ahead} commits`;
   return `<p class="ch-local">${card.ahead ? `${n} on this computer ${card.ahead === 1 ? 'isn’t' : 'aren’t'} on GitHub, so the cloud won’t have ${card.ahead === 1 ? 'it' : 'them'}. ${b.pushing ? 'Pushing…' : btn('push', `Push to ${esc(to)}`, { cls: 'link' })}` : ''}${card.dirty ? ` Changes that aren’t committed stay on this computer.` : ''}</p>`;

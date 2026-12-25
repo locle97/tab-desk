@@ -1420,12 +1420,13 @@ body.panel .b-dhead { padding: 10px 8px 4px 14px; } body.panel .b-views { paddin
 .ch-who:hover, .ch-mode:hover, .ch-model:hover, .ch-branch:hover { background: color-mix(in srgb, var(--ink) 11%, var(--surface)); }
 .ch-mode { flex: none; }
 .ch-model { max-width: 170px; }
-.ch-branch { max-width: 220px; } .ch-branch > svg { flex: none; }
-.ch-menu.branches input { width: 100%; margin-bottom: 6px; } .ch-menu.branches button { align-items: center; }
+.ch-from { display: flex; align-items: center; gap: 8px; margin: 0 2px 8px; font-size: 12.5px; color: var(--muted); } .ch-from > span { flex: none; }
+.ch-branch { min-height: 28px; color: var(--ink); } .ch-branch > svg { flex: none; }
+.ch-menu.branches input { width: 100%; margin-bottom: 6px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; } .ch-menu.branches button { align-items: center; }
 .ch-menu.branches button > span { flex: 1; min-width: 0; } .ch-menu.branches b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .ch-menu.branches i { flex: none; } .ch-menu.branches p { border: 0; margin: 0; }
 .ch-local { margin: 0 2px 8px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; } .ch-local.bad { color: var(--danger); } .ch-local .link { font-size: inherit; }
-.ch-box.cloud > b { display: flex; align-items: center; gap: 7px; } .ch-box.cloud p { margin: 0; } .ch-box.cloud p.bad { color: var(--danger); } .ch-box.cloud .ch-acts { margin-top: 9px; }
+.ch-box.cloud > b { display: flex; align-items: center; gap: 7px; } .ch-box.cloud p { margin: 0; } .ch-box.cloud a.btn { color: var(--ink); text-decoration: none; } .ch-box.cloud p.bad { color: var(--danger); } .ch-box.cloud .ch-acts { margin-top: 9px; }
 .ch-mode .short { display: none; }
 .ch-field { container-type: inline-size; }
 @container (max-width: 400px) { .ch-who span:not(.wk-av), .ch-who > svg, .ch-mode .long { display: none; } .ch-mode .short { display: inline; } .ch-model { max-width: 110px; } }

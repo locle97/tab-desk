@@ -160,6 +160,7 @@ npm run smoke   # loads the extension in Chromium via Playwright and drives the 
 npm run smoke:pr  # PR and Actions badges on the board, the cards and the side panel, with stored gh answers
 npm run smoke:work  # several cards at work: the team line, @mentions, taking turns in a folder, the agent guide and memory, with a fake `claude`
 npm run smoke:chat  # a card's chat end to end: live steps, messages meanwhile, formatted answers, Fix it, @ another agent, with a fake `claude`
+npm run smoke:cloud   # agents in the cloud: the setting, the branch and picking another, follow-ups, pushing first, with a fake `claude`
 npm run smoke:agents  # agents end to end: Settings › Agents, Delegate, a run's steps, Needs you, Reply, in a real git repo, with the real helper and a fake `claude`
 ```
 
