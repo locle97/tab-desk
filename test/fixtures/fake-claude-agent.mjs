@@ -5,8 +5,10 @@
 // to $FAKE_CLAUDE_LOG. The prompt picks what happens: "ask" ends with a NEEDS YOU question, "sleep" waits
 // a long time (to be stopped), "why" answers with Markdown, "slow" takes a few more steps, "jira" asks whether it may search Jira and run a command,
 // "wrap up" writes to the card's context, "Save … to the card’s context" answers with a note, "pick up" opens the notes it was given,
+// --worktree makes and enters a git worktree like the real one, and a resumed session goes back into its own; $FAKE_CLAUDE_NO_TREE makes it fail.
 // "fail" ends with an error result, "crash" exits without a result.
-import { writeFileSync, appendFileSync, readFileSync } from 'node:fs';
+import { writeFileSync, appendFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -15,6 +17,24 @@ if (args[0] === '--version') { console.log('9.9.9 (Claude Code)'); process.exit(
 if (!args.includes('-p')) process.exit(0);
 if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ args, cwd: process.cwd() }) + '\n');
 const sid = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];
+const wantsTree = args.includes('--worktree') ? args[args.indexOf('--worktree') + 1] : '';
+const git = (...a) => execFileSync('git', a, { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+if (wantsTree) {
+  if (process.env.FAKE_CLAUDE_NO_TREE && existsSync(process.env.FAKE_CLAUDE_NO_TREE)) { console.error('Error creating worktree: fatal: unable to checkout working tree'); process.exit(1); }
+  const top = git('worktree', 'list', '--porcelain').split('\n')[0].slice('worktree '.length), pr = /^#(\d+)$/.exec(wantsTree)?.[1], name = pr ? `pr-${pr}` : wantsTree;
+  const at = join(top, '.claude', 'worktrees', name);
+  if (!existsSync(at)) {
+    if (pr) git('fetch', '-q', 'origin', `pull/${pr}/head`);
+    git('worktree', 'add', '-q', '--lock', '--reason', `claude session ${name} (pid ${process.pid} start 1)`, '-B', `worktree-${name}`, at, pr ? 'FETCH_HEAD' : 'origin/main');
+  }
+  mkdirSync(join(top, '.git', 'fake-sessions'), { recursive: true });
+  writeFileSync(join(top, '.git', 'fake-sessions', sid), at);
+  process.chdir(at);
+} else if (args.includes('--resume')) {
+  let at = '';
+  try { at = readFileSync(join(git('worktree', 'list', '--porcelain').split('\n')[0].slice('worktree '.length), '.git', 'fake-sessions', sid), 'utf8'); } catch {}
+  if (at && existsSync(at)) process.chdir(at);
+}
 const MARKDOWN = `## The second discount uses the wrong price
 
 The check fails because of a **real bug**, not a flaky test. The second code is taken from the *first* price instead of the discounted one, in \`cart/discounts.js\`.

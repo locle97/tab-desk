@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
+import { readdirSync, mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync, mkdirSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   permissionArgs, askOf, ruleText, cleanRules, agentAnswer, agentArgs, stepOfTool, foldEvent, settle, needsYouOf, agentState, repoOfRemote, expandFolder, whereText,
-  agentStart, agentStatus, agentReply, agentSay, agentStop, agentRemove, agentFolder, handle,
+  agentStart, agentStatus, agentReply, agentSay, agentStop, agentRemove, agentFolder, treeRemove, handle,
 } from '../native-host/tab-desk-claude-host.mjs';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude-agent.mjs');
@@ -340,4 +340,121 @@ test('foldEvent: how much of its context an agent has used, and what each answer
   s = foldEvent({ ...s, costBefore: 0.06 }, { type: 'result', result: 'More', num_turns: 1, total_cost_usd: 0.1, session_id: 'S' });
   assert.ok(Math.abs(s.answers.at(-1).cost - 0.04) < 1e-9, 'a later answer costs what it added');
   assert.equal(s.window, 1000000);
+});
+
+/* ---------- worktrees ---------- */
+
+const gitIn = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe' }).toString().trim();
+function treeSetup() {
+  const { root, repo: made } = makeRepo(), repo = realpathSync(made);
+  process.env.TABDESK_AGENTS_DIR = join(root, 'agents');
+  process.env.TABDESK_CLAUDE = fakeClaude();
+  process.env.FAKE_CLAUDE_LOG = join(root, 'claude.log');
+  gitIn(repo, 'push', '-q', 'origin', 'main');
+  gitIn(repo, 'fetch', '-q', 'origin');
+  return { root, repo, at: n => join(repo, '.claude', 'worktrees', n), log: () => readFileSync(process.env.FAKE_CLAUDE_LOG, 'utf8').trim().split('\n').map(l => JSON.parse(l)) };
+}
+const over = s => !['starting', 'running'].includes(s.status);
+
+test('a run in a worktree: Claude Code makes it, the reply goes back into it, and the person’s folder stays as it was', async () => {
+  const { root, repo, at, log } = treeSetup();
+  mkdirSync(join(repo, 'pkg')); writeFileSync(join(repo, 'pkg', 'x'), 'x');
+  const before = gitIn(repo, 'status', '--porcelain');
+  const r = await agentStart({ id: 'tree0001', folder: join(repo, 'pkg'), level: 'edit', system: 'S', task: 'look', tree: { name: 'fix-cart-ab12c', pr: null } });
+  assert.equal(r.ok, true, r.message);
+  assert.deepEqual([r.run.tree, r.run.cwd], ['fix-cart-ab12c', at('fix-cart-ab12c')], 'known at once');
+  const st = await until('tree0001', over);
+  assert.equal(st.status, 'done', st.error);
+  assert.deepEqual(st.files, ['notes.txt'], 'files are named from the worktree');
+  assert.ok(existsSync(join(at('fix-cart-ab12c'), 'notes.txt')) && !existsSync(join(repo, 'pkg', 'notes.txt')));
+  assert.equal(gitIn(repo, 'status', '--porcelain'), before, 'the worktree doesn’t show in git status');
+  const sys = readFileSync(join(root, 'agents', 'tree0001', 'system.txt'), 'utf8');
+  assert.match(sys, /branch worktree-fix-cart-ab12c[\s\S]*about the folder pkg[\s\S]*Commit your work/);
+  assert.doesNotMatch(sys, /right in the person's own folder/);
+  assert.equal((await agentReply('tree0001', 'more')).ok, true);
+  assert.equal((await until('tree0001', over)).cwd, at('fix-cart-ab12c'));
+  const [first, second] = log();
+  assert.equal(first.args[first.args.indexOf('--worktree') + 1], 'fix-cart-ab12c');
+  assert.ok(!second.args.includes('--worktree') && second.args.includes('--resume'));
+  assert.equal(readFileSync(join(repo, '.git', 'info', 'exclude'), 'utf8').match(/\.claude\/worktrees\//g).length, 1, 'said once');
+});
+
+test('two agents that start in one new worktree at the same moment share it', async () => {
+  const { at } = treeSetup();
+  const tree = { name: 'both-1', pr: null };
+  const repo = dirname(dirname(dirname(at('x'))));
+  const rs = await Promise.all(['same0001', 'same0002'].map(id => agentStart({ id, folder: repo, level: 'read', system: '', task: 'look', tree })));
+  assert.ok(rs.every(r => r.ok && r.run.tree === 'both-1'));
+  for (const id of ['same0001', 'same0002']) { const st = await until(id, over); assert.equal(st.status, 'done', st.error); assert.equal(st.cwd, at('both-1')); }
+});
+
+test('removing a worktree: never with uncommitted work or a session in it; its branch stays and its name isn’t used again', async () => {
+  const { repo, at } = treeSetup();
+  const start = id => agentStart({ id, folder: repo, level: 'edit', system: '', task: 'look', tree: { name: 'gone-1', pr: null } });
+  await start('rem00001'); await until('rem00001', over);
+  const no = await treeRemove(repo, 'gone-1');
+  assert.equal(no.ok, false); assert.match(no.message, /uncommitted changes/);
+  gitIn(at('gone-1'), 'add', '.'); gitIn(at('gone-1'), 'commit', '-qm', 'work');
+  const work = gitIn(at('gone-1'), 'rev-parse', 'HEAD');
+  // A folder Claude Code linked from the main checkout isn't work.
+  mkdirSync(join(repo, 'node_modules')); symlinkSync(join(repo, 'node_modules'), join(at('gone-1'), 'node_modules'));
+  gitIn(repo, 'worktree', 'unlock', at('gone-1')); gitIn(repo, 'worktree', 'lock', '--reason', `claude session gone-1 (pid ${process.pid} start 1)`, at('gone-1'));
+  assert.equal((await treeRemove(repo, 'gone-1')).code, 'busy', 'a session is using it');
+  gitIn(repo, 'worktree', 'unlock', at('gone-1')); gitIn(repo, 'worktree', 'lock', '--reason', 'mine', at('gone-1'));
+  assert.match((await treeRemove(repo, 'gone-1')).message, /locked \(mine\)/);
+  gitIn(repo, 'worktree', 'unlock', at('gone-1'));
+  assert.deepEqual(await treeRemove(repo, 'gone-1'), { ok: true, branch: 'worktree-gone-1' });
+  assert.ok(!existsSync(at('gone-1')) && existsSync(join(repo, 'node_modules')));
+  assert.equal(gitIn(repo, 'rev-parse', 'worktree-gone-1'), work);
+  assert.equal((await agentSay('rem00001', { text: 'more' })).code, 'gone', 'not on in the person’s folder');
+  const again = await start('rem00002');
+  assert.equal(again.run.tree, 'gone-1-2');
+  await until('rem00002', over);
+  assert.equal(gitIn(repo, 'rev-parse', 'worktree-gone-1'), work, 'the work is still on its branch');
+  assert.equal((await treeRemove(repo, '../x')).ok, false);
+  // Commits on no branch would be lost.
+  rmSync(join(at('gone-1-2'), 'notes.txt'));
+  gitIn(at('gone-1-2'), 'checkout', '-q', '--detach'); gitIn(at('gone-1-2'), 'commit', '-q', '--allow-empty', '-m', 'loose');
+  assert.match((await treeRemove(repo, 'gone-1-2')).message, /on no branch/);
+});
+
+test('a pull request’s worktree starts from it, only in its own repo; a folder without git is used as it is', async () => {
+  const { root, repo, at } = treeSetup();
+  // An origin whose address reads as GitHub's, on this computer.
+  const hub = join(root, 'github.com', 'acme', 'app.git');
+  gitIn(repo, 'clone', '-q', '--bare', gitIn(repo, 'remote', 'get-url', 'origin'), hub); gitIn(repo, 'remote', 'set-url', 'origin', hub);
+  gitIn(repo, 'push', '-q', 'origin', 'origin/fix/retry:refs/pull/12/head');
+  const start = (id, name, pr, folder = repo) => agentStart({ id, folder, level: 'push', branch: 'fix/retry', system: '', task: 'look', tree: { name, pr } });
+  const other = await start('pull0000', 'card-0', { repo: 'acme/web', number: 12 });
+  assert.equal(other.run.tree, 'card-0', 'a pull request of another repo');
+  await until('pull0000', over);
+  assert.match(readFileSync(join(root, 'agents', 'pull0000', 'system.txt'), 'utf8'), /git checkout -b worktree-card-0-pr origin\/fix\/retry/);
+  const mine = await start('pull0001', 'card-1', { repo: 'Acme/app', number: 12 });
+  assert.equal(mine.run.tree, 'pr-12');
+  assert.equal((await until('pull0001', over)).status, 'done');
+  assert.ok(existsSync(join(at('pr-12'), 'b.txt')), 'the pull request’s files');
+  // Another card on the same pull request gets a worktree of its own; the card's next agent the same one, as it is.
+  assert.equal((await start('pull0003', 'card-3', { repo: 'acme/app', number: 12 })).run.tree, 'card-3');
+  assert.equal((await start('pull0004', 'pr-12', null)).run.tree, 'pr-12');
+  await until('pull0003', over); await until('pull0004', over);
+  assert.equal(JSON.parse(readFileSync(join(root, 'agents', 'pull0004', 'settings.json'), 'utf8')).worktree.baseRef, 'head');
+  assert.match(readFileSync(join(root, 'agents', 'pull0001', 'system.txt'), 'utf8'), /git merge --ff-only origin\/fix\/retry[\s\S]*HEAD:fix\/retry/);
+  const plain = mkdtempSync(join(tmpdir(), 'tabdesk-plain-'));
+  const p = await start('pull0002', 'card-2', null, plain);
+  assert.deepEqual([p.run.tree, p.run.cwd], ['', plain]);
+  await until('pull0002', over);
+  assert.ok(existsSync(join(plain, 'notes.txt')));
+});
+
+test('a worktree that can’t be made fails the run with the reason, and never falls back to the folder', async () => {
+  const { root, repo } = treeSetup();
+  process.env.FAKE_CLAUDE_NO_TREE = join(root, 'claude.log');
+  try {
+    assert.equal((await agentStart({ id: 'nope0001', folder: repo, level: 'edit', system: '', task: 'look', tree: { name: 'nope-1', pr: null } })).ok, true);
+    const st = await until('nope0001', over);
+    assert.deepEqual([st.status, st.treeFailed], ['failed', true]);
+    assert.match(st.error, /Error creating worktree: fatal: unable to checkout/);
+    assert.ok(!existsSync(join(repo, 'notes.txt')));
+    assert.equal((await agentSay('nope0001', { text: 'again' })).code, 'gone');
+  } finally { delete process.env.FAKE_CLAUDE_NO_TREE; }
 });

@@ -2,13 +2,13 @@
 // › Delegate this tab to › one of your agents. No task to write: the agent gets the tab's address and
 // title (and, on a GitHub pull request or Actions run, its repo and branch) and does its own job on it;
 // a starter agent on a page it fits does its preset (lib/quick-delegate.js), e.g. PR babysitter babysits
-// the PR. It works right in the folder you last used for that repo (or the agent's own folder). With no
+// the PR. It works in the card's worktree, made from the folder you last used for that repo (or the agent's own folder). With no
 // folder known yet, the Delegate sheet opens with that agent picked instead.
 
 import * as AI from './ai.js';
-import { startRun, loadAgents, loadFolders, listRuns } from './agent-runs.js';
+import { loadAgents, loadFolders, listRuns } from './agent-runs.js';
 import { LIVE, MAX_RUNNING } from './agents.js';
-import { itemFor } from './work-run.js';
+import { itemFor, startOnCard } from './work-run.js';
 import { say } from './chat-run.js';
 import { pageOf, itemOf, tabItem, taskForTab, groupTitleFor } from './quick-delegate.js';
 import { prKey, summarizePr } from './pr.js';
@@ -21,8 +21,8 @@ const MAIN = /^(main|master)$/;
 async function detailsOf(page) {
   if (page.kind === 'pr') {
     const cached = (await chrome.storage.local.get('prBadges').catch(() => ({}))).prBadges?.[prKey(page.repo, page.number)]?.data;
-    if (cached?.head) return { head: cached.head, base: cached.base || '', title: cached.title || '' };
-    try { const d = summarizePr(await AI.readPrBadge(page.repo, page.number)); return { head: d?.head || '', base: d?.base || '', title: d?.title || '' }; } catch { return {}; }
+    if (cached?.head) return { head: cached.head, base: cached.base || '', title: cached.title || '', state: cached.state || '' };
+    try { const d = summarizePr(await AI.readPrBadge(page.repo, page.number)); return { head: d?.head || '', base: d?.base || '', title: d?.title || '', state: d?.state || '' }; } catch { return {}; }
   }
   try { const d = summarizeRun(await AI.readRunBadge({ kind: 'run', repo: page.repo, run: page.run })); return { branch: d?.branch || '', title: d?.name || '' }; } catch { return {}; }
 }
@@ -67,8 +67,8 @@ export async function delegateTabTo(tab, agentId) {
     return { queued: agent.name, group: g, folder, branch };
   }
   const item = await itemFor({ id: g.id, name: g.name });
-  const run = await startRun({
-    agent, itemId: item.id, group: g.name, groupId: g.id, task, items: [page ? itemOf(page, details) : tabItem({ url, title: tab.title })], folder,
+  const run = await startOnCard(item, {
+    pr: page?.kind === 'pr' ? { repo: page.repo, number: page.number, state: details.state } : null, agent, itemId: item.id, group: g.name, groupId: g.id, task, items: [page ? itemOf(page, details) : tabItem({ url, title: tab.title })], folder,
     branch: branch && !MAIN.test(branch) ? branch : '', repo: page?.repo || '', prUrl: page?.kind === 'pr' ? page.url : '',
   });
   return { run, group: g, folder, branch };

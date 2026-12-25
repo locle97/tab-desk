@@ -14,7 +14,7 @@
 import { LIVE, MAX_RUNNING, contextLines, isResolved } from './agents.js';
 import { factsOf, withoutFacts } from './guide.js';
 import { takeContext, contextFor, hasContext, notesOf, notesIn, saveRequest } from './context.js';
-import { runningNow, editorIn, newId } from './work.js';
+import { runningNow, editorIn, newId, placeFits, treeIn } from './work.js';
 import { plain } from './markdown.js';
 
 export const CHATS_KEY = 'cardChats';
@@ -204,8 +204,12 @@ export function findChats(list, query = '') {
 
 /** The session an agent already has in this chat, to go on with; null starts a new one. */
 export function sessionFor(chat, item, runs, agentId) {
-  return runsOfChat(chat, item, runs).reverse().find(r => r.agentId === agentId && r.sessionId && !r.worktree && (!item.folder || same(r.folder, item.folder))) || null;
+  return runsOfChat(chat, item, runs).reverse().find(r => r.agentId === agentId && r.sessionId && !r.worktree && placeFits(item, r) && (!item.folder || same(r.folder, item.folder))) || null;
 }
+/** A chat from before cards had worktrees goes on right in the folder, for every agent in it, until you say otherwise. */
+export const oldChat = (chat, item, runs) => item?.inFolder !== false && runsOfChat(chat, item, runs).some(r => r.sessionId && !r.worktree && r.tree === undefined);
+/** Where a new session of this chat works in the folder: a worktree's name, '' for the folder itself, undefined for a worktree still to be made. */
+export const newRunTree = (chat, item, runs, folder) => (oldChat(chat, item, runs) ? '' : treeIn(item, folder));
 /**
  * What a chat has cost so far (in dollars, by Claude Code's count), and how full the context of the agent you write to is:
  * { cost, now: { name, context, window, full (0 to 1; 0 while the window isn't known) }, run }. now is null until that agent has read something.
@@ -235,8 +239,10 @@ export function chatWait(msg, { chat, item, runs, agents }) {
   if (live) return modelFor(msg, agent, run) === run.model ? null : { why: 'model', text: `${agent.name} gets this after its answer, since the model changes` };
   const busy = runningNow(runs);
   if (busy.length >= MAX_RUNNING) return { why: 'full', text: `Waiting: ${MAX_RUNNING} agents are already working` };
-  const other = level !== 'read' && !msg.anyway && editorIn(busy, run?.folder || item.folder);
-  return other ? { why: 'folder', text: `Waiting for ${other.name}, which is editing in the same folder` } : null;
+  // A worktree that isn't made yet has nobody in it.
+  const folder = run?.folder || item.folder, tree = run ? run.tree || '' : newRunTree(chat, item, runs, folder);
+  const other = level !== 'read' && !msg.anyway && tree !== undefined && editorIn(busy, folder, tree);
+  return other ? { why: 'folder', text: `Waiting for ${other.name}, which is editing in the same ${tree ? 'worktree' : 'folder'}` } : null;
 }
 /** The next message to send, oldest first: { itemId, msg }, or null. chats: [[item id, chat]], earlier chats too. */
 export function nextToSend(chats, { items, runs, agents }) {
