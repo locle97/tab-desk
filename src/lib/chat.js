@@ -8,10 +8,11 @@
 //   chat: { id, since, reopened, closed, resolved (when you resolved it), cutAt, told: { [run id]: hash of the tabs it has }, heard: { [run id]: [ids of messages it was told] }, msgs: [msg] }
 //     yours:       { id, at, from: 'you', text, agentId, agentName, edit, model, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo (the task of an agent you delegated to),
 //                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote } or { note: id, title, quote } (a note of the card's context), got: { msgs, images, tabs, again, context: { now, notes: [{ id, title }] }, tokens (its whole first input, once known) } (what a new agent was given),
+//                    branch (what a cloud agent starts from, when you picked it),
 //                    save: { of (the answer's id, or ''), quote, marked } (you asked to save something to the context) }
 //     an agent's:  { id: '<run>:<n>', at, from: 'agent', runId, agentId, name, text, error, stopped, startedAt, count, steps, level, wrote (what it put in the card's context: context.js) }
 
-import { LIVE, MAX_RUNNING, contextLines, isResolved } from './agents.js';
+import { LIVE, MAX_RUNNING, contextLines, isResolved, inCloud } from './agents.js';
 import { factsOf, withoutFacts } from './guide.js';
 import { takeContext, contextFor, hasContext, notesOf, notesIn, saveRequest } from './context.js';
 import { runningNow, editorIn, newId, placeFits, treeIn } from './work.js';
@@ -112,7 +113,7 @@ export function syncChat(chat, item, runs, now = Date.now()) {
     for (const a of answersOf(run)) {
       // Already here, or from before what this chat still keeps.
       if (msgs.some(m => m.id === a.id) || (a.at || now) <= (was.cutAt || 0)) continue;
-      put({ id: a.id, at: a.at || now, from: 'agent', runId: run.id, agentId: run.agentId, name: run.name, text: a.text || '', error: a.error || '', ...(a.cost ? { cost: a.cost } : {}), stopped: run.status === 'stopped' && !!a.error, startedAt: a.startedAt || 0, count: a.count ?? a.steps?.length ?? 0, steps: a.steps || [], level: a.level || run.level || '' });
+      put({ id: a.id, at: a.at || now, from: 'agent', runId: run.id, agentId: run.agentId, name: run.name, text: a.text || '', error: a.error || '', ...(a.cost ? { cost: a.cost } : {}), ...(a.cloud && run.cloud ? { cloud: { ...run.cloud, say: a.cloud } } : {}), stopped: run.status === 'stopped' && !!a.error, startedAt: a.startedAt || 0, count: a.count ?? a.steps?.length ?? 0, steps: a.steps || [], level: a.level || run.level || '' });
     }
   }
   msgs = msgs.map(m => (m.state === 'sending' && now - (m.sendingAt || m.at) > SEND_LIMIT_MS ? { ...m, state: 'failed', error: 'It didn’t go through. Try again.' } : m));
@@ -204,8 +205,10 @@ export function findChats(list, query = '') {
 
 /* ---------- sending ---------- */
 
-/** The session an agent already has in this chat, to go on with; null starts a new one. */
-export function sessionFor(chat, item, runs, agentId) {
+/** The session an agent already has in this chat, to go on with; null starts a new one. cloud: the agent runs in the cloud; branch, model: what you picked there. */
+export function sessionFor(chat, item, runs, agentId, { cloud = false, branch = '', model = '' } = {}) {
+  // A cloud session keeps its branch and model: another one is a new session.
+  if (cloud) return runsOfChat(chat, item, runs).reverse().find(r => r.agentId === agentId && r.cloud && (!branch || r.cloud.branch === branch) && (!model || r.model === model) && (!item.folder || same(r.folder, item.folder))) || null;
   return runsOfChat(chat, item, runs).reverse().find(r => r.agentId === agentId && r.sessionId && !r.worktree && placeFits(item, r) && (!item.folder || same(r.folder, item.folder))) || null;
 }
 /** A chat from before cards had worktrees goes on right in the folder, for every agent in it, until you say otherwise. */
@@ -217,11 +220,11 @@ export const newRunTree = (chat, item, runs, folder) => (oldChat(chat, item, run
  * { cost, now: { name, context, window, full (0 to 1; 0 while the window isn't known) }, run }. now is null until that agent has read something.
  * run is that agent's session in this chat (null before its first message).
  */
-export function chatUsage(chat, item, runs, agentId) {
+export function chatUsage(chat, item, runs, agentId, where) {
   const mine = runsOfChat(chat, item, runs), kept = new Set(mine.map(r => r.id));
   // Only the newest runs are kept: the answers of the others still say what they cost.
   const cost = mine.reduce((n, r) => n + (r.costUsd || 0), 0) + (chat?.msgs || []).reduce((n, m) => n + (kept.has(m.runId) ? 0 : m.cost || 0), 0);
-  const r = sessionFor(chat, item, runs, agentId);
+  const r = sessionFor(chat, item, runs, agentId, where);
   return { cost, now: r?.context ? { name: r.name, context: r.context, window: r.window || 0, full: r.window ? Math.min(1, r.context / r.window) : 0 } : null, run: r };
 }
 /** What an agent may do for a message: only look, or what it's set up for (an agent that only reads may edit when you allow it). */
@@ -236,6 +239,8 @@ export function chatWait(msg, { chat, item, runs, agents }) {
   if (!agent) return null; // sending says what's wrong
   const mine = chat.msgs.filter(m => m.from === 'you' && m.agentId === msg.agentId && (m.state === 'queued' || m.state === 'sending'));
   if (mine[0] && mine[0].id !== msg.id) return { why: 'turn', text: 'Next in line' };
+  // The cloud has its own room, and a follow-up waits in its session.
+  if (inCloud(agent)) return null;
   const run = sessionFor(chat, item, runs, msg.agentId), live = !!run && LIVE.has(run.status), level = levelFor(msg, agent, run);
   if (live && level !== run.level) return { why: 'level', text: `${agent.name} gets this after its answer, since it changes what it may do` };
   if (live) return modelFor(msg, agent, run) === run.model ? null : { why: 'model', text: `${agent.name} gets this after its answer, since the model changes` };

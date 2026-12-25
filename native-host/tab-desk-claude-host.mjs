@@ -16,6 +16,7 @@
 //            { id, type: 'agent-status', ids }  { id, type: 'agent-reply', id, text }  { id, type: 'agent-stop', run }
 //            { id, type: 'agent-say', run, msg: { id, text, level, model, files, asks, allow } }  (a chat message: given to the agent while it works, or continues it)
 //            { id, type: 'agent-answer', run, answer: { ask, say: 'once' | 'always' | 'no', wide } }  (the person's answer to a permission question)
+//            { id, type: 'cloud-start', run: { id, folder, branch, push, pr, … } }  { id, type: 'cloud-branches', folder, tree }  { id, type: 'cloud-push', folder, tree, branch }   (see "Cloud agents")
 //            { id, type: 'agent-remove', run }  { id, type: 'agent-folder', folder }   (see "Agents" below)
 //            { id, type: 'tree-remove', folder, name }  (a card's worktree: see "Worktrees" below)
 // Responses: { id, ok: true, version, claude: { path, version }, gh: { path, version } | null }  (ping)
@@ -35,7 +36,7 @@ import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 
-export const VERSION = '1.14.0';
+export const VERSION = '1.15.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -360,6 +361,9 @@ export async function handle(msg) {
     else if (msg.type === 'agent-stop') res = agentStop(msg.run);
     else if (msg.type === 'agent-remove') res = await agentRemove(msg.run);
     else if (msg.type === 'agent-folder') res = await agentFolder(msg.folder);
+    else if (msg.type === 'cloud-start') res = await cloudStart(msg.run);
+    else if (msg.type === 'cloud-branches') res = await cloudBranches(msg.folder, msg.tree);
+    else if (msg.type === 'cloud-push') res = await cloudPush(msg.folder, msg.tree, msg.branch);
     else if (msg.type === 'tree-remove') res = await treeRemove(msg.folder, msg.name);
     else res = { ok: false, code: 'bad-request', message: `Unknown request “${String(msg.type).slice(0, 40)}”.` };
   } catch (e) {
@@ -394,7 +398,7 @@ export async function handle(msg) {
 // the same place right now. (Runs from long before may have a work/ worktree; agent-remove still removes it.)
 
 export const AGENT_LEVELS = ['read', 'edit', 'push'];
-export const AGENT_STATUSES = ['starting', 'running', 'done', 'needs_you', 'failed', 'stopped'];
+export const AGENT_STATUSES = ['starting', 'running', 'done', 'needs_you', 'failed', 'stopped', 'cloud'];
 const LIVE = new Set(['starting', 'running']);
 const RUN_ID_RE = /^[a-z0-9]{6,40}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -702,7 +706,7 @@ export async function agentFolder(folder) {
  * person picked), the pull request branch the task is about (prBranch) and the other agents working there now
  * (others: their names).
  */
-export function whereText({ cwd, prBranch = '', others = [], level, tree = '', treePath = '', sub = '' }) {
+export function whereText({ cwd, prBranch = '', others = [], level, tree = '', treePath = '', sub = '', cloudBranch = '', cloudIn = '' }) {
   const lines = ['', '# Where you work'];
   const names = (others || []).map(n => String(n).slice(0, 60)).filter(Boolean).slice(0, 5);
   if (tree) {
@@ -720,6 +724,11 @@ export function whereText({ cwd, prBranch = '', others = [], level, tree = '', t
     } else if (prBranch) lines.push(`The task is about the pull request branch ${prBranch}. If the folder isn't on it, switch to it first (git fetch origin ${prBranch} && git checkout ${prBranch}), but only when git status shows no uncommitted changes; otherwise stop and ask.`);
     if (tree) lines.push('Commit your work before you finish, and name the branch in your summary: the person gets your changes from there.');
     if (level === 'push') lines.push(prBranch ? `To update the pull request, commit on that branch and push with: git push origin HEAD:${prBranch}` : `To share your work, ${tree ? 'push your branch' : 'commit on a new branch and push it'} (git push -u origin <branch>), and say so in your summary. Don’t push to main or master.`);
+  }
+  if (cloudBranch) {
+    lines.push(`An agent in the cloud worked on this task too, and pushes its work to the branch ${cloudBranch} on GitHub. ${cloudIn === 'yes' ? 'Its latest commits are already in your worktree.'
+      : level === 'read' ? `Look at its latest work with git fetch origin ${cloudBranch} and git show origin/${cloudBranch}:<path>.`
+        : `Get its latest work first, when git status shows no changes: git fetch origin ${cloudBranch} && git merge --ff-only origin/${cloudBranch}. If that isn't possible, or the branch isn't there yet, say so in your answer.`}`);
   }
   if (names.length) lines.push(`Other agents (${names.join(', ')}) are working in this same ${tree ? 'worktree' : 'folder'} right now. Don't switch branches, and only touch the files your task needs: changes you didn't make are theirs.`);
   return lines.join('\n');
@@ -842,6 +851,183 @@ export async function treeRemove(folder, name) {
   return rm.code === 0 ? { ok: true, branch: t.branch.replace(/^refs\/heads\//, '') || branch } : treeError(`Git couldn’t remove the worktree: ${cut1(rm.err || rm.out, 300)}`);
 }
 
+/* ---------- Cloud agents ---------- */
+// A cloud agent is a Claude Code session at claude.ai/code. `claude --cloud "<prompt>"` starts it from what its folder has
+// checked out, so it runs in an empty git worktree set to the newest commit of the branch: no files are copied, and the
+// person's own checkout isn't touched. It refuses to run without a terminal, so it gets one from `script`.
+// `claude -p --cloud <session>` sends a follow-up. Neither says what the agent answers: the person reads that at claude.ai/code.
+
+const CLOUD_TIMEOUT_MS = Number(process.env.TABDESK_CLOUD_TIMEOUT_MS) || 90000;
+const CLOUD_URL_RE = /https:\/\/claude\.ai\/code\/((?:session|cse)_[A-Za-z0-9]+)/;
+const cloudError = (message, code = 'cloud') => ({ ok: false, code, message });
+const noColors = s => String(s).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>78]/g, '').replace(/\r/g, '');
+const oneBranch = b => `+refs/heads/${b}:refs/remotes/origin/${b}`;
+
+/** The branches on GitHub, newest first as far as this clone knows, and what the card's worktree has that GitHub hasn't. */
+export async function cloudBranches(folder, tree = '') {
+  const at = expandFolder(folder);
+  if (!at || !isDir(at)) return { ok: false, code: 'folder', message: `The folder ${at || folder} doesn’t exist on this computer.` };
+  const list = await treeList(at);
+  if (!list?.length) return cloudError('An agent in the cloud needs a git repository. This folder isn’t one.');
+  const top = list[0].path;
+  // As written, or as git rewrites it (url.<base>.insteadOf).
+  const [asIs, used] = [await git(['config', '--get', 'remote.origin.url'], top, 20000), await git(['remote', 'get-url', 'origin'], top, 20000)];
+  const repo = repoOfRemote(asIs.out) || repoOfRemote(used.out);
+  if (!repo) return cloudError('An agent in the cloud needs a repository on GitHub, as the remote “origin” of this folder.');
+  const ls = await git(['ls-remote', '--symref', 'origin', 'HEAD', 'refs/heads/*'], top, 40000);
+  if (ls.code !== 0) return cloudError(`Git couldn’t read the branches on GitHub: ${cut1(ls.err || ls.out, 200)}`);
+  const there = [...ls.out.matchAll(/^[0-9a-f]+\trefs\/heads\/(.+)$/gm)].map(m => m[1]).filter(BRANCH_OK), has = new Set(there);
+  const def = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(ls.out)?.[1] || (has.has('main') ? 'main' : there[0] || '');
+  const known = await git(['for-each-ref', '--sort=-committerdate', '--format=%(refname)', 'refs/remotes/origin'], top, 30000);
+  const dated = known.out.split('\n').map(l => l.replace(/^refs\/remotes\/origin\//, '')).filter(b => has.has(b));
+  // The card's worktree: which of GitHub's branches it is on, and what is only here.
+  let card = null;
+  const t = TREE_RE.test(String(tree)) && list.slice(1).find(x => resolve(x.path) === resolve(treePathOf(top, tree)));
+  if (t && isDir(t.path)) {
+    const up = await git(['rev-parse', '--abbrev-ref', '@{upstream}'], t.path, 20000), own = t.branch.replace(/^refs\/heads\//, '');
+    const ahead = await git(['rev-list', '--count', 'HEAD', '--not', '--remotes=origin'], t.path, 30000), st = await git(['status', '--porcelain'], t.path, 60000);
+    const upstream = up.code === 0 ? up.out.trim().replace(/^origin\//, '') : '';
+    card = { own, branch: [own, upstream].find(b => b && b !== def && has.has(b)) || '', ahead: ahead.code === 0 ? +ahead.out.trim() || 0 : 0, dirty: st.code === 0 && !!st.out.trim() };
+  }
+  return { ok: true, repo, def, branches: [...new Set([def, ...dated, ...there])].filter(Boolean).slice(0, 1000), card };
+}
+
+/** Push what the card's worktree has to a branch on GitHub, because the person asked. Never forced, never to the default branch. */
+export async function cloudPush(folder, tree, branch) {
+  const info = await cloudBranches(folder, tree);
+  if (!info.ok) return info;
+  if (!info.card) return cloudError('This card has no worktree to push.');
+  if (!BRANCH_OK(branch) || branch === info.def || /^(main|master)$/.test(branch)) return cloudError('Commits go to a branch of their own, not to the main one.');
+  const top = (await treeList(expandFolder(folder)))[0].path;
+  const p = await git(['push', 'origin', `HEAD:refs/heads/${branch}`], treePathOf(top, tree), 120000);
+  return p.code === 0 ? { ok: true, branch } : cloudError(`Git couldn’t push to ${branch}: ${cut1(p.err || p.out, 300)}`);
+}
+
+/** What a cloud agent may do with its work. to: the branch it pushes to; pr: that is a pull request's. */
+function cloudRules({ to, pr, base, level }) {
+  if (level === 'read') return 'Only look: read, search and run what changes nothing. Don’t commit or push. If the person wants a change, say what you would do.';
+  return [`Commit your work and push it to the branch ${to}, and to no other: git push origin HEAD:refs/heads/${to}. This replaces any other branch you were told to use. Push before you finish, since what isn’t pushed is lost.`,
+    pr ? 'That updates the pull request.' : `When there is something to review and ${to} has no pull request yet, open a draft one into ${base}.`,
+    'Never push to main or master, never force-push, and never merge.'].join('\n');
+}
+/** Where a cloud agent works, at the end of its instructions. */
+export const cloudWhere = c => `# Where you work\nYou work in the cloud, in a fresh clone of ${c.repo} that starts from the newest commit of the branch ${c.branch}. Files, programs and sign-ins of the person’s own computer aren’t here. The person reads your answers at claude.ai/code.\n${cloudRules(c)}`;
+
+/** Run a command in a terminal of its own and return what it printed. stop(text): kill it early. */
+function inTerminal(command, { cwd, env, timeout, stop }) {
+  return new Promise(done => {
+    const sh = `stty cols 500 rows 50 2>/dev/null; ${command}`;
+    const args = process.platform === 'darwin' ? ['-q', '/dev/null', '/bin/sh', '-c', sh] : ['-qec', sh, '/dev/null'];
+    // No pipe for stdin: macOS's script wants a terminal or a file there.
+    const child = spawn('script', args, { cwd, env: { ...childEnv(), TERM: 'xterm-256color', SHELL: '/bin/sh', ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    let out = '', timedOut = false, ended = false;
+    const kill = () => { killTree(child); setTimeout(() => { if (!ended) killTree(child, 'SIGKILL'); }, 3000).unref(); };
+    const timer = setTimeout(() => { timedOut = true; kill(); }, timeout);
+    const add = d => { if (out.length < 512 * 1024) out += d; if (stop(noColors(out))) kill(); };
+    child.stdout.on('data', add); child.stderr.on('data', add);
+    child.on('error', error => { ended = true; clearTimeout(timer); done({ error, out: '' }); });
+    child.on('close', code => { ended = true; clearTimeout(timer); done({ code, out: noColors(out), timedOut }); });
+  });
+}
+const TRUST_RE = /trust\s*this\s*(?:repository|folder)/i, SIGNIN_RE = /select\s*login\s*method|claude\s*auth\s*login|run\s*\/login/i;
+
+/**
+ * Start a cloud agent. run: { id, folder, branch (on GitHub, to start from), push (the branch it pushes to), pr (that is a pull request's), model, effort,
+ * level, system (its instructions), task, name }. Replies { ok, run: state }; the state's `cloud` is { id, url, repo, branch, commit, to, push ('' while it may only look), pr, base, sure }.
+ */
+export async function cloudStart(r) {
+  if (!r || typeof r !== 'object' || !RUN_ID_RE.test(String(r.id || ''))) return { ok: false, code: 'bad-request', message: 'Bad agent run.' };
+  if (WIN) return cloudError('Starting agents in the cloud works on macOS and Linux for now. In Settings › Agents, let this one run on this computer.');
+  const model = String(r.model || 'sonnet').trim(), task = String(r.task || '').trim(), effort = EFFORTS.includes(r.effort) ? r.effort : DEFAULT_EFFORT, level = AGENT_LEVELS.includes(r.level) ? r.level : 'edit';
+  if (!MODEL_RE.test(model)) return { ok: false, code: 'model', message: 'That model name isn’t valid. Try “sonnet”.' };
+  if (!task) return { ok: false, code: 'bad-request', message: 'Write a task for the agent.' };
+  if (!BRANCH_OK(r.branch) || !BRANCH_OK(r.push) || /^(main|master)$/.test(r.push)) return { ok: false, code: 'bad-request', message: 'That branch name can’t be used.' };
+  const folder = expandFolder(r.folder);
+  const claude = findClaude();
+  if (!claude) return { ok: false, ...NO_CLI };
+  const dir = runDir(r.id);
+  if (existsSync(dir)) return { ok: false, code: 'bad-request', message: 'That run already exists.' };
+  const info = await cloudBranches(folder);
+  if (!info.ok) return info;
+  if (r.push === info.def) return cloudError(`An agent can’t push to ${info.def}.`);
+  if (!info.branches.includes(r.branch)) return cloudError(`The branch ${r.branch} isn’t in ${info.repo} on GitHub. If it’s a fork’s, or was never pushed, pick another branch or an agent that runs on this computer.`);
+  const place = { repo: info.repo, branch: r.branch, to: r.push, pr: !!r.pr, base: info.def };
+  const text = [String(r.system || '').trim(), cloudWhere({ ...place, level }), `# The task\n${task}`].filter(Boolean).join('\n\n');
+  if (text.length > MAX_TASK) return { ok: false, code: 'bad-request', message: 'The task and instructions are too long.' };
+
+  const top = (await treeList(folder))[0].path;
+  const f = await git(['fetch', '--no-tags', 'origin', oneBranch(r.branch)], top, 120000);
+  const c = f.code === 0 ? await git(['rev-parse', '--verify', `refs/remotes/origin/${r.branch}^{commit}`], top, 20000) : f;
+  if (c.code !== 0) return cloudError(`Git couldn’t fetch ${r.branch}: ${cut1(c.err || c.out, 300)}`);
+  const commit = c.out.trim(), at = join(dir, 'at');
+  mkdirSync(dir, { recursive: true });
+  const fail = res => { try { rmSync(dir, { recursive: true, force: true }); } catch {} return res; };
+  let res;
+  try {
+    const w = await git(['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--no-checkout', '--detach', at, commit], top, 60000);
+    if (w.code !== 0) return fail(cloudError(`Git couldn’t get ${r.branch} ready: ${cut1(w.err || w.out, 300)}`));
+    // Its files aren't there on purpose: git mustn't take them for deleted.
+    const idx = await run('/bin/sh', ['-c', 'git read-tree HEAD && git ls-files -z | git update-index -z --skip-worktree --stdin'], { cwd: at, timeout: 60000 });
+    if (idx.code !== 0) return fail(cloudError(`Git couldn’t get ${r.branch} ready: ${cut1(idx.err, 300)}`));
+    writeFileSync(join(dir, 'prompt.txt'), text, 'utf8');
+    res = await inTerminal('exec "$TABDESK_BIN" --model "$TABDESK_MODEL" --effort "$TABDESK_EFFORT" --name "$TABDESK_NAME" --cloud "$(cat "$TABDESK_PROMPT")"', {
+      cwd: at, timeout: CLOUD_TIMEOUT_MS, stop: t => !CLOUD_URL_RE.test(t) && (TRUST_RE.test(t) || SIGNIN_RE.test(t)),
+      env: { TABDESK_BIN: claude, TABDESK_MODEL: model, TABDESK_EFFORT: effort, TABDESK_NAME: cut1(`${r.name || 'Agent'} · ${r.group || info.repo}`, 80), TABDESK_PROMPT: join(dir, 'prompt.txt'), CCR_FORCE_BUNDLE: '' },
+    });
+  } finally { await git(['worktree', 'remove', '--force', at], top, 60000); }
+  const url = CLOUD_URL_RE.exec(res.out);
+  if (!url) {
+    if (res.error) return fail(cloudError(res.error.code === 'ENOENT' ? 'Starting in the cloud needs the `script` command, which this computer doesn’t have.' : `Claude Code didn’t start: ${res.error.message}`));
+    if (TRUST_RE.test(res.out)) return fail(cloudError(`Claude Code asks once whether you trust this repository. Run \`claude\` in ${top} in a terminal, say yes, then try again.`));
+    if (SIGNIN_RE.test(res.out)) return fail({ ok: false, ...classify('not logged in') });
+    if (res.timedOut) return fail(cloudError('Claude Code didn’t say whether the cloud session started. Look at claude.ai/code before you try again, so it doesn’t run twice.'));
+    const why = /^.*?Error: (.+)$/m.exec(res.out)?.[1] || res.out;
+    return fail(/\b401\b|not logged in|sign in/i.test(why) ? { ok: false, ...classify('not logged in') } : cloudError(`Claude Code couldn’t start the cloud session: ${cut1(why, 300)}`));
+  }
+  // Claude Code names the commit it starts from. When it doesn't, say so instead of claiming the branch.
+  const cloud = { ...place, id: url[1], url: url[0], commit, push: level === 'read' ? '' : r.push, sure: res.out.includes(commit.slice(0, 12)) };
+  const rec = { id: r.id, folder, cwd: folder, model, effort, level, name: String(r.name || 'Agent').slice(0, 60), sessionId: '', createdAt: Date.now(), cloud };
+  writeJson(join(dir, 'run.json'), rec);
+  const now = Date.now();
+  const st = agentState(rec, { model, status: 'cloud', cloud, endedAt: now, answered: 1, answers: [{ n: 1, at: now, startedAt: now, cloud: 'started', count: 0, steps: [], level,
+    text: `Started in the cloud from the branch \`${cloud.branch}\`${cloud.push ? `, pushes to \`${cloud.push}\`` : ''}: ${cloud.url}` }] });
+  writeJson(join(dir, 'state.json'), st);
+  return { ok: true, run: st };
+}
+
+/** Send a follow-up to a cloud agent's session. level: what it may do from now on; it's told when that changes. */
+async function cloudSay(dir, rec, st, said, level) {
+  const turned = (level === 'read') !== (rec.level === 'read');
+  const text = turned ? `${said}\n\n(What you may do changed. From now on:\n${cloudRules({ ...rec.cloud, level })})` : said;
+  const claude = findClaude();
+  if (!claude) return { ok: false, ...NO_CLI };
+  const r = await run(claude, ['-p', '--cloud', rec.cloud.id, '--output-format', 'json'], { input: text, timeout: 60000, cwd: workDir() });
+  let j = null;
+  try { j = JSON.parse(r.out.trim().split('\n').at(-1)); } catch {}
+  if (!j?.ok) {
+    const why = String(j?.error || r.err || r.out || r.error?.message || (r.timedOut ? 'it took too long' : ''));
+    if (/archived|not found/i.test(why)) return { ok: false, code: 'gone', message: 'Its cloud session is archived or gone.' };
+    return /not logged in|sign in|\b401\b/i.test(why) ? { ok: false, ...classify('not logged in') } : cloudError(`The message didn’t reach the cloud session: ${cut1(why, 300)}`);
+  }
+  const cloud = { ...rec.cloud, push: level === 'read' ? '' : rec.cloud.to };
+  if (level !== rec.level) writeJson(join(dir, 'run.json'), { ...rec, level, cloud });
+  const now = Date.now(), n = (st.answered || 0) + 1;
+  const out = { ...st, level, cloud, updatedAt: now, endedAt: now, answered: n, answers: [...(st.answers || []), { n, at: now, startedAt: now, cloud: 'sent', count: 0, steps: [], level, text: `Got the message in the cloud: ${rec.cloud.url}` }].slice(-MAX_ANSWERS) };
+  writeJson(join(dir, 'state.json'), out);
+  return { ok: true, run: out };
+}
+
+/** Bring what a cloud agent pushed into the card's worktree before a local agent goes on there. Only when nothing there is in the way. Returns 'yes' when it's in. */
+async function cloudWorkIn({ cloudBranch, tree, treePath }) {
+  if (!cloudBranch || !tree || !isDir(treePath)) return '';
+  if ((await git(['fetch', '--no-tags', 'origin', oneBranch(cloudBranch)], treePath, 60000)).code !== 0) return '';
+  const ref = `refs/remotes/origin/${cloudBranch}`;
+  if ((await git(['merge-base', '--is-ancestor', ref, 'HEAD'], treePath, 20000)).code === 0) return 'yes';
+  const st = await git(['status', '--porcelain'], treePath, 60000);
+  if (st.code !== 0 || st.out.trim()) return '';
+  return (await git(['merge', '--ff-only', ref], treePath, 60000)).code === 0 ? 'yes' : '';
+}
+
 const BRANCH_OK = b => typeof b === 'string' && /^[A-Za-z0-9_./-]{1,200}$/.test(b) && !b.includes('..') && !b.startsWith('-') && !b.endsWith('.lock');
 
 /** Spawn the runner for run `dir`, detached from Chrome and from this helper. Returns its pid. */
@@ -925,7 +1111,8 @@ export async function agentStart(r) {
   const minutes = Math.min(24 * 60, Math.max(1, Math.round(+r.minutes || 60)));
   const usd = Math.min(1000, Math.max(0, +r.usd || 0));
   const effort = EFFORTS.includes(r.effort) ? r.effort : DEFAULT_EFFORT;
-  const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now(), system: String(r.system || ''), others, asks: !!r.asks, allow: cleanRules(r.allow), ...plan };
+  const rec = { id: r.id, folder, cwd, prBranch, model, effort, level, minutes, usd, name: String(r.name || 'Agent').slice(0, 60), sessionId, createdAt: Date.now(), system: String(r.system || ''), others, asks: !!r.asks, allow: cleanRules(r.allow), ...plan, cloudBranch: BRANCH_OK(r.cloudBranch) ? r.cloudBranch : '' };
+  rec.cloudIn = await cloudWorkIn(rec);
   writeRun(dir, rec);
   const first = saveFiles(dir, task, r.files);
   writeFileSync(join(dir, 'prompt.txt'), first.text, 'utf8');
@@ -960,6 +1147,7 @@ export async function agentSay(id, msg) {
   if (!st) return { ok: false, code: 'gone', message: 'The helper no longer has this run.' };
   const dir = runDir(id);
   const rec = readJson(join(dir, 'run.json'));
+  if (rec?.cloud) return cloudSay(dir, rec, st, t, AGENT_LEVELS.includes(msg.level) ? msg.level : rec.level);
   if (!rec || !UUID_RE.test(String(st.sessionId || rec.sessionId))) return { ok: false, code: 'gone', message: 'This run can’t be continued.' };
   if (!isDir(rec.cwd)) return { ok: false, code: 'folder', message: `Its folder ${rec.cwd} is gone, so it can’t continue.` };
   // Without its worktree Claude Code would go on in the person's own folder.
@@ -980,7 +1168,8 @@ export async function agentSay(id, msg) {
   try { if (Date.now() - statSync(lock).mtimeMs > 10000) rmSync(lock, { recursive: true, force: true }); } catch {}
   try { mkdirSync(lock); } catch { return { ok: true, run: st, joined: true }; }
   try { rmSync(join(dir, 'stop'), { force: true }); } catch {}
-  writeRun(dir, { ...rec, level, model, asks: msg.asks === undefined ? !!rec.asks : !!msg.asks, allow: msg.allow ? cleanRules(msg.allow) : rec.allow, others: Array.isArray(msg.others) ? msg.others.map(String) : rec.others });
+  const cloudBranch = BRANCH_OK(msg.cloudBranch) ? msg.cloudBranch : '', cloudIn = await cloudWorkIn({ ...rec, cloudBranch });
+  writeRun(dir, { ...rec, cloudBranch, cloudIn, level, model, asks: msg.asks === undefined ? !!rec.asks : !!msg.asks, allow: msg.allow ? cleanRules(msg.allow) : rec.allow, others: Array.isArray(msg.others) ? msg.others.map(String) : rec.others });
   const now = Date.now();
   const next = { ...st, status: 'starting', now: '', error: '', question: '', final: undefined, asks: [], level, endedAt: 0, updatedAt: now, turnAt: now, costBefore: st.costUsd || 0, turnsBefore: st.turns || 0,
     steps: [...(st.steps || []), { at: now, kind: 'you', text: cut1(t, 200) }].slice(-MAX_STEPS) };

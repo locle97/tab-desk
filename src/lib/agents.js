@@ -41,6 +41,9 @@ export const LEVELS = {
   edit: { label: 'Edit and run', sub: 'Also edit files and run any command (tests, builds), and commit. It can’t push.' },
   push: { label: 'Edit, run, commit and push', sub: 'Everything above, plus git push to a branch. Never to main or master, never with --force, never merges.' },
 };
+/** Where an agent's sessions run. In the cloud it's a session at claude.ai/code, from a branch on GitHub. */
+export const PLACES = { local: 'This computer', cloud: 'The cloud (claude.ai/code)' };
+export const inCloud = a => a?.where === 'cloud';
 export const LEVEL_SHORT = { read: 'read only', edit: 'edit and run, no push', push: 'edit, run, commit and push' };
 export const MINUTES = [15, 30, 45, 60, 120, 240];
 
@@ -76,6 +79,7 @@ export function cleanAgent(a, i = 0) {
     model: MODEL_RE.test(model) ? model : 'sonnet',
     effort: CLAUDE_EFFORTS.includes(a?.effort) ? a.effort : '',
     folder: str(a?.folder, 500),
+    where: inCloud(a) ? 'cloud' : 'local',
     level: LEVELS[a?.level] ? a.level : 'edit',
     minutes: Math.round(num(a?.minutes, 1, 24 * 60, 45)),
     usd: Math.round(num(a?.usd, 0, 1000, 3) * 100) / 100,
@@ -137,7 +141,7 @@ export const newRunId = (now = Date.now()) => `${now.toString(36)}${Math.random(
 /** The fields of a helper state kept on a run in storage (steps capped, so storage stays small). */
 export function mergeState(run, st) {
   if (!st) return run;
-  const pick = ['status', 'sessionId', 'cwd', 'tree', 'treeFailed', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'context', 'firstInput', 'window', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
+  const pick = ['status', 'sessionId', 'cwd', 'tree', 'treeFailed', 'cloud', 'worktree', 'branch', 'now', 'files', 'result', 'question', 'error', 'costUsd', 'context', 'firstInput', 'window', 'turns', 'denied', 'startedAt', 'endedAt', 'updatedAt', 'note', 'level', 'answers', 'answered', 'taken'];
   const out = { ...run };
   for (const k of pick) if (st[k] !== undefined) out[k] = st[k];
   out.asks = st.asks || [];
@@ -153,7 +157,7 @@ export function trimRuns(list) {
   return out;
 }
 
-const RANK = { needs_you: 0, starting: 1, running: 1, failed: 2, done: 3, stopped: 4 };
+const RANK = { needs_you: 0, starting: 1, running: 1, cloud: 1.5, failed: 2, done: 3, stopped: 4 };
 const rank = r => (askOf(r) ? 0 : RANK[r.status] ?? 5);
 /** You resolved it, and it hasn't worked since: its card says nothing about it any more. Going on with it brings it back by itself. */
 export const isResolved = r => !!r.resolvedAt && !LIVE.has(r.status) && (r.endedAt || 0) <= r.resolvedAt;
@@ -178,7 +182,7 @@ export function groupChipShort(list) {
   const head = list[0];
   if (askOf(head)) return 'Needs your OK';
   if (LIVE.has(head.status)) return working > 1 ? `${working} agents working` : doingOf(head);
-  return { needs_you: 'Needs you', done: head.talk ? 'Answered' : 'Done', failed: 'Failed', limit: 'Hit its limit', stopped: 'Stopped' }[head.status] || STATUS_LABEL[head.status] || '';
+  return { needs_you: 'Needs you', done: head.talk ? 'Answered' : 'Done', cloud: 'In the cloud', failed: 'Failed', limit: 'Hit its limit', stopped: 'Stopped' }[head.status] || STATUS_LABEL[head.status] || '';
 }
 
 /** The working runs (of any task) in this folder now, or in this worktree of it (tree: its name). Agents share one checkout there, so the sheet says so and each is told. */
@@ -191,12 +195,13 @@ export function folderBusy(runs, folder, tree = '') {
 
 /** A command to take the session over in a terminal. */
 export function terminalCommand(run, os = 'mac') {
+  if (run?.cloud) return os === 'win' ? `cd /d "${run.folder}" && claude --teleport ${run.cloud.id}` : `cd '${String(run.folder).replace(/'/g, `'\\''`)}' && claude --teleport ${run.cloud.id}`;
   if (!run?.sessionId || !run?.cwd) return '';
   if (os === 'win') return `cd /d "${run.cwd}" && claude --resume ${run.sessionId}`;
   return `cd '${String(run.cwd).replace(/'/g, `'\\''`)}' && claude --resume ${run.sessionId}`;
 }
 
-export const STATUS_LABEL = { starting: 'Starting', running: 'Working', done: 'Done', needs_you: 'Needs you', failed: 'Failed', stopped: 'Stopped' };
+export const STATUS_LABEL = { starting: 'Starting', running: 'Working', done: 'Done', needs_you: 'Needs you', failed: 'Failed', stopped: 'Stopped', cloud: 'In the cloud' };
 
 const mins = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 export const money = v => (v > 0 ? (v < 0.01 ? '<$0.01' : `$${v.toFixed(2)}`) : '');
@@ -209,8 +214,8 @@ export function runMeta(run, now = Date.now()) {
   const cost = money(run.costUsd);
   if (LIVE.has(run.status)) return [run.status === 'starting' ? 'Starting' : `Working for ${mins(now - (run.created ?? run.startedAt ?? now))}`, cost && `${cost} so far`].filter(Boolean).join(' · ');
   const ago = run.endedAt ? `${mins(now - run.endedAt)} ago` : '';
-  const took = run.endedAt ? mins(run.endedAt - (run.created ?? run.startedAt ?? run.endedAt)) : '';
-  const head = { done: 'Finished', needs_you: 'Stopped with a question', failed: 'Failed', stopped: 'Stopped' }[run.status] || 'Ended';
+  const took = run.endedAt && !run.cloud ? mins(run.endedAt - (run.created ?? run.startedAt ?? run.endedAt)) : '';
+  const head = { done: 'Finished', needs_you: 'Stopped with a question', failed: 'Failed', stopped: 'Stopped', cloud: 'Last message to the cloud' }[run.status] || 'Ended';
   return [ago ? `${head} ${ago}` : head, took, cost].filter(Boolean).join(' · ');
 }
 
@@ -284,7 +289,7 @@ export function chipText(run) {
   const n = run.name || 'Agent';
   if (askOf(run)) return `${n} needs your OK`;
   if (LIVE.has(run.status)) return `${n} · ${lower(doingOf(run))}`;
-  return { done: run.talk ? `${n} answered` : `${n} done`, needs_you: `${n} needs you`, failed: `${n} failed`, stopped: `${n} stopped` }[run.status] || n;
+  return { done: run.talk ? `${n} answered` : `${n} done`, needs_you: `${n} needs you`, failed: `${n} failed`, stopped: `${n} stopped`, cloud: `${n} in the cloud` }[run.status] || n;
 }
 
 /** What an answer that only wrote to the card's context says in a notification. */

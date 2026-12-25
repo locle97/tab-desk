@@ -11,6 +11,7 @@ import {
 import { ALLOWED_KEY, addAllowed, ruleFor, rulesOf } from './allowed.js';
 import { loadGuide, loadMemory, learnFrom } from './guide-store.js';
 import { CONTEXT_KEY, contextFor } from './context.js';
+import { cloudWork } from './work.js';
 import { explainItems, buildSystem, projectKey } from './guide.js';
 
 export const ALARM = 'agents';
@@ -67,14 +68,16 @@ export async function checkFolder(folder) { return ask({ type: 'agent-folder', f
  * itemId: the work item (work-run.js itemFor) it belongs to, so it shows in the card's chat.
  * For a chat (chat-run.js): prompt (the whole prompt; task stays the short words the card shows), level (what it may do this time), chat: true, chatId and files (images, see chatPrompt).
  * tree: { name, pr } for the card's worktree, or '' to work right in the folder (work-run.js startOnCard says which); not given, the run counts as one from before worktrees.
+ * cloud: { branch, push, pr } to start it at claude.ai/code instead, from that branch.
  * Agents already working there are named in its instructions.
  * Returns the stored run. Throws AgentError with a plain message.
  */
 export async function startRun(o) {
-  const running = (await listRuns()).filter(r => LIVE.has(r.status));
-  if (running.length >= MAX_RUNNING) throw new AgentError(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`, 'busy');
+  const all = await listRuns(), running = all.filter(r => LIVE.has(r.status));
+  if (!o.cloud && running.length >= MAX_RUNNING) throw new AgentError(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`, 'busy');
   // An older helper would work right in the folder and not say so.
-  if (o.tree) await needHelper(12);
+  if (o.cloud) await needHelper(15);
+  else if (o.tree) await needHelper(14);
   const settings = await AI.getSettings();
   const a = o.agent;
   const effort = o.effort || a.effort || settings.claudeCodeEffort || 'medium';
@@ -83,12 +86,17 @@ export async function startRun(o) {
   // A chat's prompt has the card's context already (chatPrompt). Without files, an agent on an older helper still starts.
   const context = !o.prompt && o.itemId && (await chrome.storage.local.get(CONTEXT_KEY))[CONTEXT_KEY]?.[o.itemId];
   const kept = context && await needFiles().then(() => contextFor(context), () => null);
-  const task = o.prompt || [buildTask(o.task, { group: o.group, items: explainItems(guide, o.items, o.task) }), ...(kept?.lines || [])].join('\n'), files = o.files || kept?.files;
+  const rawTask = o.prompt || [buildTask(o.task, { group: o.group, items: explainItems(guide, o.items, o.task) }), ...(kept?.lines || [])].join('\n'), rawFiles = o.files || kept?.files;
+  // A cloud session gets words only: what goes along as files is written out, as far as there's room.
+  const task = o.cloud ? inWords(rawTask, rawFiles, HELPER_ROOM - 1500 - buildSystem(a, guide, { folder: o.folder, memory: [], room: 0 }).length) : rawTask, files = o.cloud ? [] : rawFiles;
   // Memory gets what the rest leaves free, so a long guide never keeps an agent from starting.
   const system = room => buildSystem(a, guide, { folder: o.folder, memory: memory[projectKey(o.folder)] || [], room });
-  const reply = await ask({ type: 'agent-start', run: {
+  const reply = o.cloud ? await ask({ type: 'cloud-start', run: {
+    id, folder: o.folder, branch: o.cloud.branch, push: o.cloud.push, pr: !!o.cloud.pr, model: o.model || a.model, effort, level: o.level || a.level, name: a.name, group: o.group,
+    system: system(HELPER_ROOM - 1500 - system(0).length - task.length), task,
+  } }, 240000) : await ask({ type: 'agent-start', run: {
     id, folder: o.folder, model: o.model || a.model, effort, level: o.level || a.level, branch: o.branch || '', others: folderBusy(running, o.folder, o.tree?.name).map(r => r.name), ...(o.tree === undefined ? {} : { tree: o.tree }),
-    system: system(HELPER_ROOM - system(0).length - task.length), task, asks: true, allow: rulesOf(await loadAllowed()), minutes: a.minutes, usd: a.usd, name: a.name, ...(files?.length ? { files } : {}),
+    system: system(HELPER_ROOM - system(0).length - task.length), task, cloudBranch: cloudWork(all, o.itemId, o.folder), asks: true, allow: rulesOf(await loadAllowed()), minutes: a.minutes, usd: a.usd, name: a.name, ...(files?.length ? { files } : {}),
   } }, 240000);
   const rec = mergeState({
     id, agentId: a.id, name: a.name, color: a.color, level: o.level || a.level, group: o.group, groupId: o.groupId ?? null, task: String(o.task).trim(), folder: o.folder,
@@ -99,9 +107,29 @@ export async function startRun(o) {
     const f = await loadFolders();
     await chrome.storage.local.set({ [FOLDERS_KEY]: { ...f, [o.repo]: o.folder } });
   }
-  await ensureAlarm();
+  if (!o.cloud) await ensureAlarm();
   return rec;
 }
+
+/** Texts that go with a prompt as files, written into it: a cloud session can't open files here. Pictures stay out. */
+export function inWords(text, files = [], room = Infinity) {
+  let out = text;
+  for (const f of files || []) {
+    const ref = `tabdesk-file:${f.name}`;
+    if (f.text === undefined) { out = out.replaceAll(ref, 'an image that isn’t available in the cloud'); continue; }
+    out = out.replaceAll(ref, `“${f.name}”, below`);
+    const left = room - out.length - f.name.length - 60;
+    // The end of a long chat is what counts.
+    const body = f.text.length <= left ? f.text : left > 300 ? `(start cut)\n${f.text.slice(-left)}` : '(left out: too long)';
+    out += `\n\n# ${f.name}\n${body}`;
+  }
+  return out;
+}
+
+/** What GitHub has for this folder's repo, and what the card's worktree (tree: its name) has besides: see work.js startBranch. */
+export async function cloudBranches(folder, tree = '') { await needHelper(15); return ask({ type: 'cloud-branches', folder, tree }, 90000); }
+/** Push the card's worktree to a branch, because you clicked it. */
+export const cloudPush = (folder, tree, branch) => ask({ type: 'cloud-push', folder, tree, branch }, 150000);
 
 /** Notify once per settled run (the id names the run and when it ended, so two pages make one notification). */
 export async function notifyRun(run) {
@@ -170,8 +198,8 @@ export async function stopRun(id) {
 
 /** Continue a settled run with your reply: the same Claude Code session. */
 export async function replyRun(id, text) {
-  const running = (await listRuns()).filter(r => LIVE.has(r.status));
-  if (running.length >= MAX_RUNNING) throw new AgentError(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`, 'busy');
+  const list = await listRuns(), running = list.filter(r => LIVE.has(r.status));
+  if (!list.find(r => r.id === id)?.cloud && running.length >= MAX_RUNNING) throw new AgentError(`${MAX_RUNNING} agents are already working. Wait for one to finish, or stop one.`, 'busy');
   const reply = await ask({ type: 'agent-reply', run: id, text }, 60000);
   await edit(list => list.map(r => (r.id === id ? mergeState({ ...r, seen: false, question: '', error: '' }, reply.run) : r)));
   await ensureAlarm();
@@ -186,9 +214,9 @@ export async function sayRun(id, { msgId = '', text, level = '', model = '', fil
   // An older helper would go on with the old model and not say so.
   if (model && run && model !== run.model) await needHelper(10);
   const others = folderBusy(list, run?.folder, run?.tree).filter(r => r.id !== id).map(r => r.name);
-  const reply = await ask({ type: 'agent-say', run: id, msg: { id: msgId, text, level, ...(model ? { model } : {}), asks: true, allow: rulesOf(await loadAllowed()), others, ...(files.length ? { files } : {}) } }, 60000);
+  const reply = await ask({ type: 'agent-say', run: id, msg: { id: msgId, text, level, ...(model ? { model } : {}), asks: true, allow: rulesOf(await loadAllowed()), others, cloudBranch: cloudWork(list, run?.itemId, run?.folder), ...(files.length ? { files } : {}) } }, 60000);
   await edit(cur => cur.map(r => (r.id === id ? mergeState({ ...r, ...(model ? { model } : {}), talk: true, seen: false, question: '', error: '' }, reply.run) : r)));
-  await ensureAlarm();
+  if (!run?.cloud) await ensureAlarm();
   return { joined: !!reply.joined };
 }
 

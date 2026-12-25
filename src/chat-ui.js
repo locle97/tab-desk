@@ -13,9 +13,9 @@ import * as AR from './lib/agent-runs.js';
 import * as AI from './lib/ai.js';
 import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
-import { LIVE, LEVELS, MAX_MESSAGE, MODEL_SUBS, modelName, money, tokens, doingOf, doingDetail, askOf } from './lib/agents.js';
+import { LIVE, LEVELS, MAX_MESSAGE, inCloud, MODEL_SUBS, modelName, money, tokens, doingOf, doingDetail, askOf } from './lib/agents.js';
 import { askWords } from './lib/allowed.js';
-import { parseMention, mentionAt, matchAgents } from './lib/work.js';
+import { parseMention, mentionAt, matchAgents, treeIn, startBranch, pickBranches } from './lib/work.js';
 import { markdown, plain } from './lib/markdown.js';
 import { prKey } from './lib/pr.js';
 
@@ -34,7 +34,7 @@ const added = new Map();       // group id → { images, about } that go with th
 const given = new Set();       // messages whose "See what it got" is open
 const wideAsks = new Set();    // permission questions with "everything of this server" ticked
 const answering = new Set();   // permission questions you just answered
-let menu = null;               // { gid, query, i, at } the open agent picker, or { gid, model: true, i } the model picker
+let menu = null;               // { gid, query, i, at } the open agent picker, { gid, model: true, i } the model picker, or { gid, branch: true, query, i } the branch picker
 let toBottom = true;           // the next draw goes to the end of the chat
 
 const SVG = (d, w = 1.7) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -42,6 +42,7 @@ const ICO = {
   send: SVG('<path d="M12 19V5M6 11l6-6 6 6"/>', 2.2), stop: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg>', down: SVG('<path d="m7 10 5 5 5-5"/>'),
   clock: SVG('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'), find: SVG('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>'), x: SVG('<path d="m6 6 12 12M18 6 6 18"/>', 2.4),
   img: SVG('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m5 17.5 5-4.5 3 2.5 3-3 4 4"/>'), page: SVG('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c3 3 3 14 0 17M12 3.5c-3 3-3 14 0 17"/>', 1.5),
+  cloud: SVG('<path d="M7 18.5a4.5 4.5 0 0 1-.6-8.96 6 6 0 0 1 11.5 1.55A3.75 3.75 0 0 1 17.5 18.5z"/>'),
   note: SVG('<path d="M6.5 4h11v16l-5.5-4-5.5 4z"/>'),
   ok: SVG('<path d="m5 12.5 4.5 4.5L19 7.5"/>', 2.2),
   eye: SVG('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>'), pen: SVG('<path d="M4 20l1-4L16.5 4.5l3 3L8 19z"/>'),
@@ -61,7 +62,7 @@ export async function initChat(c) {
   WK.fields.chat = { input: onInput, key: onKey };
   // You're marking text in an answer: the redraw waits until you let go of it.
   document.addEventListener('selectionchange', () => { if (held && !selecting()) { held = false; ctx.renderBoardIfShown(); } });
-  document.addEventListener('pointerdown', e => { if (menu && !e.target.closest('.ch-menu, .ch-who, .ch-model')) { menu = null; document.querySelector('.ch-menu')?.remove(); } });
+  document.addEventListener('pointerdown', e => { if (menu && !e.target.closest('.ch-menu, .ch-who, .ch-model, .ch-branch')) { menu = null; document.querySelector('.ch-menu')?.remove(); } });
   document.addEventListener('paste', onPaste);
   document.addEventListener('change', e => { if (e.target.matches?.('[data-permwide]')) { const q = e.target.closest('[data-ask]').dataset.ask; e.target.checked ? wideAsks.add(q) : wideAsks.delete(q); } if (e.target.matches?.('[data-chpics]')) { const r = rowOfEl(e.target); if (r) addImages(r, [...e.target.files]); } });
   // Marking words in the chat offers to save them.
@@ -178,8 +179,10 @@ export function watching() {
 }
 
 const targetOf = (r, chat) => AG.agentList().find(a => a.id === pickedAgent.get(r.g.id)) || defaultAgent(chat, AG.agentList());
-const editOf = (r, chat, item, agent) => pickedEdit.get(r.g.id) ?? (agent ? defaultEdit(chat, agent, item && sessionFor(chat, item, AG.allRuns(), agent.id)) : false);
-const modelOf = (r, chat, item, agent) => pickedModel.get(r.g.id)?.[agent.id] || defaultModel(chat, agent, item && sessionFor(chat, item, AG.allRuns(), agent.id));
+/** Where the agent you write to runs, for sessionFor: in the cloud, from the branch you picked. */
+const whereOf = (r, agent) => (inCloud(agent) ? { cloud: true, branch: pickedBranch.get(r.g.id) || '' } : {});
+const editOf = (r, chat, item, agent) => pickedEdit.get(r.g.id) ?? (agent ? defaultEdit(chat, agent, item && sessionFor(chat, item, AG.allRuns(), agent.id, whereOf(r, agent))) : false);
+const modelOf = (r, chat, item, agent) => pickedModel.get(r.g.id)?.[agent.id] || defaultModel(chat, agent, item && sessionFor(chat, item, AG.allRuns(), agent.id, whereOf(r, agent)));
 
 /* ---------- drawing ---------- */
 
@@ -348,9 +351,18 @@ function permHtml(x, ask) {
     ${w.scope ? `<p class="s">${esc(w.scope)}</p>` : ''}${w.all ? `<label><input type="checkbox" data-permwide${wideAsks.has(ask.id) ? ' checked' : ''}><span>${esc(w.all)}</span></label>` : ''}${more ? `<p class="s">${more === 1 ? 'One more question' : `${more} more questions`} after this.</p>` : ''}</div>`;
 }
 
+/** A cloud agent started, or got a message. Its answers are at claude.ai/code. */
+function cloudMsg(m) {
+  const esc = ctx.esc, c = m.cloud, url = /^https:\/\/claude\.ai\/code\//.test(c.url) ? c.url : 'https://claude.ai/code';
+  return entry(agentOf(m), `<time title="${esc(new Date(m.at).toLocaleString())}">${esc(clock(m.at))}</time>`, `<div class="ch-box cloud"><b>${ICO.cloud}${c.say === 'started' ? 'Started in the cloud' : 'Sent to its cloud session'}</b>
+    ${c.say === 'started' ? `<p>From <code>${esc(c.branch)}</code>${c.push ? (c.push === c.branch ? ', and it pushes there.' : `. It pushes to <code>${esc(c.push)}</code>.`) : '. It only looks.'}</p>${c.sure ? '' : `<p class="bad">Claude Code didn’t confirm the commit. Check the branch in the session.</p>`}` : ''}
+    <div class="ch-acts"><a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener">Read its answer at claude.ai</a></div></div>`, m.id);
+}
+
 const IN_FOLDER = 'Work in my folder instead', IN_FOLDER_SAYS = 'No worktree on this card, nor on new cards in this repo. You can change it on the card, under Tabs.';
 /** An agent's answer. */
 function theirs(m, { repo, last, r, chat, item, waitOf }) {
+  if (m.cloud) return cloudMsg(m);
   const esc = ctx.esc, a = agentOf(m), p = answerParts(m.text), open = stepsOpen.has(m.id);
   const took = m.startedAt && m.at > m.startedAt ? mins(m.at - m.startedAt) : '';
   const steps = m.count ? `${m.count} ${m.count === 1 ? 'step' : 'steps'}${took ? ` in ${took}` : ''}` : '';
@@ -391,18 +403,83 @@ function composer(r, { chat, item, agent, live }) {
   const working = live.some(x => x.agentId === agent.id);
   const plus = addedTo(id), full = !!(plus.images.length || plus.about);
   const hint = live.some(x => x.agentId === agent.id && askOf(x)) ? 'Or tell it what to do instead' : plus.about?.note ? 'Say what to change, or what to do with it' : plus.about && !working ? 'Ask about it' : working ? 'Add something while it works' : chat.msgs.length ? `Reply to ${agent.name}, or @ another agent` : 'Ask a question or say what to do. @ picks an agent.';
+  const cloud = inCloud(agent) ? branchOf(r, chat, item, agent) : null;
   const stop = live.length === 1 && !draft.trim() && !full ? live[0] : null;
   return `<div class="ch-compose" data-gid="${id}">
     ${waiting.has(id) ? `<div class="wk-ask-folder"><label for="chFolder-${id}">Which folder on this computer should it work in? You’re asked once per card.</label><div class="wk-line"><input type="text" id="chFolder-${id}" data-wk="chat" data-chf list="chFolders" spellcheck="false" placeholder="~/code/app" value="${esc(WK.draftOf(`chFolder-${id}`))}">${btn('folder', 'Use this folder', { cls: 'btn sm primary' })}</div>${WK.folderOptions('chFolders')}</div>` : ''}
-    ${menu?.gid === id ? (menu.model ? modelsHtml(r, chat, item, agent) : menuHtml(agent)) : ''}
-    <div class="ch-field${plus.images.length ? ' has' : ''}">${addedHtml(id)}<textarea id="${key}" data-wk="chat" rows="2" maxlength="${MAX_MESSAGE}" placeholder="${esc(hint)}" aria-label="Message to ${esc(agent.name)}">${esc(draft)}</textarea>
-      <div class="ch-row"><button class="ch-who" data-act="ch-who" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id && !menu.model}" title="Who gets your message. You can also type @">${AG.avatar(agent)}<span>${esc(agent.name)}</span>${ICO.down}</button>
+    ${menu?.gid === id ? (menu.model ? modelsHtml(r, chat, item, agent) : menu.branch ? (cloud ? branchesHtml(r, { ...cloudOf(r, item, agent), branch: cloud.branch }) : '') : menuHtml(agent)) : ''}
+    ${cloud ? branchNote(r, cloud) : ''}<div class="ch-field${plus.images.length ? ' has' : ''}">${addedHtml(id)}<textarea id="${key}" data-wk="chat" rows="2" maxlength="${MAX_MESSAGE}" placeholder="${esc(hint)}" aria-label="Message to ${esc(agent.name)}">${esc(draft)}</textarea>
+      <div class="ch-row"><button class="ch-who" data-act="ch-who" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id && !menu.model && !menu.branch}" title="Who gets your message. You can also type @">${AG.avatar(agent)}<span>${esc(agent.name)}</span>${ICO.down}</button>
         <button class="ch-model" data-act="ch-model" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id && !!menu.model}" title="The model that answers your next message" aria-label="Model: ${esc(modelName(model))}"><span>${esc(modelName(model))}</span>${ICO.down}</button>
-        <button class="ch-mode${allow ? ' on' : ''}" data-act="ch-mode" type="button" aria-pressed="${allow}" title="${esc(allow ? `${LEVELS[lv].sub} Click for Look only.` : 'It reads and searches, and changes nothing. Click to let it change files.')}">${allow ? ICO.pen : ICO.eye}${allow ? '<span class="long">Can change files</span><span class="short">Can edit</span>' : '<span>Look only</span>'}</button>
-        <label class="ch-add" title="Add an image. ${esc(PASTE)} pastes one.">${ICO.img}<input type="file" data-chpics accept="image/png,image/jpeg,image/gif,image/webp" multiple aria-label="Add an image"></label>
+        ${cloud ? branchButton(id, cloud) : ''}<button class="ch-mode${allow ? ' on' : ''}" data-act="ch-mode" type="button" aria-pressed="${allow}" title="${esc(allow ? `${LEVELS[lv].sub} Click for Look only.` : 'It reads and searches, and changes nothing. Click to let it change files.')}">${allow ? ICO.pen : ICO.eye}${allow ? '<span class="long">Can change files</span><span class="short">Can edit</span>' : '<span>Look only</span>'}</button>
+        ${cloud ? '' : `<label class="ch-add" title="Add an image. ${esc(PASTE)} pastes one.">${ICO.img}<input type="file" data-chpics accept="image/png,image/jpeg,image/gif,image/webp" multiple aria-label="Add an image"></label>`}
         <span class="grow"></span>
-        ${stop ? `<button class="ch-send stop" data-act="ch-stop" data-run="${esc(stop.id)}" type="button" title="Stop ${esc(stop.name)}" aria-label="Stop ${esc(stop.name)}">${ICO.stop}</button>` : `<button class="ch-send" data-act="ch-send" type="button" title="Send (Enter)" aria-label="Send">${ICO.send}</button>`}</div></div><div class="ch-foot">${usageHtml(chatUsage(chat, item, AG.allRuns(), agent.id))}<p class="ch-keys">Enter sends. ${ALT}+Enter starts a new line. ${PASTE} pastes an image.</p></div></div>`;
+        ${stop ? `<button class="ch-send stop" data-act="ch-stop" data-run="${esc(stop.id)}" type="button" title="Stop ${esc(stop.name)}" aria-label="Stop ${esc(stop.name)}">${ICO.stop}</button>` : `<button class="ch-send" data-act="ch-send" type="button" title="Send (Enter)" aria-label="Send">${ICO.send}</button>`}</div></div><div class="ch-foot">${usageHtml(chatUsage(chat, item, AG.allRuns(), agent.id, whereOf(r, agent)))}<p class="ch-keys">Enter sends. ${ALT}+Enter starts a new line.${cloud ? '' : ` ${PASTE} pastes an image.`}</p></div></div>`;
 }
+/* ---------- the branch a cloud agent starts from ---------- */
+
+const pickedBranch = new Map();  // the branch you picked, per card
+const cloudInfo = new Map();     // what the helper said of a folder and worktree: { at, info, error, asking }
+/** What GitHub has for the card's repo. Asks the helper when it isn't known, or is over a minute old; the chat is drawn again when it answers. */
+function cloudOf(r, item, agent, { fresh = false } = {}) {
+  const folder = WR.folderFor(item, agent, AG.folderMap(), WR.repoOf(contextOf(r)));
+  if (!folder) return {};
+  const tree = treeIn(item, folder) || '', key = `${folder}\n${tree}`, got = cloudInfo.get(key) || {};
+  if (!got.asking && (fresh || Date.now() - (got.at || 0) > 60000)) {
+    const next = { ...got, asking: true };
+    cloudInfo.set(key, next);
+    AR.cloudBranches(folder, tree).then(info => ({ info, error: '' }), e => ({ info: got.info, error: e?.message || String(e) }))
+      .then(x => { cloudInfo.set(key, { ...x, at: Date.now() }); ctx.renderBoardIfShown(); });
+    return { ...next, folder, tree };
+  }
+  return { ...got, folder, tree };
+}
+/** The card's pull request, when it's one of the repo the agent works in. */
+const prFor = (r, info) => { const pr = contextOf(r).prs[0]; return pr && (!info || pr.repo.toLowerCase() === info.repo.toLowerCase()) ? pr : null; };
+/** The branch the next message's session is on: the session's you go on with, else what a new one starts from. '' while that isn't known. */
+function branchOf(r, chat, item, agent) {
+  const run = item && sessionFor(chat, item, AG.allRuns(), agent.id, { ...whereOf(r, agent), model: modelOf(r, chat, item, agent) });
+  if (run) return { branch: run.cloud.branch, run };
+  const c = cloudOf(r, item, agent), pr = prFor(r, c.info), picked = pickedBranch.get(r.g.id);
+  // The pull request comes from another repo: starting from main instead would be the wrong code.
+  if (!picked && c.info && pr?.head && !/^(merged|closed)$/.test(pr.state) && !c.info.branches.includes(pr.head)) return { ...c, branch: '', fork: pr.head };
+  return { ...c, branch: pickedBranch.get(r.g.id) || startBranch(prFor(r, c.info), c.info) };
+}
+function branchButton(id, b) {
+  const esc = ctx.esc, name = b.branch || (b.error || b.fork || !b.folder ? 'Pick a branch' : 'Finding the branch…');
+  return `<button class="ch-branch" data-act="ch-branch" type="button" aria-haspopup="listbox" aria-expanded="${menu?.gid === id && !!menu.branch}" title="${esc(b.run ? `This session runs in the cloud and started from ${name}. Pick another branch to start a new one.` : `Runs in the cloud, from the newest commit of ${name} on GitHub. Click to pick another branch.`)}" aria-label="In the cloud, from the branch ${esc(name)}">${ICO.cloud}<span>${esc(name)}</span>${ICO.down}</button>`;
+}
+/** What the cloud won't have, before a new session starts. */
+function branchNote(r, b) {
+  const esc = ctx.esc, card = b.info?.card;
+  if (b.run) return '';
+  if (b.error && !b.info) return `<p class="ch-local bad">${esc(b.error)}</p>`;
+  if (b.fork) return `<p class="ch-local bad">The pull request’s branch <code>${esc(b.fork)}</code> isn’t in ${esc(b.info.repo)} on GitHub, so it may come from a fork. Pick another branch, or an agent that runs on this computer.</p>`;
+  if (!card || (!card.ahead && !card.dirty)) return '';
+  const to = pushTarget(r, b), n = card.ahead === 1 ? '1 commit' : `${card.ahead} commits`;
+  return `<p class="ch-local">${card.ahead ? `${n} on this computer ${card.ahead === 1 ? 'isn’t' : 'aren’t'} on GitHub, so the cloud won’t have ${card.ahead === 1 ? 'it' : 'them'}. ${b.pushing ? 'Pushing…' : btn('push', `Push to ${esc(to)}`, { cls: 'link' })}` : ''}${card.dirty ? ` Changes that aren’t committed stay on this computer.` : ''}</p>`;
+}
+/** Where the card's own commits go: its open pull request, else its worktree's branch. */
+const pushTarget = (r, b) => { const pr = prFor(r, b.info); return pr?.head && !/^(merged|closed)$/.test(pr.state) && b.info.branches.includes(pr.head) ? pr.head : b.info.card.branch || b.info.card.own || `worktree-${b.tree}`; };
+function branchesHtml(r, b) {
+  const esc = ctx.esc, info = b.info, pr = prFor(r, info), list = menuList();
+  menu.i = Math.max(0, Math.min(menu.i, list.length - 1));
+  const tag = x => (x === pr?.head ? `#${pr.number}` : x === info?.card?.branch ? 'this card' : x === info?.def ? 'default' : '');
+  const none = !b.folder ? 'Say which folder it works in first: send your message, and the chat asks.' : !info ? (b.error ? esc(b.error) : 'Reading the branches on GitHub…') : 'No branch with these words.';
+  return `<div class="ch-menu branches" data-gid="${r.g.id}"><input type="text" id="chBranch-${r.g.id}" data-wk="chat" data-chb spellcheck="false" autocomplete="off" placeholder="Search branches" aria-label="Search branches" value="${esc(menu.query)}"><div role="listbox" aria-label="Start from">${list.map((x, i) => `<button type="button" role="option" tabindex="-1" data-act="ch-pick" data-branch="${esc(x)}" aria-selected="${i === menu.i}"><span><b title="${esc(x)}">${esc(x)}</b></span>${tag(x) || x === b.branch ? `<i>${[tag(x), x === b.branch && 'now'].filter(Boolean).map(esc).join(', ')}</i>` : ''}</button>`).join('')}</div>${list.length ? '' : `<p>${none}</p>`}</div>`;
+}
+function openBranches(r, b) {
+  const id = r.g.id;
+  menu = menu?.gid === id && menu.branch ? null : { gid: id, branch: true, query: '', i: 0 };
+  if (!menu) { focus(id); return; }
+  AI.requestNativeAccess();
+  const { chat, item } = chatOf(r), agent = targetOf(r, chat);
+  cloudOf(r, item, agent, { fresh: !b.info });
+  ctx.renderMain();
+  requestAnimationFrame(() => document.getElementById(`chBranch-${id}`)?.focus({ preventScroll: true }));
+}
+function pickBranch(r, branch) { menu = null; pickedBranch.set(r.g.id, branch); focus(r.g.id); }
+
 /** Under the message box: how much the agent you write to holds of this chat, and what this chat has cost. */
 function usageHtml({ cost, now, run }) {
   const esc = ctx.esc, high = now?.full >= 0.75, pct = Math.round((now?.full || 0) * 100);
@@ -412,15 +489,16 @@ function usageHtml({ cost, now, run }) {
   return `<p class="ch-usage">${now ? `<span class="ch-ctx${high ? ' high' : ''}" title="${esc(why)}">${now.window ? `<i class="ch-meter" aria-hidden="true"><i style="width:${Math.max(4, pct)}%"></i></i>` : ''}Chat size ${tokens(now.context)}${now.window ? ` of ${tokens(now.window)}` : ''}${high ? ', nearly full' : ''}</span> ` : ''}${cost ? `<span title="What this chat’s agents have used so far, at API prices, as Claude Code counts it after each answer. On a Claude plan you don’t pay this; it counts toward your plan’s limits.">${money(cost)} so far</span> ` : ''}${open}</p>`;
 }
 const MAC = /Mac/.test(navigator.platform), ALT = MAC ? 'Option' : 'Alt', PASTE = MAC ? '⌘V' : 'Ctrl+V';
-const menuList = () => (menu.model ? modelsFor(rowById(menu.gid)) : matchAgents(menu.query, AG.agentList()));
+const menuList = () => (menu.branch ? branchList(rowById(menu.gid)) : menu.model ? modelsFor(rowById(menu.gid)) : matchAgents(menu.query, AG.agentList()));
 const rowById = id => ctx.rowsNow().find(r => r.g.id === id);
+const branchList = r => { if (!r) return []; const { chat, item } = chatOf(r), { info } = cloudOf(r, item, targetOf(r, chat)); return pickBranches(info, prFor(r, info), menu.query); };
 /** What you can pick for the agent you write to: the three, and a full model name it's set up with or uses now. */
 function modelsFor(r) {
   const { item, chat } = r ? chatOf(r) : {}, agent = r && targetOf(r, chat);
   return agent ? [...new Set([...Object.keys(MODEL_SUBS), agent.model, modelOf(r, chat, item, agent)])].map(id => ({ id })) : [];
 }
 function modelsHtml(r, chat, item, agent) {
-  const esc = ctx.esc, now = modelOf(r, chat, item, agent), run = item && sessionFor(chat, item, AG.allRuns(), agent.id);
+  const esc = ctx.esc, now = modelOf(r, chat, item, agent), run = item && sessionFor(chat, item, AG.allRuns(), agent.id, whereOf(r, agent));
   return `<div class="ch-menu models" role="listbox" aria-label="Models">${modelsFor(r).map((m, i) => `<button type="button" role="option" tabindex="-1" data-act="ch-pick" data-model="${esc(m.id)}" aria-selected="${i === menu.i}"><span><b>${esc(modelName(m.id))}${m.id === now ? ' <i>now</i>' : m.id === agent.model ? ' <i>default</i>' : ''}</b>${MODEL_SUBS[m.id] ? `<span>${esc(MODEL_SUBS[m.id])}</span>` : ''}</span></button>`).join('')}${run?.context ? `<p>Another model reads this chat again from the start, once, at full price (${tokens(run.context)} tokens).</p>` : ''}</div>`;
 }
 function menuHtml(agent) {
@@ -474,6 +552,7 @@ function grow(el) {
 const rowOfEl = el => ctx.rowsNow().find(r => r.g.id === +el.closest('[data-gid]')?.dataset.gid);
 function onInput(el) {
   if (el.dataset.chf !== undefined) return;
+  if (el.dataset.chb !== undefined) { const at = el.selectionStart; menu = { ...menu, query: el.value, i: 0 }; ctx.renderMain(); const n = document.getElementById(el.id); n?.focus({ preventScroll: true }); n?.setSelectionRange(at, at); return; }
   if (el.dataset.chq !== undefined) { const at = el.selectionStart; ctx.renderMain(); const n = document.getElementById(el.id); n?.focus({ preventScroll: true }); n?.setSelectionRange(at, at); return; }
   grow(el);
   const gid = +el.closest('[data-gid]').dataset.gid;
@@ -488,8 +567,14 @@ function onKey(e, el) {
   if (el.dataset.chf !== undefined) { if (e.key === 'Enter') { handleChatAction('ch-folder', el, e, rowOfEl(el)); return true; } return false; }
   if (el.dataset.chq !== undefined) { if (e.key !== 'Escape') return false; listing.delete(+el.closest('[data-gid]').dataset.gid); WK.setDraft(el.id, ''); ctx.renderMain(); return true; }
   const list = menu ? menuList() : [];
+  if (el.dataset.chb !== undefined) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (list.length) { menu.i = (menu.i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length; ctx.renderMain(); const n = document.getElementById(el.id); n?.focus({ preventScroll: true }); n?.closest('.ch-menu').querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); } return true; }
+    if (e.key === 'Enter') { if (list.length) pickBranch(rowOfEl(el), list[menu.i]); return true; }
+    if (e.key === 'Escape') { menu = null; focus(+el.closest('[data-gid]').dataset.gid); return true; }
+    return false;
+  }
   const newLine = e.key === 'Enter' && (e.shiftKey || e.altKey);
-  if (list.length) {
+  if (list.length && !menu.branch) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { menu.i = (menu.i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length; ctx.renderMain(); return true; }
     if ((e.key === 'Enter' && !newLine) || e.key === 'Tab') { (menu.model ? pickModel : pick)(rowOfEl(el), list[menu.i].id); return true; }
   }
@@ -538,18 +623,19 @@ export function sendMessage(r, text, { agent, edit = false, keep = false, images
   const ok = AI.requestNativeAccess();
   const item = WK.itemOf(r), id = r.g.id;
   // Saving goes on in the session as it is, and leaves you where you read.
-  const model = save ? '' : modelOf(r, chatOf(r).chat, item, agent);
+  const model = save ? '' : modelOf(r, chatOf(r).chat, item, agent), branch = inCloud(agent) ? pickedBranch.get(id) || '' : '';
   toBottom = !save;
   const back = () => { if (save) return; if (!WK.draftOf(`chMsg-${id}`)) WK.setDraft(`chMsg-${id}`, text); if (images.length || about) setAdded(id, { images, about }); ctx.renderMain(); };
   return (async () => {
     if (!(await ok)) { back(); throw new Error(NATIVE_NO); }
+    if (images.length && inCloud(agent)) { back(); throw new Error(`${agent.name} runs in the cloud, which can’t get images. Remove them, or pick an agent that runs on this computer.`); }
     if (!WR.folderFor(item, agent, AG.folderMap(), WR.repoOf(contextOf(r)))) {
-      waiting.set(id, { text, agent, edit, model, keep, images, about, save });
+      waiting.set(id, { text, agent, edit, model, branch, keep, images, about, save });
       ctx.renderMain();
       requestAnimationFrame(() => document.getElementById(`chFolder-${id}`)?.focus());
       return;
     }
-    await CR.say(groupOf(r), { text, agent, edit, model, keep, images, about, save }).catch(e => { back(); throw e; });
+    await CR.say(groupOf(r), { text, agent, edit, model, branch, keep, images, about, save }).catch(e => { back(); throw e; });
   })().catch(fail);
 }
 
@@ -606,9 +692,18 @@ export function handleChatAction(a, el, e, r) {
     }
     case 'ch-no': answered.add(m.id); ctx.renderMain(); return true;
     case 'ch-mode': pickedEdit.set(id, !editOf(r, chat, item, target)); focus(id); return true;
-    case 'ch-who': menu = menu?.gid === id && !menu.model ? null : { gid: id, query: '', i: Math.max(0, agents.findIndex(x => x.id === target?.id)) }; focus(id); return true;
+    case 'ch-who': menu = menu?.gid === id && !menu.model && !menu.branch ? null : { gid: id, query: '', i: Math.max(0, agents.findIndex(x => x.id === target?.id)) }; focus(id); return true;
     case 'ch-model': menu = menu?.gid === id && menu.model ? null : { gid: id, model: true, i: Math.max(0, modelsFor(r).findIndex(x => x.id === modelOf(r, chat, item, target))) }; focus(id); return true;
-    case 'ch-pick': if (el.dataset.model) pickModel(r, el.dataset.model); else pick(r, el.dataset.agent); return true;
+    case 'ch-branch': openBranches(r, branchOf(r, chat, item, target)); return true;
+    case 'ch-push': {
+      const c = cloudOf(r, item, target), to = pushTarget(r, c), key = `${c.folder}\n${c.tree}`;
+      AI.requestNativeAccess();
+      cloudInfo.set(key, { ...cloudInfo.get(key), pushing: true }); ctx.renderMain();
+      AR.cloudPush(c.folder, c.tree, to).then(() => { pickedBranch.set(id, to); ctx.toast(`Pushed to ${ctx.esc(to)}. The cloud starts from there.`); }, fail)
+        .then(() => { cloudInfo.set(key, { ...cloudInfo.get(key), pushing: false }); cloudOf(r, item, target, { fresh: true }); ctx.renderMain(); });
+      return true;
+    }
+    case 'ch-pick': if (el.dataset.branch) pickBranch(r, el.dataset.branch); else if (el.dataset.model) pickModel(r, el.dataset.model); else pick(r, el.dataset.agent); return true;
     case 'ch-stop': { const x = AG.allRuns().find(y => y.id === el.dataset.run); if (x) AR.stopRun(x.id).then(() => ctx.toast(`Stopping ${ctx.esc(x.name)}…`), fail); return true; }
     case 'ch-perm': {
       const box = el.closest('[data-ask]'), x = AG.allRuns().find(y => y.id === box.dataset.run), q = x?.asks?.find(y => y.id === box.dataset.ask), say = el.dataset.say;

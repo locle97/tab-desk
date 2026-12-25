@@ -38,6 +38,22 @@ export function forgetItems(items, links = {}, now = Date.now()) {
   return Object.fromEntries(Object.entries(items || {}).filter(([id, i]) => open.has(id) || now - (i.updated || 0) < FORGET_MS));
 }
 
+/* ---------- a card and its cloud agents ---------- */
+// A cloud agent starts from a branch on GitHub and pushes to one. info: what the helper says of the repo (cloud-branches):
+// { repo, def, branches, card: { own, branch, ahead, dirty } | null } for the card's worktree.
+
+/** The branch a new cloud session starts from: the open pull request's, else the card's own when it's on GitHub, else the main one. '' while that isn't known. */
+export const startBranch = (pr, info) => (pr?.head && !/^(merged|closed)$/.test(pr.state || '') && (!info || info.branches.includes(pr.head)) ? pr.head : info?.card?.branch || info?.def || '');
+/** The branch it pushes to: a pull request's own, else a new one for the card. */
+export const pushBranch = (item, from, pr) => (pr?.head && from === pr.head && !/^(main|master)$/.test(from) ? from : `claude/${treeName(item)}-${newId().slice(-4)}`);
+/** The branches to pick from: those with every typed word in them, the likely ones first. */
+export function pickBranches(info, pr, query = '') {
+  const words = String(query).toLowerCase().split(/\s+/).filter(Boolean), all = info?.branches || [];
+  return [...new Set([startBranch(pr, info), info?.card?.branch, info?.def, ...all])].filter(b => b && all.includes(b) && words.every(w => b.toLowerCase().includes(w))).slice(0, 60);
+}
+/** The branch of the newest cloud agent of a card that may have pushed something, for a local agent that goes on in the same folder. */
+export const cloudWork = (runs, itemId, folder) => (itemId && runs.filter(r => r.itemId === itemId && r.cloud?.push && normFolder(r.folder) === normFolder(folder)).sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0))[0]?.cloud.push) || '';
+
 /* ---------- naming an agent with @ ---------- */
 
 const wordEnd = c => c === undefined || !/[\p{L}\p{N}_-]/u.test(c);

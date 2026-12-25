@@ -13,6 +13,24 @@ import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('9.9.9 (Claude Code)'); process.exit(0); }
+// The cloud, like the real one: starting needs a terminal, a follow-up needs -p. $FAKE_CLOUD says how starting ends.
+if (args.includes('--cloud')) {
+  const what = args[args.indexOf('--cloud') + 1], head = (...a) => execFileSync('git', a, { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  if (args.includes('-p')) {
+    const said = readFileSync(0, 'utf8');
+    appendFileSync(process.env.FAKE_CLAUDE_LOG || '/dev/null', JSON.stringify({ args, said }) + '\n');
+    const gone = existsSync(`${process.env.FAKE_CLOUD_GONE}`);
+    console.log(JSON.stringify(gone ? { ok: false, session_id: what, error: `cloud session ${what} is archived and cannot accept new messages` } : { ok: true, session_id: what, url: `https://claude.ai/code/${what}` }));
+    process.exit(gone ? 1 : 0);
+  }
+  if (!process.stdout.isTTY) { console.error('Error: --cloud requires an interactive terminal.'); process.exit(1); }
+  if (process.env.FAKE_CLOUD === 'trust') { console.log('Trust this repository?'); setInterval(() => {}, 1000); await new Promise(() => {}); }
+  if (process.env.FAKE_CLOUD === 'fail') { console.log('\x1b[31mError: Cloud session create failed: no environment\x1b[0m'); process.exit(1); }
+  const commit = head('rev-parse', 'HEAD');
+  appendFileSync(process.env.FAKE_CLAUDE_LOG || '/dev/null', JSON.stringify({ args, cwd: process.cwd(), commit, status: head('status', '--porcelain') }) + '\n');
+  console.log(`\x1b[1mCreated cloud session: t\x1b[0m\nView: https://claude.ai/code/session_01FAKE${commit.slice(0, 6)}?from=cli&m=0\nThis checkout is on a detached HEAD, so the cloud session starts from its own commit, which origin/x has (${commit.slice(0, 12)}).`);
+  process.exit(0);
+}
 // `node --test` runs every file under test/, this one too; with no claude arguments there is nothing to fake, so stop (it would wait on stdin forever).
 if (!args.includes('-p')) process.exit(0);
 if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ args, cwd: process.cwd() }) + '\n');
