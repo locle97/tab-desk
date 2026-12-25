@@ -203,6 +203,13 @@ export const money = v => (v > 0 ? (v < 0.01 ? '<$0.01' : `$${v.toFixed(2)}`) : 
 
 /** A token count, short: "<1k", "48k", "1M", "1.3M". */
 export const tokens = n => { const k = Math.round(n / 1000); return !n ? '0' : k < 1 ? '<1k' : k < 1000 ? `${k}k` : `${Math.round(n / 1e5) / 10}M`; };
+/**
+ * About how many tokens a text is; only the API can count exactly. Claude 4.7 and later take about 2.7 English characters
+ * per token (Anthropic's glossary: 3.5 before, and 30% more tokens since). Letters outside ASCII (Vietnamese, Chinese) count as one each.
+ */
+export const textTokens = s => { const t = String(s || ''), wide = (t.match(/[^\x00-\x7f]/gu) || []).length; return Math.round((t.length - wide) / 2.7 + wide); };
+/** And an image: one for each patch of 28 by 28 pixels, up to what a model takes. */
+export const imageTokens = i => Math.min(4784, Math.ceil((i.w || 0) / 28) * Math.ceil((i.h || 0) / 28));
 
 /** One line about where a run is: "Working for 12 min · $0.41", "Finished 4 min ago · 14 min · $0.63". */
 export function runMeta(run, now = Date.now()) {

@@ -108,6 +108,7 @@ try {
   assert.match(await page.getAttribute('.ch-ctx', 'title'), /^Assistant uses \d+% of what it can hold/);
   await page.click('.ch-got:has-text("Assistant started with this card’s tabs.") [data-act=ch-got]');
   await page.waitForSelector('.ch-first:has-text("First input: 43,705 tokens")');
+  assert.match(await page.textContent('.ch-first'), /(About \d+k|Less than 1k) from Tab Desk[\s\S]*About 4\dk from Claude Code[\s\S]*the split is an estimate/);
   await shot('usage');
   await page.click('.ch-got [data-act=ch-got]');
   assert.match(await page.getAttribute('.ch-usage [data-act=ag-term]', 'title'), /Assistant’s session[\s\S]*\/context[\s\S]*\/usage[\s\S]*claude --resume \S+$/);
@@ -498,6 +499,7 @@ try {
   await page.click('.ch-got [data-act=ch-got]');
   await page.waitForFunction(() => document.querySelectorAll('.ch-notes b').length === 2);
   await page.waitForSelector('.ch-first:has-text("First input: 43,705 tokens")');
+  assert.match(await page.textContent('.ch-first'), /(About \d+k|Less than 1k) from Tab Desk[\s\S]*About 4\dk from Claude Code[\s\S]*the split is an estimate/);
   await shot('context-new-chat');
   const picked = (await runs()).find(r => r.task === 'Pick up the fix');
   const given = readFileSync(join(agentsDir, picked.id, 'prompt.txt'), 'utf8');

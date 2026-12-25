@@ -6,7 +6,7 @@
 
 import * as AI from './ai.js';
 import {
-  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, MAX_AGENTS, DEFAULT_AGENTS, cleanAgents, folderBusy, buildTask, newRunId, mergeState, trimRuns, notification, askOf, waitsForYou,
+  AGENTS_KEY, RUNS_KEY, FOLDERS_KEY, LIVE, MAX_RUNNING, MAX_AGENTS, DEFAULT_AGENTS, cleanAgents, folderBusy, buildTask, textTokens, newRunId, mergeState, trimRuns, notification, askOf, waitsForYou,
 } from './agents.js';
 import { ALLOWED_KEY, addAllowed, ruleFor, rulesOf } from './allowed.js';
 import { loadGuide, loadMemory, learnFrom } from './guide-store.js';
@@ -67,7 +67,7 @@ export async function checkFolder(folder) { return ask({ type: 'agent-folder', f
  * itemId: the work item (work-run.js itemFor) it belongs to, so it shows in the card's chat.
  * For a chat (chat-run.js): prompt (the whole prompt; task stays the short words the card shows), level (what it may do this time), chat: true, chatId and files (images, see chatPrompt).
  * It works right in the folder; agents already working there are named in its instructions.
- * Returns the stored run. Throws AgentError with a plain message.
+ * Returns the stored run, with sentTokens: about how many tokens Tab Desk's part of its first input is, without images. Throws AgentError with a plain message.
  */
 export async function startRun(o) {
   const running = (await listRuns()).filter(r => LIVE.has(r.status));
@@ -83,9 +83,10 @@ export async function startRun(o) {
   const task = o.prompt || [buildTask(o.task, { group: o.group, items: explainItems(guide, o.items, o.task) }), ...(kept?.lines || [])].join('\n'), files = o.files || kept?.files;
   // Memory gets what the rest leaves free, so a long guide never keeps an agent from starting.
   const system = room => buildSystem(a, guide, { folder: o.folder, memory: memory[projectKey(o.folder)] || [], room });
+  const instructions = system(HELPER_ROOM - system(0).length - task.length);
   const reply = await ask({ type: 'agent-start', run: {
     id, folder: o.folder, model: o.model || a.model, effort, level: o.level || a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
-    system: system(HELPER_ROOM - system(0).length - task.length), task, asks: true, allow: rulesOf(await loadAllowed()), minutes: a.minutes, usd: a.usd, name: a.name, ...(files?.length ? { files } : {}),
+    system: instructions, task, asks: true, allow: rulesOf(await loadAllowed()), minutes: a.minutes, usd: a.usd, name: a.name, ...(files?.length ? { files } : {}),
   } }, 240000);
   const rec = mergeState({
     id, agentId: a.id, name: a.name, color: a.color, level: o.level || a.level, group: o.group, groupId: o.groupId ?? null, task: String(o.task).trim(), folder: o.folder,
@@ -97,7 +98,7 @@ export async function startRun(o) {
     await chrome.storage.local.set({ [FOLDERS_KEY]: { ...f, [o.repo]: o.folder } });
   }
   await ensureAlarm();
-  return rec;
+  return { ...rec, sentTokens: textTokens(instructions) + textTokens(task) };
 }
 
 /** Notify once per settled run (the id names the run and when it ended, so two pages make one notification). */

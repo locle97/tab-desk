@@ -270,7 +270,8 @@ function gotHtml(m, { chat }) {
 
 /** How large the agent's first input was, whole: Claude Code adds a lot of its own to what the chat gives. */
 function firstInputLi(m, chat) {
-  const n = m.got.tokens;
+  const n = m.got.tokens, ours = m.got.ours, about = k => (k < 1000 ? 'Less than 1k' : `About ${tokens(k)}`);
+  if (n && ours && ours < n) return `<li class="ch-first"><b>First input: ${n.toLocaleString()} tokens</b><span>${about(ours)} from Tab Desk: your message and what’s listed here.</span><span>${about(n - ours)} from Claude Code: its own instructions and tools, your CLAUDE.md, plugins, skills and MCP servers.</span><span>The total is exact, the split is an estimate. Files it opened after that aren’t in it.</span></li>`;
   if (n) return `<li class="ch-first"><b>First input: ${n.toLocaleString()} tokens</b><span>Your message and what’s listed here, plus what Claude Code adds to every new session: its own instructions and tools, your CLAUDE.md, plugins, skills and MCP servers. Files it opened after that aren’t in it.</span></li>`;
   const started = chat.msgs.some(x => x.from === 'agent' && x.runId === m.runId);
   return `<li class="ch-first"><b>First input: ${started ? 'not counted' : 'counting…'}</b>${started ? '<span>Chats started with helper 1.13.0 or newer show how many tokens it was.</span>' : ''}</li>`;
