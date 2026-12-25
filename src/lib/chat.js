@@ -7,7 +7,7 @@
 //   cardChatsOld: { [work item id]: [chat] }      its earlier ones (History), newest first
 //   chat: { id, since, reopened, closed, resolved (when you resolved it), cutAt, told: { [run id]: hash of the tabs it has }, heard: { [run id]: [ids of messages it was told] }, msgs: [msg] }
 //     yours:       { id, at, from: 'you', text, agentId, agentName, edit, model, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo (the task of an agent you delegated to),
-//                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote } or { note: id, title, quote } (a note of the card's context), got: { msgs, images, tabs, again, context: { now, notes: [{ id, title }] }, tokens (its whole first input, once known) } (what a new agent was given),
+//                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote } or { note: id, title, quote } (a note of the card's context), got: { msgs, images, tabs, again, context: { now, notes: [{ id, title }] }, tokens (its whole first input, once known), ours (about how many of those Tab Desk sent) } (what a new agent was given),
 //                    save: { of (the answer's id, or ''), quote, marked } (you asked to save something to the context) }
 //     an agent's:  { id: '<run>:<n>', at, from: 'agent', runId, agentId, name, text, error, stopped, startedAt, count, steps, level, wrote (what it put in the card's context: context.js) }
 
@@ -308,7 +308,7 @@ export function chatPrompt({ item, msg, chat, run = null, stage = '', items = []
     }
   }
   return { text: out.join('\n'), told: key, heard: said.map(m => m.id), toldContext: kept.told, files,
-    got: !run && (said.length || hasContext(context)) ? { msgs: said.length, images: pics.length, tabs: tabs.length, again, ...(hasContext(context) ? { context: { now: context.now?.text || '', notes: notesOf(context).map(n => ({ id: n.id, title: n.title })) } } : {}) } : null };
+    got: !run ? { msgs: said.length, images: pics.length, tabs: tabs.length, again, ...(hasContext(context) ? { context: { now: context.now?.text || '', notes: notesOf(context).map(n => ({ id: n.id, title: n.title })) } } : {}) } : null };
 }
 
 /* ---------- what the composer starts from ---------- */

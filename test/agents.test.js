@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  cleanAgent, cleanAgents, DEFAULT_AGENTS, buildTask, contextLines, newRunId, mergeState, trimRuns, terminalCommand, runMeta, chipText, doingOf, doingDetail, notification, tokens, MAX_RUNS, runsOfGroup, groupChipText, folderBusy,
+  cleanAgent, cleanAgents, DEFAULT_AGENTS, buildTask, contextLines, newRunId, mergeState, trimRuns, terminalCommand, runMeta, chipText, doingOf, doingDetail, notification, tokens, textTokens, imageTokens, MAX_RUNS, runsOfGroup, groupChipText, folderBusy,
 } from '../src/lib/agents.js';
 
 test('agents: nothing saved gives the starter agents; an empty list stays empty; bad values are cleaned', () => {
@@ -164,4 +164,12 @@ test('token counts read short, and a run keeps its context from the helper', () 
   const r = mergeState({ id: 'a' }, { status: 'running', context: 48210, firstInput: 14200, window: 200000 });
   assert.equal(r.firstInput, 14200);
   assert.deepEqual([r.context, r.window], [48210, 200000]);
+});
+
+test('textTokens and imageTokens: about what the model counts', () => {
+  assert.equal(textTokens(''), 0);
+  assert.equal(textTokens('a'.repeat(2700)), 1000);
+  assert.equal(textTokens('Đăng nhập'), 5, 'accented letters weigh more');
+  assert.equal(imageTokens({ w: 1280, h: 720 }), 46 * 26);
+  assert.equal(imageTokens({ w: 2000, h: 2000 }), 4784);
 });

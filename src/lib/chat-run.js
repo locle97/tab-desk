@@ -3,6 +3,7 @@
 // goes out even when you close Tab Desk right after. Rules and shapes: chat.js.
 
 import { CHATS_KEY, OLD_KEY, emptyChat, syncChat, nextToSend, sessionFor, levelFor, modelFor, chatPrompt, switchChat, closeChat, toResolve, resolveChats, unresolveChats, answerParts, seeOpened } from './chat.js';
+import { imageTokens } from './agents.js';
 import { CONTEXT_KEY, applyContext, undoWrote, forgetNote, putBackNote } from './context.js';
 import { startRun, sayRun, needFiles, refreshRuns, listRuns, resolveRuns, loadAgents, loadFolders } from './agent-runs.js';
 import { loadItems, contextOfTabs, repoOf, folderFor, placeOf, pumpSteps, itemFor } from './work-run.js';
@@ -142,7 +143,8 @@ async function send(itemId, msg) {
       if (!folder) throw new Error('Pick the folder it works in, then try again.');
       const p = chatPrompt({ item, msg, chat, stage, items: about, context }), sent = await withFiles(p);
       const r = await startRun({ agent, level, model, chat: true, chatId: chat.id, itemId, group: item.name, groupId, task: msg.text || 'Look at this', prompt: sent.text, files: sent.files, folder, branch: pr?.head && !/^(main|master)$/.test(pr.head) ? pr.head : '', repo, prUrl: pr?.url || '' });
-      return { id: r.id, p, joined: false };
+      const ours = r.sentTokens + (msg.images || []).reduce((n, i) => n + imageTokens(i), 0);
+      return { id: r.id, p: { ...p, got: { ...p.got, ours } }, joined: false };
     };
     let res;
     if (!run) res = await fresh();
