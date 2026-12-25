@@ -3,7 +3,9 @@
 // History lists the card's earlier chats.
 // Rules: lib/chat.js. Storage: lib/chat-run.js. The background page sends the messages.
 
-import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, chatUsage, findChats, chatResolved, canResolve, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, defaultModel, starters } from './lib/chat.js';
+import { CHATS_KEY, OLD_KEY, MAX_IMAGES, chatLine, chatUsage, findChats, chatResolved, canResolve, syncChat, runsOfChat, sessionFor, chatWait, answerParts, yesNo, canFix, wantsEdit, defaultAgent, defaultEdit, defaultModel, starters, saveOf, savedBy } from './lib/chat.js';
+import { hasContext, notesIn } from './lib/context.js';
+import { contextOfItem } from './context-ui.js';
 import * as CR from './lib/chat-run.js';
 import * as IM from './lib/images.js';
 import * as WR from './lib/work-run.js';
@@ -40,6 +42,7 @@ const ICO = {
   send: SVG('<path d="M12 19V5M6 11l6-6 6 6"/>', 2.2), stop: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg>', down: SVG('<path d="m7 10 5 5 5-5"/>'),
   clock: SVG('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'), find: SVG('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>'), x: SVG('<path d="m6 6 12 12M18 6 6 18"/>', 2.4),
   img: SVG('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m5 17.5 5-4.5 3 2.5 3-3 4 4"/>'), page: SVG('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c3 3 3 14 0 17M12 3.5c-3 3-3 14 0 17"/>', 1.5),
+  note: SVG('<path d="M6.5 4h11v16l-5.5-4-5.5 4z"/>'),
   ok: SVG('<path d="m5 12.5 4.5 4.5L19 7.5"/>', 2.2),
   eye: SVG('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>'), pen: SVG('<path d="M4 20l1-4L16.5 4.5l3 3L8 19z"/>'),
 };
@@ -61,6 +64,11 @@ export async function initChat(c) {
   document.addEventListener('pointerdown', e => { if (menu && !e.target.closest('.ch-menu, .ch-who, .ch-model')) { menu = null; document.querySelector('.ch-menu')?.remove(); } });
   document.addEventListener('paste', onPaste);
   document.addEventListener('change', e => { if (e.target.matches?.('[data-permwide]')) { const q = e.target.closest('[data-ask]').dataset.ask; e.target.checked ? wideAsks.add(q) : wideAsks.delete(q); } if (e.target.matches?.('[data-chpics]')) { const r = rowOfEl(e.target); if (r) addImages(r, [...e.target.files]); } });
+  // Marking words in the chat offers to save them.
+  document.addEventListener('pointerup', e => { if (!e.target.closest?.('.ch-mark')) setTimeout(offerSave); });
+  document.addEventListener('keyup', e => { if (e.shiftKey || e.key === 'Shift') offerSave(); });
+  document.addEventListener('selectionchange', () => { if (!selecting()) hideMark(); });
+  document.addEventListener('scroll', hideMark, true);
   setInterval(watching, 5000);
 }
 
@@ -68,6 +76,62 @@ let held = false;
 function selecting() { const s = document.getSelection(); return !!s && !s.isCollapsed && !!s.anchorNode?.parentElement?.closest('.ch-log'); }
 /** True while text in the chat is marked: a redraw would lose it. */
 export const hold = () => (held = selecting());
+
+/* ---------- saving to the card's context ---------- */
+
+let mark = null;
+const hideMark = () => { mark?.remove(); mark = null; };
+/** A button at the words you marked: save them to the context. */
+function offerSave() {
+  hideMark();
+  if (!selecting()) return;
+  const s = document.getSelection(), quote = s.toString().trim(), from = s.anchorNode.parentElement, to = s.focusNode?.parentElement;
+  const r = rowOfEl(from);
+  if (quote.length < 3 || !r || to?.closest('.ch-log') !== from.closest('.ch-log')) return;
+  const { chat } = chatOf(r), said = [from, to].map(n => n.closest('[data-msg]')?.dataset.msg).find(id => chat.msgs.some(m => m.id === id && m.state !== 'queued'));
+  if (!said || !targetOf(r, chat)) return;
+  const box = s.getRangeAt(0).getBoundingClientRect(), log = from.closest('.ch-log').getBoundingClientRect();
+  mark = document.createElement('button');
+  mark.type = 'button'; mark.className = 'ch-mark'; mark.innerHTML = `${ICO.note}Save to context`; mark.title = 'The agent writes this down for later chats on this card';
+  document.body.append(mark);
+  const top = box.top - mark.offsetHeight - 8;
+  mark.style.top = `${Math.max(8, top < log.top ? Math.min(box.bottom + 8, log.bottom - mark.offsetHeight - 8) : top)}px`;
+  mark.style.left = `${Math.max(8, Math.min(box.left + box.width / 2 - mark.offsetWidth / 2, innerWidth - mark.offsetWidth - 8))}px`;
+  mark.onpointerdown = e => e.preventDefault(); // keeps the words marked
+  mark.onclick = () => { hideMark(); document.getSelection().removeAllRanges(); saveToContext(r, { of: said, quote, marked: true }); };
+}
+/** Have the agent that said it write it down, in its own session, as it's allowed now. save: { of, quote, marked }. */
+function saveToContext(r, save) {
+  const { chat } = chatOf(r), m = chat.msgs.find(x => x.id === save.of);
+  const agent = (m?.from === 'agent' && AG.agentList().find(a => a.id === m.agentId)) || targetOf(r, chat);
+  return sendMessage(r, 'Save to context', { agent, keep: true, save });
+}
+
+/** What an answer put in the context: a line each. */
+function wroteHtml(m, item) {
+  const esc = ctx.esc, has = id => contextOfItem(item).notes.some(n => n.id === id);
+  const line = (says, title, acts = '', cls = '') => `<div class="ch-wrote${cls}" role="status">${ICO.note}<span>${says}${title ? ` <b>${esc(title)}</b>` : ''}</span>${acts}</div>`;
+  const see = (id = '') => `<button class="link" data-act="cx-show" data-note="${esc(id)}" type="button">Open</button>`;
+  return m.wrote.map((w, i) => {
+    if (w.undone) return '';
+    const undo = btn('unwrite', 'Undo', { cls: 'link', data: ` data-wrote="${esc(m.id)}" data-i="${i}"` });
+    if (w.op === 'now') return line('Updated in context:', 'Where it stands', see());
+    if (w.op === 'secret') return line('Not saved, since it looks like it holds a secret:', w.title, '', ' no');
+    if (w.op === 'forget') return line(w.full ? 'Dropped, since the context was full:' : 'Dropped from context:', w.title, has(w.id) ? '' : undo, ' no');
+    return line(w.again ? 'Updated in context:' : 'Saved to context:', w.title, has(w.id) ? see(w.id) + undo : '');
+  }).join('') || (m.wrote.length ? '' : line('The context already says this.', '', see()));
+}
+/** Under a message: what you asked to save from it, on its way or done. */
+function savesHtml(m, { chat, item, waitOf }) {
+  const esc = ctx.esc;
+  return chat.msgs.filter(x => x.save?.of === m.id).map(x => {
+    const got = savedBy(chat, x), wait = waitOf(x);
+    if (got) return saveOf(chat, got) && got.wrote ? wroteHtml(got, item) : '';
+    if (x.state === 'failed') return `<div class="ch-wrote no" data-msg="${esc(x.id)}">${ICO.note}<span class="bad">${esc(x.error)}</span>${btn('again', 'Try again', { cls: 'link' })}${btn('unsay', 'Remove', { cls: 'link' })}</div>`;
+    if (wait) return `<div class="ch-wrote no" data-msg="${esc(x.id)}">${ICO.note}<span>${esc(wait.text)}</span>${wait.why === 'folder' ? btn('anyway', 'Save anyway', { cls: 'link' }) : ''}${btn('unsay', 'Cancel', { cls: 'link' })}</div>`;
+    return `<div class="ch-wrote now" role="status">${SPIN}<span>${esc(x.agentName)} is writing the note</span></div>`;
+  }).join('');
+}
 
 /* ---------- the card's chat now ---------- */
 
@@ -81,6 +145,21 @@ const contextOf = r => WR.contextOfTabs(r.g.tabs, prCache, ctx.titleOf);
 /** Runs the chat tells about; the card shows the others apart. */
 export const toldRuns = r => { const { item, chat } = chatOf(r); return [chat, ...oldOf(item)].flatMap(c => runsOfChat(c, item, AG.allRuns())).map(x => x.id); };
 const oldOf = item => (item && older[item.id]) || [];
+/** The card's chats, the open one first. */
+export const chatsOf = r => { const { item, chat } = chatOf(r); return [chat, ...oldOf(item)]; };
+/** Open one of the card's chats at a message. */
+export function showChat(r, chatId, msgId) {
+  const { item, chat } = chatOf(r);
+  listing.delete(r.g.id);
+  const go = () => {
+    // A note you had saved shows under the answer it's about.
+    const c = chatsOf(r).find(x => x.id === chatId), m = c?.msgs.find(x => x.id === msgId), id = (m && saveOf(c, m)?.save.of) || msgId;
+    ctx.renderMain();
+    requestAnimationFrame(() => document.querySelector(`.ch-log [data-msg="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'start' }));
+  };
+  if (chat.id === chatId) return go();
+  CR.openChat(item.id, chatId).then(async () => { ({ all: chats, old: older } = await CR.loadChats()); go(); }).catch(fail);
+}
 /** Open the chat an agent answered in (a click on its notification). */
 export function showRun(r, runId) {
   const { item } = chatOf(r), c = oldOf(item).find(x => runsOfChat(x, item, AG.allRuns()).some(y => y.id === runId));
@@ -118,23 +197,31 @@ export function chatHtml(r) {
   const mine = runsOfChat(chat, item, runs), live = mine.filter(x => LIVE.has(x.status));
   const c = contextOf(r), repo = WR.repoOf(c);
   const agent = targetOf(r, chat);
-  const last = chat.msgs.at(-1);
+  // "Save to context" and its answer show under what is saved, not as talk.
+  const saved = m => (m.save ? chat.msgs.some(x => x.id === m.save.of) : !!saveOf(chat, m) && chat.msgs.some(x => x.id === saveOf(chat, m).save.of));
+  const msgs = chat.msgs.filter(m => !saved(m)), last = msgs.at(-1);
   // What still waits comes after what's being worked on.
   const isWaiting = m => m.from === 'you' && ['queued', 'sending', 'failed'].includes(m.state);
-  const at = chat.msgs.findIndex(isWaiting), cut = at < 0 ? chat.msgs.length : at;
-  const said = chat.msgs.slice(0, cut), rest = chat.msgs.slice(cut);
+  const at = msgs.findIndex(isWaiting), cut = at < 0 ? msgs.length : at;
+  const said = msgs.slice(0, cut), rest = msgs.slice(cut);
   const waitOf = m => (m.state === 'queued' ? chatWait(m, { chat, item, runs, agents }) : null);
   const starting = rest.filter(m => m.state === 'sending' || (m.state === 'queued' && !waitOf(m)));
   const joining = m => m.joined && live.some(x => x.id === m.runId && !(x.taken || []).includes(m.id));
+  // An agent that only writes a note says so there too, unless it asks something.
+  const noting = x => {
+    if (askOf(x)) return false;
+    const open = chat.msgs.filter(y => y.from === 'you' && !savedBy(chat, y) && (y.runId === x.id || (y.state === 'sending' && y.agentId === x.agentId)));
+    return open.length > 0 && open.every(y => y.save && saved(y));
+  };
   const log = [
-    ...said.map(m => (m.from === 'you' ? yours(m, joining(m) ? `${esc(m.agentName)} reads this after its current step` : '') : theirs(m, { repo, last: m === last && !live.length, r, chat, item }))),
-    ...live.map(x => working(x, live.length > 1)),
-    ...rest.map(m => { const w = waitOf(m); return yours(m, w ? `${esc(w.text)}${w.why === 'folder' ? ` ${btn('anyway', 'Send anyway', { cls: 'link' })}` : ''} ${btn('unsay', 'Cancel', { cls: 'link' })}` : m.state === 'failed' ? `<span class="bad">${esc(m.error)}</span> ${btn('again', 'Try again', { cls: 'link' })} ${btn('unsay', 'Remove', { cls: 'link' })}` : ''); }),
+    ...said.map(m => (m.from === 'you' ? yours(m, joining(m) ? `${esc(m.agentName)} reads this after its current step` : '', { chat, item, waitOf }) : theirs(m, { repo, last: m === last && !live.length, r, chat, item, waitOf }))),
+    ...live.filter(x => !noting(x)).map(x => working(x, live.length > 1)),
+    ...rest.map(m => { const w = waitOf(m); return yours(m, w ? `${esc(w.text)}${w.why === 'folder' ? ` ${btn('anyway', 'Send anyway', { cls: 'link' })}` : ''} ${btn('unsay', 'Cancel', { cls: 'link' })}` : m.state === 'failed' ? `<span class="bad">${esc(m.error)}</span> ${btn('again', 'Try again', { cls: 'link' })} ${btn('unsay', 'Remove', { cls: 'link' })}` : '', { chat, item, waitOf }); }),
     ...starting.filter(m => !live.some(x => x.agentId === m.agentId)).map(m => entry(agentOf(m), '', `<div class="ch-now" role="status">${SPIN}<span>Starting…</span></div>`, `s-${m.id}`)),
   ];
   const n = r.g.tabs.length;
   const empty = `<div class="ch-empty"><p class="h">What do you want to know or get done?</p>
-    <p class="s">${n ? `The agent gets this card’s ${n === 1 ? 'tab, and what you noted about it' : `${n} tabs, and what you noted about them`}.` : 'Open tabs in this group, and the agent gets them too.'}</p>
+    <p class="s">${hasContext(contextOfItem(item)) ? `The agent starts with this card’s context${n ? ' and tabs' : ''}.` : n ? `The agent gets this card’s ${n === 1 ? 'tab, and what you noted about it' : `${n} tabs, and what you noted about them`}.` : 'Open tabs in this group, and the agent gets them too.'}</p>
     ${starters(c, { failing: p => prCache[prKey(p.repo, p.number)]?.data?.ci?.state === 'fail' }).map(q => `<button type="button" data-act="ch-idea">${esc(q)}</button>`).join('')}</div>`;
   return `<section class="ch" data-gid="${id}" aria-label="Chat">
     <div class="ch-log" data-gid="${id}" role="log" aria-live="polite" tabindex="-1"><div class="ch-in">${chat.reopened && !chatResolved(chat) && log.length && last.at < chat.reopened ? `<p class="ch-old">This chat is from ${esc(dayOf(last.at))}. Write a message to go on with it: the agents know what was said.</p>` : ''}${log.length ? log.join('') : empty}${canResolve(chat, item, runs) ? `<div class="ch-done">${btn('resolve', `${ICO.ok}Resolve`, { title: RESOLVE })}</div>` : chatResolved(chat) ? '<p class="ch-old">You resolved this chat. Write a message to open it again.</p>' : ''}</div></div>
@@ -166,19 +253,23 @@ function historyHtml(r, item, chat) {
 }
 const SPIN = '<span class="ai-spin" aria-hidden="true"></span>';
 
-function yours(m, under = '') {
+function yours(m, under, o) {
   const esc = ctx.esc;
   if (m.todo) return `<div class="ch-task" data-msg="${esc(m.id)}"><span>Task for ${esc(m.agentName)}</span> ${esc(plain(m.text) || 'Work on this card')}</div>`;
   const text = esc(m.text).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)]/g, u => `<a href="${u}" target="_blank" rel="noreferrer noopener">${u}</a>`);
-  return `<div class="ch-you" data-msg="${esc(m.id)}">${(m.images || []).map(i => picture(i)).join('')}${m.about ? `<div class="ch-under">About: <a href="${esc(m.about.url)}" target="_blank" rel="noreferrer noopener" title="${esc(m.about.url)}">${esc(m.about.title || m.about.url)}</a>${m.about.quote ? `<q>${esc(short(m.about.quote, 200))}</q>` : ''}</div>` : ''}${text ? `<div class="ch-bubble" title="To ${esc(m.agentName)}, ${esc(clock(m.at))}">${text}</div>` : ''}${under ? `<div class="ch-under">${under}</div>` : ''}</div>${m.got ? gotHtml(m) : ''}`;
+  return `<div class="ch-you" data-msg="${esc(m.id)}">${(m.images || []).map(i => picture(i)).join('')}${m.about?.note ? `<div class="ch-under">On the note: ${esc(m.about.title)}</div>` : m.about ? `<div class="ch-under">About: <a href="${esc(m.about.url)}" target="_blank" rel="noreferrer noopener" title="${esc(m.about.url)}">${esc(m.about.title || m.about.url)}</a>${m.about.quote ? `<q>${esc(short(m.about.quote, 200))}</q>` : ''}</div>` : ''}${text ? `<div class="ch-bubble" title="To ${esc(m.agentName)}, ${esc(clock(m.at))}">${text}</div>` : ''}${under ? `<div class="ch-under">${under}</div>` : ''}</div>${savesHtml(m, o)}${m.got ? gotHtml(m, o) : ''}`;
 }
 const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
 /** What an agent was given when it came into the chat: a quiet line, the rest on a click. */
-function gotHtml(m) {
+function gotHtml(m, { chat }) {
   const esc = ctx.esc, g = m.got, open = given.has(m.id), n = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
-  return `<div class="ch-got" data-msg="${esc(m.id)}"><span>${esc(m.agentName)} ${g.again ? 'started again' : 'joined'} and got this whole chat.</span> ${btn('got', 'See what it got', { cls: 'link', data: ` aria-expanded="${open}"` })}
-    ${open ? `<ul><li>${g.msgs === 1 ? 'The earlier message' : `All ${g.msgs} earlier messages`}, word for word</li>${g.images ? `<li>${n(g.images, 'image')} from the chat, as ${g.images === 1 ? 'a file' : 'files'} it can open</li>` : ''}${g.tabs ? `<li>The card’s ${n(g.tabs, 'tab')}</li>` : ''}<li>Your Agent guide, and what agents remember about this folder</li></ul>` : ''}</div>`;
+  const seen = new Set([...(chat.opened?.[m.runId] || []), ...notesIn(AG.allRuns().find(x => x.id === m.runId)?.steps)]);
+  return `<div class="ch-got" data-msg="${esc(m.id)}"><span>${esc(m.agentName)} ${!g.msgs ? 'started with this card’s context.' : `${g.again ? 'started again' : 'joined'} and got this whole chat${g.context ? ' and the card’s context' : ''}.`}</span> ${btn('got', open ? 'Hide' : 'See what it got', { cls: 'link', data: ` aria-expanded="${open}"` })}
+    ${open ? `<ul>${g.context ? ctxLis(g.context, seen) : ''}${!g.msgs ? '' : `<li>${g.msgs === 1 ? 'The earlier message' : `All ${g.msgs} earlier messages`}, word for word</li>`}${g.images ? `<li>${n(g.images, 'image')} from the chat, as ${g.images === 1 ? 'a file' : 'files'} it can open</li>` : ''}${g.tabs ? `<li>The card’s ${n(g.tabs, 'tab')}</li>` : ''}<li>Your Agent guide, and what agents remember about this folder</li></ul>` : ''}</div>`;
 }
+
+/** Where the card stood, and the notes it could open; seen: those it did. */
+const ctxLis = (c, seen) => `${c.now ? `<li>Where it stands: ${ctx.esc(plain(c.now))}</li>` : ''}${c.notes.length ? `<li>The notes’ titles, to open the ones it needs<div class="ch-notes">${c.notes.map(n => `<div><span>${ctx.esc(n.title)}</span>${seen.has(n.id) ? '<b>Opened</b>' : ''}</div>`).join('')}</div></li>` : ''}`;
 
 /* ---------- images ---------- */
 
@@ -219,11 +310,11 @@ async function addImages(r, files) {
   }
   focus(id);
 }
-/** Put a page (and the words marked on it) in the next message: { url, title, quote }. */
+/** Put a page (and the words marked on it) in the next message: { url, title, quote }; or a note of the context: { note, title, quote }. */
 export function attachPage(r, about) { listing.delete(r.g.id); setAdded(r.g.id, { about }); }
 function addedHtml(id) {
   const esc = ctx.esc, { images, about } = addedTo(id);
-  return `${about ? `<div class="ch-about">${ICO.page}<span title="${esc(about.url)}">${about.quote ? `“${esc(short(about.quote, 160))}”` : esc(about.title || about.url)}</span>${btn('no-page', ICO.x, { cls: 'ch-x', title: 'Don’t send the page' })}</div>` : ''}${images.length ? `<div class="ch-thumbs">${images.map(i => `<span class="ch-pic"><img data-chpic="${esc(i.id)}"${urlOf(i.id) ? ` src="${urlOf(i.id)}"` : ''} alt="An image to send">${btn('no-pic', ICO.x, { cls: 'ch-x', title: 'Remove the image', data: ` data-pic="${esc(i.id)}"` })}</span>`).join('')}</div>` : ''}`;
+  return `${about?.note ? `<div class="ch-about">${ICO.note}<span title="${esc(about.quote)}">${esc(about.title)}</span>${btn('no-page', ICO.x, { cls: 'ch-x', title: 'Don’t send the note' })}</div>` : about ? `<div class="ch-about">${ICO.page}<span title="${esc(about.url)}">${about.quote ? `“${esc(short(about.quote, 160))}”` : esc(about.title || about.url)}</span>${btn('no-page', ICO.x, { cls: 'ch-x', title: 'Don’t send the page' })}</div>` : ''}${images.length ? `<div class="ch-thumbs">${images.map(i => `<span class="ch-pic"><img data-chpic="${esc(i.id)}"${urlOf(i.id) ? ` src="${urlOf(i.id)}"` : ''} alt="An image to send">${btn('no-pic', ICO.x, { cls: 'ch-x', title: 'Remove the image', data: ` data-pic="${esc(i.id)}"` })}</span>`).join('')}</div>` : ''}`;
 }
 const entry = (a, meta, body, key) => `<article class="ch-msg" data-msg="${ctx.esc(key)}">${AG.avatar(a)}<div class="ch-body"><header><b>${ctx.esc(a.name)}</b>${meta ? `<span>${meta}</span>` : ''}</header>${body}</div></article>`;
 
@@ -250,7 +341,7 @@ function permHtml(x, ask) {
 }
 
 /** An agent's answer. */
-function theirs(m, { repo, last, r, chat, item }) {
+function theirs(m, { repo, last, r, chat, item, waitOf }) {
   const esc = ctx.esc, a = agentOf(m), p = answerParts(m.text), open = stepsOpen.has(m.id);
   const took = m.startedAt && m.at > m.startedAt ? mins(m.at - m.startedAt) : '';
   const steps = m.count ? `${m.count} ${m.count === 1 ? 'step' : 'steps'}${took ? ` in ${took}` : ''}` : '';
@@ -266,14 +357,15 @@ function theirs(m, { repo, last, r, chat, item }) {
     if (m.level === 'read' && (canFix(p) || wantsEdit(m, p))) acts.push(btn('fix', 'Fix it', { cls: 'btn sm primary', title: 'Let it change files, and do what it found' }));
     acts.push(...next.map(q => btn('next', esc(plain(q)), { cls: 'btn sm soft' })));
   }
-  const tools = p.body || p.question ? `<div class="ch-tools">${btn('copy', 'Copy', { cls: 'link', title: 'Copy this answer as Markdown' })}</div>` : '';
+  const tools = p.body || p.question ? `<div class="ch-tools">${btn('copy', 'Copy', { cls: 'link', title: 'Copy this answer as Markdown' })}${btn('save', `${ICO.note}Save to context`, { cls: 'link', title: 'The agent writes this down for later chats on this card' })}</div>` : '';
   return entry(a, `<time title="${esc(new Date(m.at).toLocaleString())}">${esc(clock(m.at))}</time>`, `
     ${steps ? `<div class="ch-tools top">${m.steps.length ? btn('steps', steps, { cls: 'link', data: ` aria-expanded="${open}" data-key="${esc(m.id)}"` }) : `<span>${steps}</span>`}</div>` : ''}${open ? stepList(m.steps) + AG.terminalLink(AG.allRuns().find(x => x.id === m.runId)) : ''}
-    ${p.body ? md(p.body) : !p.question && !m.error && !p.notDone ? '<p class="ch-aside">It finished without saying anything.</p>' : ''}
+    ${p.body ? md(p.body) : !p.question && !m.error && !p.notDone && !p.context.length ? '<p class="ch-aside">It finished without saying anything.</p>' : ''}
     ${p.notDone ? `<div class="ch-box bad"><b>Not done</b>${md(p.notDone)}</div>` : ''}
     ${m.error ? `<div class="ch-box${m.stopped ? '' : ' bad'}">${esc(m.error)}</div>` : ''}
     ${p.question ? `<div class="ch-box ask"><b>${esc(a.name)} needs you</b>${md(p.question)}</div>` : ''}
     ${p.facts.length ? `<div class="ch-learned">Remembered for next time: ${p.facts.map(f => esc(f)).join(' ')}</div>` : ''}
+    ${m.wrote ? wroteHtml(m, item) : ''}${savesHtml(m, { chat, item, waitOf })}
     ${acts.length ? `<div class="ch-acts">${acts.join('')}</div>` : ''}${tools}`, m.id);
 }
 
@@ -286,7 +378,7 @@ function composer(r, { chat, item, agent, live }) {
   const lv = agent.level === 'read' ? 'edit' : agent.level;
   const working = live.some(x => x.agentId === agent.id);
   const plus = addedTo(id), full = !!(plus.images.length || plus.about);
-  const hint = live.some(x => x.agentId === agent.id && askOf(x)) ? 'Or tell it what to do instead' : plus.about && !working ? 'Ask about it' : working ? 'Add something while it works' : chat.msgs.length ? `Reply to ${agent.name}, or @ another agent` : 'Ask a question or say what to do. @ picks an agent.';
+  const hint = live.some(x => x.agentId === agent.id && askOf(x)) ? 'Or tell it what to do instead' : plus.about?.note ? 'Say what to change, or what to do with it' : plus.about && !working ? 'Ask about it' : working ? 'Add something while it works' : chat.msgs.length ? `Reply to ${agent.name}, or @ another agent` : 'Ask a question or say what to do. @ picks an agent.';
   const stop = live.length === 1 && !draft.trim() && !full ? live[0] : null;
   return `<div class="ch-compose" data-gid="${id}">
     ${waiting.has(id) ? `<div class="wk-ask-folder"><label for="chFolder-${id}">Which folder on this computer should it work in? You’re asked once per card.</label><div class="wk-line"><input type="text" id="chFolder-${id}" data-wk="chat" data-chf list="chFolders" spellcheck="false" placeholder="~/code/app" value="${esc(WK.draftOf(`chFolder-${id}`))}">${btn('folder', 'Use this folder', { cls: 'btn sm primary' })}</div>${WK.folderOptions('chFolders')}</div>` : ''}
@@ -299,13 +391,13 @@ function composer(r, { chat, item, agent, live }) {
         <span class="grow"></span>
         ${stop ? `<button class="ch-send stop" data-act="ch-stop" data-run="${esc(stop.id)}" type="button" title="Stop ${esc(stop.name)}" aria-label="Stop ${esc(stop.name)}">${ICO.stop}</button>` : `<button class="ch-send" data-act="ch-send" type="button" title="Send (Enter)" aria-label="Send">${ICO.send}</button>`}</div></div><div class="ch-foot">${usageHtml(chatUsage(chat, item, AG.allRuns(), agent.id))}<p class="ch-keys">Enter sends. ${ALT}+Enter starts a new line. ${PASTE} pastes an image.</p></div></div>`;
 }
-/** Under the message box: how much of its context the agent you write to has in use, and what this chat has cost. */
+/** Under the message box: how much the agent you write to holds of this chat, and what this chat has cost. */
 function usageHtml({ cost, now, run }) {
   const esc = ctx.esc, high = now?.full >= 0.75, pct = Math.round((now?.full || 0) * 100);
-  const why = now && `${now.window ? `${now.name} has ${pct}% of its context in use` : `${now.name} has ${tokens(now.context)} tokens in its context`}: what was said in this chat, and what it read for it. It reads all of that again with every message, so a larger one costs more. New chat starts empty.`;
+  const why = now && `${now.window ? `${now.name} uses ${pct}% of what it can hold` : `${now.name} holds ${tokens(now.context)} tokens`}: what was said in this chat, and what it read for it. It reads all of that again with every message, so a larger one costs more. New chat starts small, with the card’s context.`;
   const open = AG.sessionLink(run);
   if (!now && !cost && !open) return '';
-  return `<p class="ch-usage">${now ? `<span class="ch-ctx${high ? ' high' : ''}" title="${esc(why)}">${now.window ? `<i class="ch-meter" aria-hidden="true"><i style="width:${Math.max(4, pct)}%"></i></i>` : ''}Context ${tokens(now.context)}${now.window ? ` of ${tokens(now.window)}` : ''}${high ? ', nearly full' : ''}</span> ` : ''}${cost ? `<span title="What this chat’s agents have used so far, at API prices, as Claude Code counts it after each answer. On a Claude plan you don’t pay this; it counts toward your plan’s limits.">${money(cost)} so far</span> ` : ''}${open}</p>`;
+  return `<p class="ch-usage">${now ? `<span class="ch-ctx${high ? ' high' : ''}" title="${esc(why)}">${now.window ? `<i class="ch-meter" aria-hidden="true"><i style="width:${Math.max(4, pct)}%"></i></i>` : ''}Chat size ${tokens(now.context)}${now.window ? ` of ${tokens(now.window)}` : ''}${high ? ', nearly full' : ''}</span> ` : ''}${cost ? `<span title="What this chat’s agents have used so far, at API prices, as Claude Code counts it after each answer. On a Claude plan you don’t pay this; it counts toward your plan’s limits.">${money(cost)} so far</span> ` : ''}${open}</p>`;
 }
 const MAC = /Mac/.test(navigator.platform), ALT = MAC ? 'Option' : 'Alt', PASTE = MAC ? '⌘V' : 'Ctrl+V';
 const menuList = () => (menu.model ? modelsFor(rowById(menu.gid)) : matchAgents(menu.query, AG.agentList()));
@@ -328,26 +420,29 @@ function menuHtml(agent) {
 
 /* ---------- keeping your place through redraws ---------- */
 
-let spot = null;
+let spot = null, placing = false;
 /** Before a redraw: where the chat was scrolled, and the code blocks in it. */
 export function keepPlace(openId) {
+  if (placing) return; // drawn twice in a row: the first one knows your place
+  placing = true;
   const el = document.querySelector('.ch-log');
   const same = el && +el.dataset.gid === openId && !toBottom;
   spot = { top: same ? el.scrollTop : 0, end: !same || el.scrollHeight - el.scrollTop - el.clientHeight < 60, sides: [...(el?.querySelectorAll('.md pre, .md-table') || [])].map((n, i) => [i, n.scrollLeft]).filter(x => x[1]) };
   toBottom = false;
   queueMicrotask(() => {
+    placing = false;
     const n = document.querySelector('.ch-log');
     if (!n) { toBottom = true; return; }
     const wide = n.querySelectorAll('.md pre, .md-table');
     for (const [i, x] of spot.sides) if (wide[i]) wide[i].scrollLeft = x;
     // A long answer that just came in starts at its top, not at its end.
-    const lastMsg = [...n.querySelectorAll('[data-msg]')].at(-1);
+    const lastMsg = [...n.querySelectorAll('.ch-in > [data-msg]')].at(-1);
     // What you just sent is in view, wherever you had scrolled to.
     const mine = [...n.querySelectorAll('.ch-you')].at(-1)?.dataset.msg || '', sent = same && mine && mine !== lastYou;
     lastYou = mine;
     if (sent) n.scrollTop = n.scrollHeight;
     else if (!spot.end) n.scrollTop = spot.top;
-    else if (lastMsg && lastMsg.classList.contains('ch-msg') && lastMsg.offsetHeight > n.clientHeight) n.scrollTop = lastMsg.dataset.msg === endOf ? Math.max(spot.top, lastMsg.offsetTop - 12) : lastMsg.offsetTop - 12;
+    else if (lastMsg && lastMsg.classList.contains('ch-msg') && lastMsg.dataset.msg !== endOf && lastMsg.offsetHeight > n.clientHeight) n.scrollTop = lastMsg.offsetTop - 12;
     else n.scrollTop = n.scrollHeight;
     endOf = lastMsg?.dataset.msg || '';
     grow(document.querySelector('.ch-field textarea'));
@@ -426,22 +521,23 @@ export function compose(r, text = '') {
 const NATIVE_NO = 'Chrome didn’t allow talking to the Claude Code helper. Set it up in Settings › General › Cloud › Claude Code.';
 const fail = e => ctx.toast(ctx.esc(e?.message || String(e)));
 
-/** Send a message. o: { agent, edit, keep, images, about }. Asks for a folder first when none is known. Call it inside the click. */
-export function sendMessage(r, text, { agent, edit = false, keep = false, images = [], about = null }) {
+/** Send a message. o: { agent, edit, keep, images, about, save }. Asks for a folder first when none is known. Call it inside the click. */
+export function sendMessage(r, text, { agent, edit = false, keep = false, images = [], about = null, save = null }) {
   const ok = AI.requestNativeAccess();
   const item = WK.itemOf(r), id = r.g.id;
-  const model = modelOf(r, chatOf(r).chat, item, agent);
-  toBottom = true;
-  const back = () => { if (!WK.draftOf(`chMsg-${id}`)) WK.setDraft(`chMsg-${id}`, text); if (images.length || about) setAdded(id, { images, about }); ctx.renderMain(); };
+  // Saving goes on in the session as it is, and leaves you where you read.
+  const model = save ? '' : modelOf(r, chatOf(r).chat, item, agent);
+  toBottom = !save;
+  const back = () => { if (save) return; if (!WK.draftOf(`chMsg-${id}`)) WK.setDraft(`chMsg-${id}`, text); if (images.length || about) setAdded(id, { images, about }); ctx.renderMain(); };
   return (async () => {
     if (!(await ok)) { back(); throw new Error(NATIVE_NO); }
     if (!WR.folderFor(item, agent, AG.folderMap(), WR.repoOf(contextOf(r)))) {
-      waiting.set(id, { text, agent, edit, model, keep, images, about });
+      waiting.set(id, { text, agent, edit, model, keep, images, about, save });
       ctx.renderMain();
       requestAnimationFrame(() => document.getElementById(`chFolder-${id}`)?.focus());
       return;
     }
-    await CR.say(groupOf(r), { text, agent, edit, model, keep, images, about }).catch(e => { back(); throw e; });
+    await CR.say(groupOf(r), { text, agent, edit, model, keep, images, about, save }).catch(e => { back(); throw e; });
   })().catch(fail);
 }
 
@@ -483,6 +579,7 @@ export function handleChatAction(a, el, e, r) {
     case 'ch-yes': reply('Yes, go ahead.'); return true;
     case 'ch-retry': {
       const i = chat.msgs.indexOf(m), asked = chat.msgs.slice(0, i).reverse().find(x => x.from === 'you' && x.runId === m.runId);
+      if (asked?.save) { answered.add(m.id); saveToContext(r, asked.save); return true; }
       const agent = agents.find(x => x.id === m.agentId) || target;
       answered.add(m.id);
       sendMessage(r, m.stopped || !asked ? 'Go on where you stopped.' : asked.text, { agent, ...(m.stopped || !asked ? {} : { images: asked.images, about: asked.about }), edit: !!asked?.edit, keep: !asked || !!asked.todo || !!asked.keep });
@@ -511,6 +608,8 @@ export function handleChatAction(a, el, e, r) {
     case 'ch-anyway': CR.resend(item.id, m.id, { anyway: true }).catch(fail); return true;
     case 'ch-unsay': CR.unsay(item.id, m.id).catch(fail); return true;
     case 'ch-copy': { const p = answerParts(m.text); copy([p.body, p.question].filter(Boolean).join('\n\n'), el); return true; }
+    case 'ch-save': { const p = answerParts(m.text); saveToContext(r, { of: m.id, quote: plain([p.body, p.question].filter(Boolean).join('\n')).trim().slice(0, 300) }); return true; }
+    case 'ch-unwrite': CR.undoWrite(item.id, el.dataset.wrote, +el.dataset.i).catch(fail); return true;
     case 'ch-folder': {
       const input = document.getElementById(`chFolder-${id}`), folder = input.value.trim(), w = waiting.get(id);
       if (!folder) { input.focus(); return true; }

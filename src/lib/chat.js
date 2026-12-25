@@ -7,11 +7,13 @@
 //   cardChatsOld: { [work item id]: [chat] }      its earlier ones (History), newest first
 //   chat: { id, since, reopened, closed, resolved (when you resolved it), cutAt, told: { [run id]: hash of the tabs it has }, heard: { [run id]: [ids of messages it was told] }, msgs: [msg] }
 //     yours:       { id, at, from: 'you', text, agentId, agentName, edit, model, keep, state: 'queued'|'sending'|'sent'|'failed', anyway, joined, runId, error, todo (the task of an agent you delegated to),
-//                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote }, got: { msgs, images, tabs, again } (what a new agent was given) }
-//     an agent's:  { id: '<run>:<n>', at, from: 'agent', runId, agentId, name, text, error, stopped, startedAt, count, steps, level }
+//                    images: [{ id, ext, w, h }] (their bytes: images.js), about: { url, title, quote } or { note: id, title, quote } (a note of the card's context), got: { msgs, images, tabs, again, context: { now, notes: [{ id, title }] } } (what a new agent was given),
+//                    save: { of (the answer's id, or ''), quote, marked } (you asked to save something to the context) }
+//     an agent's:  { id: '<run>:<n>', at, from: 'agent', runId, agentId, name, text, error, stopped, startedAt, count, steps, level, wrote (what it put in the card's context: context.js) }
 
 import { LIVE, MAX_RUNNING, contextLines, isResolved } from './agents.js';
 import { factsOf, withoutFacts } from './guide.js';
+import { takeContext, contextFor, hasContext, notesOf, notesIn, saveRequest } from './context.js';
 import { runningNow, editorIn, newId } from './work.js';
 import { plain } from './markdown.js';
 
@@ -21,6 +23,7 @@ export const MAX_MSGS = 200;
 export const CHAT_OPEN_KEY = 'chatOpen'; // session storage: a page to chat about, from the right-click menu
 export const MAX_OLD = 50;
 export const MAX_IMAGES = 5;
+const MAX_FILES = 20;           // the helper takes this many with a message
 const KEEP_STEPS = 30;          // answers that keep their steps; older ones keep the count
 const SEND_LIMIT_MS = 5 * 60 * 1000;
 export const ASSISTANT = 'assistant';
@@ -33,20 +36,30 @@ export const emptyChat = (since = 0) => ({ id: '', since, told: {}, heard: {}, m
 const signal = w => new RegExp(`^[ \\t>*_-]*${w}:?[*_]*:?[ \\t]*(.+)$`, 'gim');
 const NEEDS_RE = /^[ \t>*_-]*NEEDS YOU:?[*_]*:?[ \t]*([\s\S]+)$/im;
 /**
- * What an agent wrote, split into what the chat shows: { body, question, notDone, next (questions it suggests), facts (to remember) }.
+ * What an agent wrote, split into what the chat shows: { body, question, notDone, next (questions it suggests), facts (to remember), context (what it writes to the card's context) }.
  * Tab Desk's own words (NEEDS YOU: …) never show as they are.
  */
 export function answerParts(text) {
-  let t = withoutFacts(text);
-  const facts = factsOf(text);
+  const { text: said, ops: context } = takeContext(text), facts = factsOf(said);
+  let t = withoutFacts(said);
   const take = (w, n) => { const re = signal(w); const got = [...t.matchAll(re)].map(m => m[1].replace(/[*_]+$/, '').trim()).filter(Boolean).slice(0, n); t = t.replace(re, ''); return got; };
   const next = take('ASK NEXT', 3), notDone = take('NOT DONE', 1)[0] || '';
   // A note for teammates is part of the answer; only its label goes.
   t = t.replace(/^[ \t>*_-]*NOTE FOR THE TEAM:?[*_]*:?[ \t]*/gim, '');
   let question = '';
   t = t.replace(NEEDS_RE, (_, q) => { question = q.replace(/^[*_]+|[*_]+\s*$/g, '').trim(); return ''; });
-  return { body: t.replace(/\n{3,}/g, '\n\n').trim(), question, notDone, next: next.filter(q => q.length <= 160), facts };
+  return { body: t.replace(/\n{3,}/g, '\n\n').trim(), question, notDone, next: next.filter(q => q.length <= 160), facts, context };
 }
+/** An answer with nothing for you to read: it only wrote to the card's context. */
+export const onlyContext = m => { if (m.from !== 'agent' || m.error) return false; const p = answerParts(m.text); return p.context.length > 0 && !p.body && !p.question && !p.notDone; };
+/** The "Save to context" an answer is for, when it says nothing else; null for any other message. */
+export function saveOf(chat, m) {
+  if (!onlyContext(m)) return null;
+  const asked = chat.msgs.slice(0, chat.msgs.indexOf(m)).findLast(x => x.from === 'you' && x.runId === m.runId);
+  return asked?.save ? asked : null;
+}
+/** The answer to a "Save to context", or undefined while there is none. */
+export const savedBy = (chat, ask) => (ask.state === 'sent' ? chat.msgs.slice(chat.msgs.indexOf(ask) + 1).find(m => m.from === 'agent' && m.runId === ask.runId) : undefined);
 /** Can this question be answered with yes or no? */
 export const yesNo = q => /^(?:may|can|could|shall|should|do you want|is it (?:ok|okay|fine)|ok(?:ay)? to|want me)\b[^?]*\?\s*$/i.test(q) && !/\bor\b/i.test(q);
 /** Does an answer from an agent that could only look point at something to change? */
@@ -109,6 +122,17 @@ export function syncChat(chat, item, runs, now = Date.now()) {
   return { ...was, ...(cutAt ? { cutAt } : {}), msgs };
 }
 
+/** Remember which notes of the context the chat's agents opened. The same chat when there's nothing new. */
+export function seeOpened(chat, item, runs) {
+  const was = chat.opened || {};
+  let opened = was;
+  for (const run of runsOfChat(chat, item, runs)) {
+    const had = opened[run.id] || [], now = [...new Set([...had, ...notesIn([...(run.answers || []).flatMap(a => a.steps || []), ...(run.steps || [])])])];
+    if (now.length > had.length) opened = { ...opened, [run.id]: now };
+  }
+  return opened === was ? chat : { ...chat, opened };
+}
+
 /* ---------- history ---------- */
 
 /** A chat put away under History: its steps go (their count stays), to keep storage small. */
@@ -162,7 +186,7 @@ const wordsOf = m => (m.from === 'agent' ? (({ body, question }) => plain([body,
 const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
 /** A chat as a line in the history: { id, title, snip, at, who (agents' names) }. query: what the snippet should show. */
 export function chatLine(chat, query = '') {
-  const first = chat.msgs.find(m => m.from === 'you'), last = chat.msgs.findLast(m => m.from === 'agent');
+  const first = chat.msgs.find(m => m.from === 'you'), last = chat.msgs.findLast(m => m.from === 'agent' && !onlyContext(m));
   let snip = last ? wordsOf(last) || last.error : '';
   const q = fold(query).split(/\s+/).filter(Boolean)[0];
   const hit = q && chat.msgs.filter(m => m !== first).map(wordsOf).find(t => fold(t).includes(q));
@@ -234,7 +258,7 @@ export function unheard(chat, run, msgId) {
   return before.slice(from).filter(m => m.runId !== run.id && !heard?.includes(m.id));
 }
 export const fileOf = img => `${img.id}.${img.ext}`;
-const sayAbout = a => [`${a.title ? `“${a.title}” ` : ''}${a.url}`, ...(a.quote ? ['The words I marked there:', ...clip(a.quote, 4000).split('\n').map(l => `> ${l}`)] : [])].join('\n');
+const sayAbout = a => (a.note ? [`“${a.title}”, a note in this card’s context:`, ...clip(a.quote, 4000).split('\n').map(l => `> ${l}`), '(To correct it, write it again whole, as a CONTEXT NOTE with the same title.)'] : [`${a.title ? `“${a.title}” ` : ''}${a.url}`, ...(a.quote ? ['The words I marked there:', ...clip(a.quote, 4000).split('\n').map(l => `> ${l}`)] : [])]).join('\n');
 /** A message as the agents read it. */
 function lineOf(m, max = Infinity) {
   if (m.from === 'agent') { const p = answerParts(m.text); return `${m.name}: ${clip([p.body, p.question && `(asked) ${p.question}`].filter(Boolean).join('\n') || `(ended without an answer: ${m.error})`, max)}`; }
@@ -246,22 +270,27 @@ const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33
 /**
  * The prompt for a message: { text, told, heard, files, got }. The first one to an agent carries the card (stage, tabs) and the
  * whole chat; later ones only what it hasn't seen, and the tabs when they changed.
- * told, heard: what to remember it was given. files: [{ name, text } | { name, image: id, show }], where show puts the image in front of the
+ * context: the card's (context.js); told: what this run has of it. A new agent gets it all, one that goes on only what others changed.
+ * told, heard, toldContext: what to remember it was given. files: [{ name, text } | { name, image: id, show }], where show puts the image in front of the
  * model and the others are there to open; "tabdesk-file:<name>" in the text becomes the path. got: what a new agent was given, to show you.
  */
-export function chatPrompt({ item, msg, chat, run = null, stage = '', items = [] }) {
+export function chatPrompt({ item, msg, chat, run = null, stage = '', items = [], context = null }) {
   const tabs = contextLines(items), key = hash(tabs.join('\n'));
-  const said = unheard(chat, run, msg.id), files = [];
+  // What was only said to keep the context isn't talk: the others get the context itself.
+  const said = unheard(chat, run, msg.id).filter(m => !m.save && !onlyContext(m)), files = [];
+  const kept = contextFor(context, { run, told: (run && (chat.toldContext?.[run.id] || run.toldContext)) || null });
   const images = msg.images || [];
-  const out = [msg.text.trim() || (images.length ? `Look at the ${images.length === 1 ? 'image' : 'images'}.` : 'Look at this page.')];
+  const out = [msg.save ? saveRequest(msg.save) : msg.text.trim() || (images.length ? `Look at the ${images.length === 1 ? 'image' : 'images'}.` : 'Look at this page.')];
   for (const i of images) files.push({ name: fileOf(i), image: i.id, show: true });
-  if (msg.about) out.push('', '# The page I mean', sayAbout(msg.about));
+  if (msg.about) out.push('', msg.about.note ? '# The note I mean' : '# The page I mean', sayAbout(msg.about));
   if (!run) {
     out.push('', `(My message in the chat of the card “${item.name}”${stage ? `, stage ${stage}` : ''}. I read your answer there, shown as Markdown, and can ask more.)`);
     if (tabs.length) out.push('', '# The card’s tabs and links', ...tabs);
   } else if (chat.told?.[run.id] !== key && tabs.length) out.push('', '# The card’s tabs now', ...tabs);
+  out.push(...kept.lines);
+  files.push(...kept.files);
   const again = !run && said.some(m => m.from === 'agent' && m.agentId === msg.agentId);
-  const pics = said.flatMap(m => m.images || []).slice(-10);
+  const room = Math.min(10, MAX_FILES - 1 - files.length), pics = room > 0 ? said.flatMap(m => m.images || []).slice(-room) : [];
   if (said.length) {
     for (const i of pics) files.push({ name: fileOf(i), image: i.id });
     const all = said.map(m => lineOf(m)).join('\n\n');
@@ -276,14 +305,15 @@ export function chatPrompt({ item, msg, chat, run = null, stage = '', items = []
       out.push(`(All ${said.length} messages, word for word: tabdesk-file:chat.md. Read that file first. The last ${last.length}:)`, '', last.join('\n\n'));
     }
   }
-  return { text: out.join('\n'), told: key, heard: said.map(m => m.id), files, got: !run && said.length ? { msgs: said.length, images: pics.length, tabs: tabs.length, again } : null };
+  return { text: out.join('\n'), told: key, heard: said.map(m => m.id), toldContext: kept.told, files,
+    got: !run && (said.length || hasContext(context)) ? { msgs: said.length, images: pics.length, tabs: tabs.length, again, ...(hasContext(context) ? { context: { now: context.now?.text || '', notes: notesOf(context).map(n => ({ id: n.id, title: n.title })) } } : {}) } : null };
 }
 
 /* ---------- what the composer starts from ---------- */
 
 /** Who the next message goes to: the last agent in the chat, else the Assistant. */
 export function defaultAgent(chat, agents) {
-  const last = [...(chat?.msgs || [])].reverse().find(m => agents.some(a => a.id === m.agentId));
+  const last = [...(chat?.msgs || [])].reverse().find(m => !m.save && !onlyContext(m) && agents.some(a => a.id === m.agentId));
   return agents.find(a => a.id === last?.agentId) || agents.find(a => a.id === ASSISTANT) || agents[0] || null;
 }
 /**

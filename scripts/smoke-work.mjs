@@ -99,7 +99,7 @@ try {
   step('the team strip shows every agent, ready');
 
   await open('Webhook retries');
-  assert.deepEqual(await page.$$eval('.b-views [role=tab]', ns => ns.map(n => n.dataset.view)), ['chat', 'tabs']);
+  assert.deepEqual(await page.$$eval('.b-views [role=tab]', ns => ns.map(n => n.dataset.view)), ['chat', 'tabs', 'context']);
   await page.locator(FIELD).pressSequentially('Get the checks green @ci', { delay: 20 });
   await page.waitForSelector('.ch-menu [aria-selected=true]:has-text("CI fixer")');
   // A redraw while you type (a tab changed) keeps the words, the caret and the picker.

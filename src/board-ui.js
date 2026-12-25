@@ -27,6 +27,7 @@ import { watchRuleFor, cleanPick } from './lib/ai-core.js';
 import * as AG from './agents-ui.js';
 import * as WK from './work-ui.js';
 import * as CH from './chat-ui.js';
+import * as CX from './context-ui.js';
 import * as GD from './guide-ui.js';
 
 const GROUPS_KEY = 'boardGroups';
@@ -84,6 +85,12 @@ export async function initBoard(c) {
   await GD.initGuide(ctx).catch(e => console.error('The agent guide failed to load', e));
   await WK.initWork({ ...ctx, rowsNow: () => rows, openRunCard }).catch(e => console.error('Work items failed to start', e));
   await CH.initChat({ ...ctx, rowsNow: () => rows }).catch(e => console.error('Chats failed to start', e));
+  const chatView = r => { views.set(r.g.id, 'chat'); };
+  await CX.initContext({
+    ...ctx,
+    discuss: (r, about) => { chatView(r); CH.attachPage(r, about); CH.compose(r); },
+    openChat: (r, chatId, msgId) => { chatView(r); CH.showChat(r, chatId, msgId); },
+  }).catch(e => console.error('The cards’ context failed to load', e));
   // Watchers that asked the AI (removed) are dropped (redrawn on the change).
   W.migrateWatchers().catch(e => console.error('Watchers failed to migrate', e));
   const away = awayFor(meta.lastActive);
@@ -377,7 +384,7 @@ export function reveal() {
 }
 
 const CLOSE = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
-const views = new Map(); // group id → the part of the open card you're on: 'chat' or 'tabs'
+const views = new Map(); // group id → the part of the open card you're on: 'chat', 'tabs' or 'context'
 let full = false;         // the open card takes the whole page
 const MORE = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
 const GROW = '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg>';
@@ -437,7 +444,7 @@ function detail(r) {
   // Watchers whose tab was closed or moved to another group: shown once, so they can be dismissed.
   const lost = r.watchers.filter(w => !r.g.tabs.some(t => W.watchesTab(w, t)));
   const color = r.stage === 'done' ? 'green' : LANE_COLOR[r.stage];
-  const view = views.get(r.g.id) || 'chat';
+  const view = views.get(r.g.id) || 'chat', kept = CX.contextOf(r);
   const wide = full && !ctx.PANEL;
   const seg = (key, label, n = 0) => `<button type="button" role="tab" data-act="b-view" data-view="${key}" aria-selected="${view === key}">${label}${n ? ` <span class="n">${n}</span>` : ''}</button>`;
   return `<aside class="b-detail v-${view}${wide ? ' full' : ''}${shownId === r.g.id ? '' : ' enter'}" data-bgid="${r.g.id}" data-lane="${r.stage}" aria-label="${esc(r.name)}">
@@ -449,9 +456,9 @@ function detail(r) {
       <button class="icon-btn" data-act="b-menu" type="button" aria-haspopup="menu" title="Color, rename, save and close" aria-label="More for this task">${MORE}</button>
       ${ctx.PANEL ? '' : wide ? `${CH.chatLinks(r)}<button class="link" data-act="b-full" type="button">Back to the board</button>` : `<button class="icon-btn" data-act="b-full" type="button" title="Open as a full page" aria-label="Open as a full page">${GROW}</button>`}
       <button class="icon-btn" data-act="b-close" type="button" title="Close (Esc)" aria-label="Close">${CLOSE}</button></header>
-    <div class="b-views"><div role="tablist" aria-label="Parts of this card">${seg('chat', 'Chat')}${seg('tabs', 'Tabs', tabs.length)}</div>${CH.chatLinks(r)}</div>
+    <div class="b-views"><div role="tablist" aria-label="Parts of this card">${seg('chat', 'Chat')}${seg('tabs', 'Tabs', tabs.length)}${seg('context', 'Context', kept.notes.length)}</div>${CH.chatLinks(r)}</div>
     ${CH.chatHtml(r)}
-    <div class="b-side"><div class="b-part p-tabs"><div class="b-label">Tabs</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}
+    <div class="b-side"><div class="b-part p-context${kept.now || kept.notes.length ? '' : ' none'}"><div class="b-label">Context</div>${CX.contextHtml(r, CH.chatsOf(r))}</div><div class="b-part p-tabs"><div class="b-label">Tabs</div>${tabs.length ? `<ul class="b-tablist">${tabs.map(tabLi).join('')}</ul>` : '<p class="b-dim">No tabs in this group.</p>'}
         ${inboxPart(r)}
         ${lost.length ? `<div class="b-lost"><div class="b-label">Its tab was closed</div><ul class="b-wlist">${lost.map(w => wLi(w, true)).join('')}</ul></div>` : ''}${AG.cardSection(r.name, new Set(CH.toldRuns(r)))}</div>
       <footer class="b-dfoot">${WK.folderLine(r)}<button class="link" data-act="ag-delegate" type="button" title="Pick the agent, model, folder and what it gets">Delegate with options</button></footer></div>
@@ -728,6 +735,8 @@ export function handleBoardAction(a, el, e) {
   const r = rowOf(id);
   if (a.startsWith('wk-')) { if (r) selId = id; return WK.handleWorkAction(a, el, e, r); }
   if (a.startsWith('ch-')) { if (r) selId = id; return CH.handleChatAction(a, el, e, r); }
+  if (a === 'cx-show') { if (r) { selId = id; views.set(id, 'context'); CX.showNote(el.dataset.note); ctx.renderMain(); } return true; }
+  if (a.startsWith('cx-')) { if (r) selId = id; return CX.handleContextAction(a, el, r); }
   if (a === 'md-copy') { CH.copy(el.closest('.md-code').querySelector('code').innerText, el); return true; }
   if (a.startsWith('ag-')) { if (r) selId = id; return AG.handleAgentAction(a, el, e, r); }
   switch (a) {

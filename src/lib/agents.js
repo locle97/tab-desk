@@ -10,6 +10,7 @@
 
 import { CLAUDE_EFFORTS } from './ai-core.js';
 import { withoutFacts } from './guide.js';
+import { takeContext, withoutContext } from './context.js';
 import { plain } from './markdown.js';
 import { askWords } from './allowed.js';
 
@@ -101,7 +102,7 @@ const lineOf = name => new RegExp(`^[ \\t>*_-]*${name}:?[*_]*:?[ \\t]*(.+)$`, 'i
 const NOTE_RE = lineOf('NOTE FOR THE TEAM'), NOT_DONE_RE = lineOf('NOT DONE');
 /** What a finished run's last message says: { summary, notDone (why it isn't finished, or '') }. */
 export function finishOf(text) {
-  const t = withoutFacts(text);
+  const t = withoutFacts(withoutContext(text));
   const pick = re => (re.exec(t)?.[1] || '').replace(/[*_]+$/, '').trim();
   const summary = t.replace(/^\s*ASK NEXT:.*$/gim, '').replace(NOTE_RE, '').replace(NOT_DONE_RE, '').replace(/\n{3,}/g, '\n\n').trim();
   return { summary, notDone: pick(NOT_DONE_RE) };
@@ -286,6 +287,9 @@ export function chipText(run) {
   return { done: run.talk ? `${n} answered` : `${n} done`, needs_you: `${n} needs you`, failed: `${n} failed`, stopped: `${n} stopped` }[run.status] || n;
 }
 
+/** What an answer that only wrote to the card's context says in a notification. */
+const savedLine = text => { const n = takeContext(text).ops.find(o => o.op === 'note'); return n ? `Saved to context: ${n.title}` : ''; };
+
 /** A notification's title and message for a run that settled. */
 export function notification(run) {
   const where = run.group ? ` · ${run.group}` : '', ask = askOf(run);
@@ -293,7 +297,7 @@ export function notification(run) {
   const notDone = run.status === 'done' ? finishOf(run.result).notDone : '';
   if (notDone) return { title: `${run.name} couldn’t finish${where}`.slice(0, 120), message: notDone.slice(0, 300) };
   const title = { done: `${run.name} ${run.talk ? 'answered' : 'finished'}${where}`, needs_you: `${run.name} needs you${where}`, failed: `${run.name} failed${where}`, stopped: `${run.name} stopped${where}` }[run.status] || `${run.name}${where}`;
-  const first = s => plain(withoutFacts(s).replace(/\n?NEEDS YOU:.*$/is, '').replace(/^\s*ASK NEXT:.*$/gim, ''));
-  const message = run.status === 'needs_you' ? plain(run.question) : run.status === 'done' ? first(run.result) : run.error || first(run.result);
+  const first = s => plain(withoutFacts(withoutContext(s)).replace(/\n?NEEDS YOU:.*$/is, '').replace(/^\s*ASK NEXT:.*$/gim, ''));
+  const message = run.status === 'needs_you' ? plain(run.question) : run.status === 'done' ? first(run.result) || savedLine(run.result) : run.error || first(run.result);
   return { title: title.slice(0, 120), message: String(message || '').slice(0, 300) };
 }
