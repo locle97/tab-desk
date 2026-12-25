@@ -1007,7 +1007,8 @@ export function foldLog(st, line, now = Date.now()) {
   }
   if (kind === 'init') return { ...s, status: 'running', updatedAt: now, cwd: /\bcwd=(\/\S+)/.exec(text)?.[1] || s.cwd };
   if (kind === 'assistant') {
-    if (!text.trim()) return s;
+    // It thought: the log says only that, also between the parts of an answer.
+    if (!text.trim() || text.trim() === '[thinking]') return s;
     const said = answerOf(text);
     // The parts of one answer count as one.
     if (s.part) s = { ...s, steps: s.steps.at(-1)?.kind === 'say' ? s.steps.slice(0, -1) : s.steps };
