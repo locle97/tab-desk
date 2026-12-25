@@ -35,7 +35,7 @@ import { join, dirname, delimiter, isAbsolute, relative, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '1.16.0';
+export const VERSION = '1.17.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = Number(process.env.TABDESK_CLAUDE_TIMEOUT_MS) || 120000;
@@ -731,7 +731,8 @@ export function whereText({ cwd, prBranch = '', others = [], level, cloudBranch 
 const CLOUD_TIMEOUT_MS = Number(process.env.TABDESK_CLOUD_TIMEOUT_MS) || 90000;
 const CLOUD_URL_RE = /https:\/\/claude\.ai\/code\/((?:session|cse)_[A-Za-z0-9]+)/;
 const cloudError = (message, code = 'cloud') => ({ ok: false, code, message });
-const noColors = s => String(s).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>78]/g, '').replace(/\r/g, '');
+// Windows moves the cursor instead of printing line breaks and runs of spaces.
+export const noColors = s => String(s).replace(/\x1b\[\d*(?:;\d*)?[Hf]/g, '\n').replace(/\x1b\[\d*C/g, ' ').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>78]/g, '').replace(/\r/g, '');
 const NEXT_PART = ': next part';
 const oneBranch = b => `+refs/heads/${b}:refs/remotes/origin/${b}`;
 
@@ -785,17 +786,96 @@ The person reads your last message in Tab Desk, not here, so put all they need i
 - Stay under 1,800 characters. When it can’t be shorter, send it in parts of up to 1,800: after each part but the last, run the command \`${NEXT_PART}\` and nothing else.
 Don’t mention these marks.`;
 
-/** Run a command in a terminal of its own and return what it printed. stop(text): kill it early. */
-function inTerminal(command, { cwd, env, timeout, stop }) {
-  return new Promise(done => {
-    const sh = `stty cols 500 rows 50 2>/dev/null; ${command}`;
-    const args = process.platform === 'darwin' ? ['-q', '/dev/null', '/bin/sh', '-c', sh] : ['-qec', sh, '/dev/null'];
+/* A hidden terminal, which `claude --cloud` wants */
+
+/** Quote an argument for a Windows command line, the way programs there read it back. */
+export const winArg = a => (/^[^\s"]+$/.test(a) ? a : `"${String(a).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`);
+
+/** What a .cmd that npm made starts: [program, ...first arguments]. Through cmd.exe, a prompt would lose its lines. null: can't tell. */
+export function behindShim(cmd) {
+  if (!/\.(cmd|bat)$/i.test(cmd)) return [cmd];
+  let text = '';
+  try { text = readFileSync(cmd, 'utf8'); } catch { return null; }
+  const m = /"%(?:~dp0|dp0%)\\?([^"%]+\.(exe|[cm]?js))"\s+%\*/i.exec(text);
+  const to = m && join(dirname(cmd), ...m[1].split('\\'));
+  return to && isFile(to) ? (m[2].toLowerCase() === 'exe' ? [to] : [process.execPath, to]) : null;
+}
+
+// Windows' own hidden terminal (ConPTY, in Windows 10 since 1809). Node can't open one, so PowerShell compiles and runs this.
+const WIN_TERMINAL = `using System; using System.ComponentModel; using System.IO; using System.Runtime.InteropServices; using System.Threading; using Microsoft.Win32.SafeHandles;
+public static class TabDeskTerminal {
+  [StructLayout(LayoutKind.Sequential)] struct Size { public short X, Y; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup {
+    public int cb; public string reserved, desktop, title; public int x, y, xSize, ySize, xChars, yChars, fill, flags; public short show, cbReserved;
+    public IntPtr reserved2, stdIn, stdOut, stdErr, attributes; }
+  [StructLayout(LayoutKind.Sequential)] struct Started { public IntPtr process, thread; public int pid, tid; }
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool CreatePipe(out SafeFileHandle read, out SafeFileHandle write, IntPtr security, int size);
+  [DllImport("kernel32.dll")] static extern int CreatePseudoConsole(Size size, SafeFileHandle input, SafeFileHandle output, uint flags, out IntPtr console);
+  [DllImport("kernel32.dll")] static extern void ClosePseudoConsole(IntPtr console);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size, IntPtr previous, IntPtr returned);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateProcessW(string app, System.Text.StringBuilder line, IntPtr ps, IntPtr ts, bool inherit, uint flags, IntPtr env, string dir, ref Startup startup, out Started started);
+  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out int code);
+  static void Check(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+  public static int Run(string line) {
+    SafeFileHandle inRead, inWrite, outRead, outWrite; IntPtr console, size = IntPtr.Zero;
+    Check(CreatePipe(out inRead, out inWrite, IntPtr.Zero, 0)); Check(CreatePipe(out outRead, out outWrite, IntPtr.Zero, 0));
+    int hr = CreatePseudoConsole(new Size { X = 500, Y = 50 }, inRead, outWrite, 0, out console);
+    if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+    inRead.Dispose(); outWrite.Dispose();
+    InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+    Startup s = new Startup(); s.cb = Marshal.SizeOf(typeof(Startup)); s.attributes = Marshal.AllocHGlobal(size);
+    s.flags = 0x100; // no handles of ours, or it would print past the terminal
+    Check(InitializeProcThreadAttributeList(s.attributes, 1, 0, ref size));
+    Check(UpdateProcThreadAttribute(s.attributes, 0, (IntPtr)0x20016, console, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero));
+    Started p;
+    Check(CreateProcessW(null, new System.Text.StringBuilder(line), IntPtr.Zero, IntPtr.Zero, false, 0x80000, IntPtr.Zero, null, ref s, out p));
+    Thread reader = new Thread(delegate() {
+      byte[] b = new byte[4096]; int n; Stream to = Console.OpenStandardOutput();
+      try { using (FileStream from = new FileStream(outRead, FileAccess.Read)) while ((n = from.Read(b, 0, b.Length)) > 0) { to.Write(b, 0, n); to.Flush(); } } catch (IOException) { }
+    });
+    reader.IsBackground = true; reader.Start();
+    WaitForSingleObject(p.process, 0xFFFFFFFF);
+    int code; GetExitCodeProcess(p.process, out code);
+    ClosePseudoConsole(console); reader.Join(5000); inWrite.Dispose();
+    return code;
+  }
+}`;
+
+/** Start a command in a hidden terminal; what it prints comes on stdout. dir: for this run's files. */
+function openTerminal(argv, { cwd, dir }) {
+  if (!WIN) {
+    const sh = 'stty cols 500 rows 50 2>/dev/null; exec "$@"', quoted = argv.map(a => `'${String(a).replace(/'/g, `'\\''`)}'`).join(' ');
+    const line = `set -- ${quoted}; ${sh}`, file = join(dir, 'start.sh');
+    writeFileSync(file, line, 'utf8');
+    const args = process.platform === 'darwin' ? ['-q', '/dev/null', '/bin/sh', file] : ['-qec', '/bin/sh "$TABDESK_START"', '/dev/null'];
     // No pipe for stdin: macOS's script wants a terminal or a file there.
-    const child = spawn('script', args, { cwd, env: { ...childEnv(), TERM: 'xterm-256color', SHELL: '/bin/sh', ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    return spawn('script', args, { cwd, env: { ...childEnv(), TERM: 'xterm-256color', SHELL: '/bin/sh', CCR_FORCE_BUNDLE: '', TABDESK_START: file }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  }
+  const code = join(dir, 'terminal.cs'), line = join(dir, 'line.txt');
+  writeFileSync(code, WIN_TERMINAL, 'utf8');
+  writeFileSync(line, argv.map(winArg).join(' '), 'utf8');
+  const env = { ...childEnv(), CCR_FORCE_BUNDLE: '', TABDESK_TERMINAL: code, TABDESK_LINE: line };
+  // Set by PowerShell 7, it makes Windows' own PowerShell load modules it can't use.
+  for (const k of Object.keys(env)) if (k.toLowerCase() === 'psmodulepath') delete env[k];
+  return spawn(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference = 'Stop'; Add-Type -TypeDefinition ([IO.File]::ReadAllText($env:TABDESK_TERMINAL)); exit [TabDeskTerminal]::Run([IO.File]::ReadAllText($env:TABDESK_LINE))"],
+    { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+}
+
+/** Run a command in a hidden terminal and return what it printed. stop(text): end it early. */
+function inTerminal(argv, { cwd, dir, timeout, stop }) {
+  return new Promise(done => {
+    const child = openTerminal(argv, { cwd, dir });
     let out = '', timedOut = false, ended = false;
-    const kill = () => { killTree(child); setTimeout(() => { if (!ended) killTree(child, 'SIGKILL'); }, 3000).unref(); };
+    const kill = () => {
+      if (WIN) { try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } catch {} return; }
+      killTree(child); setTimeout(() => { if (!ended) killTree(child, 'SIGKILL'); }, 3000).unref();
+    };
     const timer = setTimeout(() => { timedOut = true; kill(); }, timeout);
     const add = d => { if (out.length < 512 * 1024) out += d; if (stop(noColors(out))) kill(); };
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', add); child.stderr.on('data', add);
     child.on('error', error => { ended = true; clearTimeout(timer); done({ error, out: '' }); });
     child.on('close', code => { ended = true; clearTimeout(timer); done({ code, out: noColors(out), timedOut }); });
@@ -809,7 +889,6 @@ const TRUST_RE = /trust\s*this\s*(?:repository|folder)/i, SIGNIN_RE = /select\s*
  */
 export async function cloudStart(r) {
   if (!r || typeof r !== 'object' || !RUN_ID_RE.test(String(r.id || ''))) return { ok: false, code: 'bad-request', message: 'Bad agent run.' };
-  if (WIN) return cloudError('Starting agents in the cloud works on macOS and Linux for now. In Settings › Agents, let this one run on this computer.');
   const model = String(r.model || 'sonnet').trim(), task = String(r.task || '').trim(), effort = EFFORTS.includes(r.effort) ? r.effort : DEFAULT_EFFORT, level = AGENT_LEVELS.includes(r.level) ? r.level : 'edit';
   if (!MODEL_RE.test(model)) return { ok: false, code: 'model', message: 'That model name isn’t valid. Try “sonnet”.' };
   if (!task) return { ok: false, code: 'bad-request', message: 'Write a task for the agent.' };
@@ -817,6 +896,8 @@ export async function cloudStart(r) {
   const folder = expandFolder(r.folder);
   const claude = findClaude();
   if (!claude) return { ok: false, ...NO_CLI };
+  const bin = WIN ? behindShim(claude) : [claude];
+  if (!bin) return cloudError(`Tab Desk can’t start a cloud session through ${claude}. Install Claude Code again from claude.com/claude-code, then run the helper’s install script.`);
   const dir = runDir(r.id);
   if (existsSync(dir)) return { ok: false, code: 'bad-request', message: 'That run already exists.' };
   const info = await cloudBranches(folder);
@@ -825,7 +906,9 @@ export async function cloudStart(r) {
   if (!info.branches.includes(r.branch)) return cloudError(`The branch ${r.branch} isn’t in ${info.repo} on GitHub. If it’s a fork’s, or was never pushed, pick another branch or an agent that runs on this computer.`);
   const place = { repo: info.repo, branch: r.branch, to: r.push, pr: !!r.pr, base: info.def };
   const text = [String(r.system || '').trim(), cloudWhere({ ...place, level }), `# The task\n${task}`].filter(Boolean).join('\n\n');
-  if (text.length > MAX_TASK) return { ok: false, code: 'bad-request', message: 'The task and instructions are too long.' };
+  const argv = [...bin, '--model', model, '--effort', effort, '--name', cut1(`${r.name || 'Agent'} · ${r.group || info.repo}`, 80), '--cloud', text];
+  // Windows takes no longer command line than this.
+  if (text.length > MAX_TASK || (WIN && argv.map(winArg).join(' ').length > 32000)) return { ok: false, code: 'bad-request', message: 'The task and instructions are too long.' };
 
   const top = await topOf(folder);
   const f = await git(['fetch', '--no-tags', 'origin', oneBranch(r.branch)], top, 120000);
@@ -839,17 +922,14 @@ export async function cloudStart(r) {
     const w = await git(['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--no-checkout', '--detach', at, commit], top, 60000);
     if (w.code !== 0) return fail(cloudError(`Git couldn’t get ${r.branch} ready: ${cut1(w.err || w.out, 300)}`));
     // Its files aren't there on purpose: git mustn't take them for deleted.
-    const idx = await run('/bin/sh', ['-c', 'git read-tree HEAD && git ls-files -z | git update-index -z --skip-worktree --stdin'], { cwd: at, timeout: 60000 });
+    // As an alias, so that Git runs it in the shell it brings along on Windows.
+    const idx = await git(['-c', 'alias.tabdesk-empty=!git read-tree HEAD && git ls-files -z | git update-index -z --skip-worktree --stdin', 'tabdesk-empty'], at, 60000);
     if (idx.code !== 0) return fail(cloudError(`Git couldn’t get ${r.branch} ready: ${cut1(idx.err, 300)}`));
-    writeFileSync(join(dir, 'prompt.txt'), text, 'utf8');
-    res = await inTerminal('exec "$TABDESK_BIN" --model "$TABDESK_MODEL" --effort "$TABDESK_EFFORT" --name "$TABDESK_NAME" --cloud "$(cat "$TABDESK_PROMPT")"', {
-      cwd: at, timeout: CLOUD_TIMEOUT_MS, stop: t => !CLOUD_URL_RE.test(t) && (TRUST_RE.test(t) || SIGNIN_RE.test(t)),
-      env: { TABDESK_BIN: claude, TABDESK_MODEL: model, TABDESK_EFFORT: effort, TABDESK_NAME: cut1(`${r.name || 'Agent'} · ${r.group || info.repo}`, 80), TABDESK_PROMPT: join(dir, 'prompt.txt'), CCR_FORCE_BUNDLE: '' },
-    });
+    res = await inTerminal(argv, { cwd: at, dir, timeout: CLOUD_TIMEOUT_MS, stop: t => !CLOUD_URL_RE.test(t) && (TRUST_RE.test(t) || SIGNIN_RE.test(t)) });
   } finally { await git(['worktree', 'remove', '--force', at], top, 60000); }
   const url = CLOUD_URL_RE.exec(res.out);
   if (!url) {
-    if (res.error) return fail(cloudError(res.error.code === 'ENOENT' ? 'Starting in the cloud needs the `script` command, which this computer doesn’t have.' : `Claude Code didn’t start: ${res.error.message}`));
+    if (res.error) return fail(cloudError(res.error.code === 'ENOENT' ? `Starting in the cloud needs ${WIN ? 'Windows PowerShell' : 'the `script` command'}, which this computer doesn’t have.` : `Claude Code didn’t start: ${res.error.message}`));
     if (TRUST_RE.test(res.out)) return fail(cloudError(`Claude Code asks once whether you trust this repository. Run \`claude\` in ${top} in a terminal, say yes, then try again.`));
     if (SIGNIN_RE.test(res.out)) return fail({ ok: false, ...classify('not logged in') });
     if (res.timedOut) return fail(cloudError('Claude Code didn’t say whether the cloud session started. Look at claude.ai/code before you try again, so it doesn’t run twice.'));
@@ -927,7 +1007,8 @@ export function foldLog(st, line, now = Date.now()) {
   }
   if (kind === 'init') return { ...s, status: 'running', updatedAt: now, cwd: /\bcwd=(\/\S+)/.exec(text)?.[1] || s.cwd };
   if (kind === 'assistant') {
-    if (!text.trim()) return s;
+    // It thought: the log says only that, also between the parts of an answer.
+    if (!text.trim() || text.trim() === '[thinking]') return s;
     const said = answerOf(text);
     // The parts of one answer count as one.
     if (s.part) s = { ...s, steps: s.steps.at(-1)?.kind === 'say' ? s.steps.slice(0, -1) : s.steps };

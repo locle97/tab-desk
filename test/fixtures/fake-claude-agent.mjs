@@ -68,7 +68,7 @@ if (args[0] === 'mcp') {
       if (/fail/.test(task)) { line(at(8), 'result: error_during_execution is_error=true turns=1 duration=? errors=["API Error: 529 overloaded"]'); continue; }
       if (/long/.test(task)) { line(at(6), `assistant: ${flat(marked('First part.\n\n- one'), 2000)}`); line(at(6), 'tool_use Bash: {"command":": next part"}'); line(at(6), 'tool_result: '); }
       const text = /\bwhy\b/i.test(task) ? marked(MARKDOWN) : /endless/.test(task) ? marked(`\`\`\`\n${'x '.repeat(1500)}`) : /long/.test(task) ? marked('- two\n\nThe end.') : /\bask\b/.test(task) ? 'I need a key. NEEDS YOU: Where is it?' : `Done in the cloud: ${task}`;
-      line(at(8), `assistant: ${flat(text, 2000)}`); line(at(8), `result: success is_error=false turns=3 duration=? — ${flat(text, 1000)}`);
+      line(at(8), 'assistant: [thinking]'); line(at(8), `assistant: ${flat(text, 2000)}`); line(at(8), `result: success is_error=false turns=3 duration=? — ${flat(text, 1000)}`);
     }
     return out;
   };
