@@ -96,7 +96,7 @@ export function folderLine(r) {
   if (!folder) return '';
   const key = `wkFolder-${id}`;
   if (moving.has(id)) return `<div class="wk-ask-folder"><label for="${key}">Which folder on this computer should agents work in?</label><div class="wk-line"><input type="text" id="${key}" data-wk="folder" list="wkFolders" spellcheck="false" value="${esc(drafts.get(key) ?? folder)}"><button class="btn sm primary" data-act="wk-folder" type="button">Use this folder</button></div>${folderOptions('wkFolders')}</div>`;
-  return `<span class="wk-folder" title="${esc(folder)}">Agents work in <b>${esc(folder.split(/[\\/]/).filter(Boolean).at(-1) || folder)}</b> <button class="link" data-act="wk-refolder" type="button">Change</button> <button class="link" data-act="wk-guide" type="button" title="This project’s context and memory">Context</button></span>`;
+  return `<span class="wk-folder" title="${esc(folder)}">Agents work in <b>${esc(folder.split(/[\\/]/).filter(Boolean).at(-1) || folder)}</b> <button class="link" data-act="wk-refolder" type="button">Change</button> <button class="link" data-act="wk-guide" type="button" title="What agents know about this project: its context and memory">Agent guide</button></span>`;
 }
 
 /* ---------- events ---------- */

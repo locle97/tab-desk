@@ -104,8 +104,8 @@ try {
   await idle(1);
   step('a suggested question asks for the folder once, then the agent answers');
 
-  assert.match(await page.textContent('.ch-usage'), /^Context \d+k of 200k\s*\$0\.12 so far\s*Open in terminal$/);
-  assert.match(await page.getAttribute('.ch-ctx', 'title'), /^Assistant has \d+% of its context in use/);
+  assert.match(await page.textContent('.ch-usage'), /^Chat size \d+k of 200k\s*\$0\.12 so far\s*Open in terminal$/);
+  assert.match(await page.getAttribute('.ch-ctx', 'title'), /^Assistant uses \d+% of what it can hold/);
   await shot('usage');
   assert.match(await page.getAttribute('.ch-usage [data-act=ag-term]', 'title'), /Assistant’s session[\s\S]*\/context[\s\S]*\/usage[\s\S]*claude --resume \S+$/);
   await page.click('.ch-usage [data-act=ag-term]');
@@ -418,6 +418,114 @@ try {
   const asked = (await runs()).find(r => r.task === 'Is it?');
   assert.match(readFileSync(join(agentsDir, asked.id, 'prompt.txt'), 'utf8'), /^Is it\?\n\n# The page I mean\n.*issues\/12\nThe words I marked there:\n> the total is wrong/);
   step('"Chat about" a page opens its card’s chat with the page and the marked words in it');
+
+  /* The card's context: written by agents, opened by the next chat. */
+  await page.bringToFront();
+  await row('Saved cards').locator('.b-name').click();
+  await page.click('.b-views [data-view=context]');
+  await page.waitForSelector('.cx-none:has-text("Nothing to remember yet")');
+  await shot('context-empty');
+  await page.click('.b-views [data-view=chat]');
+  await ask('Why is the total wrong?');
+  await page.waitForSelector('[data-chf]');
+  await page.fill('[data-chf]', repo);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.ch-msg .md table', { timeout: 15000 });
+  await page.waitForSelector('.ch-done');
+  const noteOf = title => page.evaluate(async t => Object.values((await chrome.storage.local.get('cardContext')).cardContext || {}).flatMap(c => c.notes).find(n => n.title === t) || null, title);
+  await page.click('.ch-msg [data-act=ch-save]');
+  await page.waitForSelector('.ch-wrote.now:has-text("Assistant is writing the note")');
+  assert.equal(await page.locator('.ch-msg').count(), 1, 'the save isn’t a message of its own');
+  await shot('context-saving');
+  await page.waitForSelector('.ch-msg .ch-wrote:has-text("Saved to context: Why the second discount is wrong")', { timeout: 15000 });
+  assert.equal(await page.locator('.ch-msg').count(), 1);
+  const inView = sel => page.locator(sel).last().evaluate(n => { const a = n.getBoundingClientRect(), b = n.closest('.ch-log').getBoundingClientRect(); return a.top >= b.top - 1 && a.bottom <= b.bottom + 1; });
+  assert.equal(await inView('.ch-wrote'), true, 'saving leaves you where you were');
+  assert.equal(await page.locator('.ch-you').count(), 1);
+  assert.equal(await page.locator('.ch-acts [data-act=ch-next]').count(), 2, 'the answer keeps its questions');
+  await page.waitForSelector('.b-views [data-view=context]:has-text("Context 1")');
+  await shot('context-saved');
+  step('Save to context under an answer: its agent writes the note in its own words, shown under that answer');
+
+  // Words you mark.
+  const li = page.locator('.ch-msg .md li:has-text("one after the other")').last();
+  await li.scrollIntoViewIfNeeded();
+  const box = await li.boundingBox();
+  await page.mouse.move(box.x + 2, box.y + box.height / 2); await page.mouse.down(); await page.mouse.move(box.x + 210, box.y + box.height / 2, { steps: 5 }); await page.mouse.up();
+  await page.waitForSelector('.ch-mark');
+  await shot('context-mark');
+  await page.click('.ch-mark');
+  await page.waitForSelector('.ch-wrote:has-text("How codes stack")', { timeout: 15000 });
+  assert.equal(await page.locator('.ch-mark').count(), 0);
+  await page.click('.ch-wrote:has-text("How codes stack") [data-act=ch-unwrite]');
+  await page.waitForSelector('.ch-wrote:has-text("How codes stack")', { state: 'detached' });
+  assert.equal(await noteOf('How codes stack'), null);
+  step('marked words can be saved too, and Undo takes a note back');
+
+  await ask('Wrap up please');
+  await page.waitForSelector('.ch-wrote:has-text("Updated in context: Where it stands")', { timeout: 15000 });
+  await page.waitForSelector('.ch-wrote:has-text("Retries may take up to 8 seconds")');
+  assert.doesNotMatch(await page.textContent('.ch-log'), /CARD NOW|CONTEXT NOTE|END NOTE/);
+  assert.equal(await inView('.ch-wrote'), true, 'and the new answer is in view');
+  await shot('context-wrote');
+  await page.click('.ch-wrote:has-text("Retries may take") [data-act=cx-show]');
+  await page.waitForSelector('.b-detail.v-context .cx-note:has-text("Retries") .cx-body');
+  assert.match(await page.textContent('.cx-now'), /It waits for a review from alice\.\s*Assistant, /);
+  assert.equal(await page.locator('.cx-note').count(), 2);
+  assert.equal(await page.locator('.p-context :is(input, textarea)').count(), 0, 'nobody types here');
+  await shot('context-tab');
+  step('an agent keeps the context by itself, and the card’s Context tab shows it');
+
+  await page.click('.cx-note:has-text("Retries") [data-act=cx-forget]');
+  await page.waitForSelector('.toast:has-text("Forgotten: Retries may take up to 8 seconds")');
+  await page.waitForFunction(() => document.querySelectorAll('.cx-note').length === 1);
+  await page.click('.toast [data-undo]');
+  await page.waitForFunction(() => document.querySelectorAll('.cx-note').length === 2);
+  await page.click('.cx-note:has-text("Retries") [data-act=cx-discuss]');
+  await page.waitForSelector('.ch-about:has-text("Retries may take up to 8 seconds")');
+  await shot('context-discuss');
+  await page.click('.ch-about [data-act=ch-no-page]');
+  step('a note can be forgotten (and brought back), or go with your next message');
+
+  await page.click('[data-act=ch-new]');
+  await page.waitForSelector('.ch-empty:has-text("starts with this card’s context and tabs")');
+  await ask('Pick up the fix');
+  await page.waitForSelector('.ch-got:has-text("Assistant started with this card’s context.")', { timeout: 15000 });
+  await page.waitForSelector('.ch-msg .md:has-text("Done.")', { timeout: 15000 });
+  await page.click('.ch-got [data-act=ch-got]');
+  await page.waitForFunction(() => document.querySelectorAll('.ch-notes b').length === 2);
+  await shot('context-new-chat');
+  const picked = (await runs()).find(r => r.task === 'Pick up the fix');
+  const given = readFileSync(join(agentsDir, picked.id, 'prompt.txt'), 'utf8');
+  assert.match(given, /# This card’s context[^\n]*\nWhere it stands \(Assistant, [\d-]+\): The fix is in #139/);
+  const file = /- Why the second discount is wrong \([^)]*\): (\S+\.md)/.exec(given)[1];
+  assert.match(readFileSync(file, 'utf8'), /The fix belongs in `cart\/discounts\.js`/);
+  await page.click('.b-views [data-view=context]');
+  await page.click('.cx-note:has-text("Why the second") .cx-head');
+  await page.click('.cx-note:has-text("Why the second") [data-act=cx-from]');
+  await page.waitForSelector('.b-detail.v-chat .ch-msg .md table');
+  await page.click('.b-dhead [data-act=b-full]');
+  await page.waitForSelector('.b-detail.full .p-context .cx-now');
+  await shot('context-full');
+  await page.click('.b-dhead [data-act=b-full]');
+  step('a new chat starts from the context, shows which notes it opened, and a note leads back to its chat');
+
+  await panel.bringToFront();
+  if (await panel.isVisible('.b-detail')) await panel.click('.b-dhead [data-act=b-close]');
+  await panel.click('.b-row:has(.nm:text-is("Saved cards")) .b-name');
+  await panel.click('.b-views [data-view=context]');
+  await panel.waitForSelector('.cx-note');
+  assert.equal(await panel.evaluate(() => { const n = document.querySelector('.b-side'); return n.scrollWidth <= n.clientWidth && document.querySelector('.b-views').scrollWidth <= document.querySelector('.b-views').clientWidth; }), true);
+  if (SHOTS) { await panel.emulateMedia({ colorScheme: 'dark' }); await panel.waitForTimeout(300); await panel.screenshot({ path: join(SHOTS, 'context-panel-dark.png') }); }
+  await page.bringToFront();
+
+  // A guide of your own that doesn't ask for it.
+  await page.evaluate(() => chrome.storage.local.set({ agentGuide: { v: 2, instructions: 'Be brief.', tabs: [], projects: {} } }));
+  await page.click('.b-views [data-view=context]');
+  await page.click('.cx-ask [data-act=cx-guide]');
+  await page.waitForSelector('.cx-ask', { state: 'detached' });
+  assert.match(await page.evaluate(async () => (await chrome.storage.local.get('agentGuide')).agentGuide.instructions), /^Be brief\.\n\n# The card's context/);
+  step('a guide of your own gets the part about the context on a click');
 
   assert.deepEqual(errors, []);
   step('no page errors');

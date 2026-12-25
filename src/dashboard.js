@@ -803,7 +803,7 @@ function handleAction(act, row, e) {
   const g = card ? groupById(+card.dataset.card) : null;
   const ws = () => workspaces.find(w => w.id === act.closest('[data-wid]').dataset.wid);
   if (a.startsWith('pr-') && PRUI.handlePrAction(a, act, e)) return;
-  if ((a.startsWith('b-') || a.startsWith('ag-') || a.startsWith('wk-') || a.startsWith('ch-') || a === 'md-copy') && B.handleBoardAction(a, act, e)) return;
+  if ((a.startsWith('b-') || a.startsWith('ag-') || a.startsWith('wk-') || a.startsWith('ch-') || a.startsWith('cx-') || a === 'md-copy') && B.handleBoardAction(a, act, e)) return;
   switch (a) {
     case 'select':
       e.stopPropagation();

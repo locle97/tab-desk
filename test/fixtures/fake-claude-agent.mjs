@@ -4,6 +4,7 @@
 // reads a message sent while it works after its current step, answers late ones in a turn of their own, and ends with its input. It writes notes.txt in its folder, and its arguments
 // to $FAKE_CLAUDE_LOG. The prompt picks what happens: "ask" ends with a NEEDS YOU question, "sleep" waits
 // a long time (to be stopped), "why" answers with Markdown, "slow" takes a few more steps, "jira" asks whether it may search Jira and run a command,
+// "wrap up" writes to the card's context, "Save … to the card’s context" answers with a note, "pick up" opens the notes it was given,
 // "fail" ends with an error result, "crash" exits without a result.
 import { writeFileSync, appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -145,6 +146,7 @@ async function turn(input) {
   await out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't3', name: 'Bash', input: { command: 'git push origin main' } }] } });
   await out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't3', is_error: true, content: 'Permission to use Bash with command git push origin main has been denied.' }] } });
   await read();
+  if (/pick up/i.test(task)) for (const [f] of input.matchAll(/\S+note-[a-z0-9]+\.md/g)) { readFileSync(f, 'utf8'); await out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `n${f}`, name: 'Read', input: { file_path: f } }] } }); }
   if (/slow/.test(task)) for (let i = 1; i <= 6; i++) { await out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `w${i}`, name: 'Bash', input: { command: `gh run view ${i}` } }] } }); await pause(300); await read(); }
   const did = [];
   if (/jira/i.test(task)) {
@@ -155,8 +157,11 @@ async function turn(input) {
   }
   if (/sleep/.test(task)) await pause(60000);
   if (/crash/.test(task)) process.exit(3);
-  if (/fail/.test(task)) { await out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 529 overloaded', num_turns: 2, total_cost_usd: 0.01, api_error_status: 529 }); process.exit(1); }
+  if (/fail/.test(task) && !/^Save /.test(task)) { await out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 529 overloaded', num_turns: 2, total_cost_usd: 0.01, api_error_status: 529 }); process.exit(1); }
   const said = (did.length ? `\n\nI ${did.join(' and ')}.` : '') + (joined.length ? `\n\nAlso read: ${joined.join(' | ')}` : '');
-  const result = (/\bwhy\b/i.test(task) ? MARKDOWN : /\blearn\b/.test(task) ? 'The tests run with Docker up.\n\nREMEMBER: Start Docker before npm test, or 12 tests fail.\nREMEMBER: api_key: abc123' : /\bask\b/.test(task) ? 'I fixed the test, but the e2e run needs a key.\n\nNEEDS YOU: Where should STRIPE_TEST_KEY come from?' : `Done. Wrote notes.txt for: ${input.trim().split('\n')[0]}`) + said;
+  const note = (title, text) => `CONTEXT NOTE: ${title}\n${text}\nEND NOTE`;
+  const result = (/^Save (?:this|your answer) to the card/.test(task) ? (/^> .*one after the/m.test(input) ? note('How codes stack', 'You marked this rule: codes apply one after the other, and the total is rounded once.') : note('Why the second discount is wrong', 'The second code is taken from the first price, not the discounted one.\n\nThe fix belongs in `cart/discounts.js`.'))
+    : /wrap up/i.test(task) ? `The fix is in #139, and its checks pass.\n\nCARD NOW: The fix is in #139 and its checks pass. It waits for a review from alice.\n\n${note('Retries may take up to 8 seconds', 'You decided this: the retry stays as it is, and the test waits 10 seconds.')}`
+    : /\bwhy\b/i.test(task) ? MARKDOWN : /\blearn\b/.test(task) ? 'The tests run with Docker up.\n\nREMEMBER: Start Docker before npm test, or 12 tests fail.\nREMEMBER: api_key: abc123' : /\bask\b/.test(task) ? 'I fixed the test, but the e2e run needs a key.\n\nNEEDS YOU: Where should STRIPE_TEST_KEY come from?' : `Done. Wrote notes.txt for: ${input.trim().split('\n')[0]}`) + said;
   await out({ type: 'result', subtype: 'success', is_error: false, result, num_turns: 4, total_cost_usd: (args.includes('--resume') ? 0.12 : 0) + 0.12 * turns });
 }

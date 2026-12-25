@@ -2,7 +2,8 @@
 // page sends it (the pump, work-run.js), so nothing is sent twice and a message
 // goes out even when you close Tab Desk right after. Rules and shapes: chat.js.
 
-import { CHATS_KEY, OLD_KEY, emptyChat, syncChat, nextToSend, sessionFor, levelFor, modelFor, chatPrompt, switchChat, closeChat, toResolve, resolveChats, unresolveChats } from './chat.js';
+import { CHATS_KEY, OLD_KEY, emptyChat, syncChat, nextToSend, sessionFor, levelFor, modelFor, chatPrompt, switchChat, closeChat, toResolve, resolveChats, unresolveChats, answerParts, seeOpened } from './chat.js';
+import { CONTEXT_KEY, applyContext, undoWrote, forgetNote, putBackNote } from './context.js';
 import { startRun, sayRun, needFiles, refreshRuns, listRuns, resolveRuns, loadAgents, loadFolders } from './agent-runs.js';
 import { loadItems, contextOfTabs, repoOf, folderFor, placeOf, pumpSteps, itemFor } from './work-run.js';
 import { explainItems } from './guide.js';
@@ -10,15 +11,15 @@ import { loadGuide } from './guide-store.js';
 import { newId } from './work.js';
 import { imageData, cleanImages } from './images.js';
 
-/** { all: { item id: its open chat }, old: { item id: [earlier chats] } } */
-export async function loadChats() { const got = await chrome.storage.local.get([CHATS_KEY, OLD_KEY]); return { all: got[CHATS_KEY] || {}, old: got[OLD_KEY] || {} }; }
+/** { all: { item id: its open chat }, old: { item id: [earlier chats] }, context: { item id: what its agents wrote down (context.js) } } */
+export async function loadChats() { const got = await chrome.storage.local.get([CHATS_KEY, OLD_KEY, CONTEXT_KEY]); return { all: got[CHATS_KEY] || {}, old: got[OLD_KEY] || {}, context: got[CONTEXT_KEY] || {} }; }
 
 let chain = Promise.resolve();
-/** Read-modify-write of every chat, one at a time across the pages and the background page. fn({ all, old }) returns what changed, as { all, old }. */
+/** Read-modify-write of every chat, one at a time across the pages and the background page. fn({ all, old, context }) returns what changed, in the same shape. */
 function edit(fn) {
   const step = async () => {
     const was = await loadChats(), out = { ...was, ...await fn(was) };
-    const set = { ...(out.all !== was.all && { [CHATS_KEY]: out.all }), ...(out.old !== was.old && { [OLD_KEY]: out.old }) };
+    const set = { ...(out.all !== was.all && { [CHATS_KEY]: out.all }), ...(out.old !== was.old && { [OLD_KEY]: out.old }), ...(out.context !== was.context && { [CONTEXT_KEY]: out.context }) };
     if (Object.keys(set).length) await chrome.storage.local.set(set);
     return out;
   };
@@ -36,10 +37,10 @@ const editChatOf = (itemId, id, fn) => edit(({ all, old }) => {
 });
 const patchMsg = (itemId, id, p) => editChatOf(itemId, id, c => ({ ...c, msgs: c.msgs.map(m => (m.id === id ? { ...m, ...p } : m)) }));
 
-/** Say something in a card's chat. group: { id, name }; o: { text, agent, edit (may change files), model, keep (as it was allowed before), images, about }. */
-export async function say(group, { text, agent, edit: allow = false, model = '', keep = false, images = [], about = null }) {
+/** Say something in a card's chat. group: { id, name }; o: { text, agent, edit (may change files), model, keep (as it was allowed before), images, about, save (chat.js) }. */
+export async function say(group, { text, agent, edit: allow = false, model = '', keep = false, images = [], about = null, save = null }) {
   const item = await itemFor(group);
-  const msg = { id: newId(), at: Date.now(), from: 'you', text: text.trim(), agentId: agent.id, agentName: agent.name, edit: allow, ...(model ? { model } : {}), keep, state: 'queued', ...(images.length ? { images } : {}), ...(about ? { about } : {}) };
+  const msg = { id: newId(), at: Date.now(), from: 'you', text: text.trim(), agentId: agent.id, agentName: agent.name, edit: allow, ...(model ? { model } : {}), keep, state: 'queued', ...(images.length ? { images } : {}), ...(about ? { about } : {}), ...(save ? { save } : {}) };
   await edit(({ all }) => { const c = all[item.id] || emptyChat(); return { all: { ...all, [item.id]: { ...c, id: c.id || newId(), msgs: [...c.msgs, msg] } } }; });
   return msg;
 }
@@ -90,6 +91,20 @@ export async function deleteChat(itemId, chatId) {
 }
 export const putBack = (itemId, chat) => edit(({ old }) => ({ old: { ...old, [itemId]: [...(old[itemId] || []), closeChat(chat)] } }));
 
+/** Take back what an answer wrote to the context. i: which of its `wrote`. */
+export const undoWrite = (itemId, msgId, i) => edit(({ all, old, context }) => {
+  const m = chatWith({ all, old }, itemId, msgId)?.msgs.find(x => x.id === msgId), w = m?.wrote?.[i];
+  if (!w || w.undone) return {};
+  const mark = c => (c && has(msgId)(c) ? { ...c, msgs: c.msgs.map(x => (x === m ? { ...m, wrote: m.wrote.map(y => (y === w ? { ...w, undone: true } : y)) } : x)) } : c);
+  return { context: { ...context, [itemId]: undoWrote(context[itemId], w, msgId) }, ...(all[itemId] && has(msgId)(all[itemId]) ? { all: { ...all, [itemId]: mark(all[itemId]) } } : { old: { ...old, [itemId]: old[itemId].map(mark) } }) };
+});
+/** Take a note out of a card's context. Returns what puts it back, or null when it was gone. */
+export async function forget(itemId, id) {
+  let note = null;
+  await edit(({ context }) => { const c = context[itemId]; note = c?.notes.find(n => n.id === id) || null; return note ? { context: { ...context, [itemId]: forgetNote(c, id) } } : {}; });
+  return note && (() => edit(({ context }) => ({ context: { ...context, [itemId]: putBackNote(context[itemId], note) } })));
+}
+
 /** The files of a prompt with their bytes. An image that's gone is said so in the text. Returns { text, files }. */
 async function withFiles({ text, files }) {
   if (!files.length) return { text, files };
@@ -115,7 +130,7 @@ async function send(itemId, msg) {
   await patchMsg(itemId, msg.id, { state: 'sending', sendingAt: Date.now(), error: '' });
   try {
     const [items, stored, runs, agents, folders, guide, got] = await Promise.all([loadItems(), loadChats(), listRuns(), loadAgents(), loadFolders(), loadGuide(), chrome.storage.local.get('prBadges')]);
-    const item = items[itemId], chat = chatWith(stored, itemId, msg.id);
+    const item = items[itemId], chat = chatWith(stored, itemId, msg.id), context = stored.context[itemId];
     const agent = agents.find(a => a.id === msg.agentId);
     if (!agent) throw new Error(`${msg.agentName || 'That agent'} isn’t on your team any more. Pick another agent.`);
     const { groupId, tabs, stage } = await placeOf(item);
@@ -125,20 +140,20 @@ async function send(itemId, msg) {
     const fresh = async () => {
       const folder = folderFor(item, agent, folders, repo);
       if (!folder) throw new Error('Pick the folder it works in, then try again.');
-      const p = chatPrompt({ item, msg, chat, stage, items: about }), sent = await withFiles(p);
+      const p = chatPrompt({ item, msg, chat, stage, items: about, context }), sent = await withFiles(p);
       const r = await startRun({ agent, level, model, chat: true, chatId: chat.id, itemId, group: item.name, groupId, task: msg.text || 'Look at this', prompt: sent.text, files: sent.files, folder, branch: pr?.head && !/^(main|master)$/.test(pr.head) ? pr.head : '', repo, prUrl: pr?.url || '' });
       return { id: r.id, p, joined: false };
     };
     let res;
     if (!run) res = await fresh();
     else {
-      const p = chatPrompt({ item, msg, chat, run, stage, items: about }), sent = await withFiles(p);
+      const p = chatPrompt({ item, msg, chat, run, stage, items: about, context }), sent = await withFiles(p);
       // The helper may have lost the session (dismissed, another computer): start a new one, with the chat so far.
       res = await sayRun(run.id, { msgId: msg.id, text: sent.text, files: sent.files, level, model }).then(r => ({ id: run.id, p, joined: r.joined }), e => { if (e.code === 'gone') return fresh(); throw e; });
     }
     await editChatOf(itemId, msg.id, c => {
       const kept = new Set(c.msgs.map(m => m.id));
-      return { ...c, told: { ...c.told, [res.id]: res.p.told }, heard: { ...c.heard, [res.id]: [...new Set([...(c.heard?.[res.id] || heardSoFar(c, run, res)), ...res.p.heard])].filter(id => kept.has(id)) },
+      return { ...c, told: { ...c.told, [res.id]: res.p.told }, toldContext: { ...c.toldContext, [res.id]: res.p.toldContext }, heard: { ...c.heard, [res.id]: [...new Set([...(c.heard?.[res.id] || heardSoFar(c, run, res)), ...res.p.heard])].filter(id => kept.has(id)) },
         msgs: c.msgs.map(m => (m.id === msg.id ? { ...m, state: 'sent', runId: res.id, joined: res.joined, sentAt: Date.now(), ...(res.p.got ? { got: res.p.got } : {}) } : m)) };
     });
   } catch (e) {
@@ -155,22 +170,39 @@ async function send(itemId, msg) {
   return true;
 }
 
+/** Take what new answers say into the card's context, once: an answer with `wrote` was read. Returns { chat, context }. */
+function readContext(chat, context) {
+  let c = context;
+  const msgs = chat.msgs.map(m => {
+    if (m.from !== 'agent' || m.wrote) return m;
+    const { context: ops } = answerParts(m.text);
+    if (!ops.length) return m;
+    const got = applyContext(c, ops, { at: m.at, who: m.name, runId: m.runId, chatId: chat.id, msg: m.id });
+    c = got.context;
+    return { ...m, wrote: got.wrote };
+  });
+  return { chat: msgs.some((m, i) => m !== chat.msgs[i]) ? { ...chat, msgs } : chat, context: c };
+}
+
 let cleaned = 0;
 /** Bring the chats up to date with the runs, then send what can go. Background page only. */
 export async function pumpChats() {
   for (let i = 0; i < 50; i++) {
     const [items, runs, agents] = await Promise.all([loadItems(), listRuns(), loadAgents()]);
     const { all, old } = await edit(was => {
-      const all = {}, old = {};
+      const all = {}, old = {}, context = {};
       for (const [id, item] of Object.entries(items)) {
-        const c = syncChat(was.all[id], item, runs);
-        if (was.all[id] || c.msgs.length) all[id] = c;
+        let kept = was.context[id];
+        const upToDate = x => { const r = readContext(seeOpened(syncChat(x, item, runs), item, runs), kept); kept = r.context; return r.chat; };
         // An agent may still be answering in a chat you left.
-        if (was.old[id]) { const list = was.old[id].map(x => syncChat(x, item, runs)); old[id] = list.some((x, i) => x !== was.old[id][i]) ? list : was.old[id]; }
+        if (was.old[id]) { const list = was.old[id].map(upToDate); old[id] = list.some((x, i) => x !== was.old[id][i]) ? list : was.old[id]; }
+        const c = upToDate(was.all[id]);
+        if (was.all[id] || c.msgs.length) all[id] = c;
+        if (kept) context[id] = kept;
       }
-      // A forgotten card's chats go with it.
+      // A forgotten card's chats and context go with it.
       const same = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
-      return { all: same(all, was.all) ? was.all : all, old: same(old, was.old) ? was.old : old };
+      return { all: same(all, was.all) ? was.all : all, old: same(old, was.old) ? was.old : old, context: same(context, was.context) ? was.context : context };
     });
     if (Date.now() - cleaned > 3600 * 1000) {
       cleaned = Date.now();

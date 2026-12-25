@@ -10,6 +10,7 @@ import {
 } from './agents.js';
 import { ALLOWED_KEY, addAllowed, ruleFor, rulesOf } from './allowed.js';
 import { loadGuide, loadMemory, learnFrom } from './guide-store.js';
+import { CONTEXT_KEY, contextFor } from './context.js';
 import { explainItems, buildSystem, projectKey } from './guide.js';
 
 export const ALARM = 'agents';
@@ -76,16 +77,19 @@ export async function startRun(o) {
   const effort = o.effort || a.effort || settings.claudeCodeEffort || 'medium';
   const id = newRunId();
   const [guide, memory] = await Promise.all([loadGuide(), loadMemory()]);
-  const task = o.prompt || buildTask(o.task, { group: o.group, items: explainItems(guide, o.items, o.task) });
+  // A chat's prompt has the card's context already (chatPrompt). Without files, an agent on an older helper still starts.
+  const context = !o.prompt && o.itemId && (await chrome.storage.local.get(CONTEXT_KEY))[CONTEXT_KEY]?.[o.itemId];
+  const kept = context && await needFiles().then(() => contextFor(context), () => null);
+  const task = o.prompt || [buildTask(o.task, { group: o.group, items: explainItems(guide, o.items, o.task) }), ...(kept?.lines || [])].join('\n'), files = o.files || kept?.files;
   // Memory gets what the rest leaves free, so a long guide never keeps an agent from starting.
   const system = room => buildSystem(a, guide, { folder: o.folder, memory: memory[projectKey(o.folder)] || [], room });
   const reply = await ask({ type: 'agent-start', run: {
     id, folder: o.folder, model: o.model || a.model, effort, level: o.level || a.level, branch: o.branch || '', others: folderBusy(running, o.folder).map(r => r.name),
-    system: system(HELPER_ROOM - system(0).length - task.length), task, asks: true, allow: rulesOf(await loadAllowed()), minutes: a.minutes, usd: a.usd, name: a.name, ...(o.files?.length ? { files: o.files } : {}),
+    system: system(HELPER_ROOM - system(0).length - task.length), task, asks: true, allow: rulesOf(await loadAllowed()), minutes: a.minutes, usd: a.usd, name: a.name, ...(files?.length ? { files } : {}),
   } }, 240000);
   const rec = mergeState({
     id, agentId: a.id, name: a.name, color: a.color, level: o.level || a.level, group: o.group, groupId: o.groupId ?? null, task: String(o.task).trim(), folder: o.folder,
-    model: o.model || a.model, effort, minutes: a.minutes, usd: a.usd, prUrl: o.prUrl || '', ...(o.itemId ? { itemId: o.itemId } : {}), ...(o.chat ? { chat: true, talk: true, chatId: o.chatId || '' } : {}), created: Date.now(), seen: false,
+    model: o.model || a.model, effort, minutes: a.minutes, usd: a.usd, prUrl: o.prUrl || '', ...(o.itemId ? { itemId: o.itemId } : {}), ...(kept ? { toldContext: kept.told } : {}), ...(o.chat ? { chat: true, talk: true, chatId: o.chatId || '' } : {}), created: Date.now(), seen: false,
   }, reply.run);
   await edit(list => [rec, ...list.filter(r => r.id !== id)]);
   if (o.repo && o.folder) {

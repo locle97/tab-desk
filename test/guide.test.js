@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanGuide, matchesTab, aboutUrl, explainItems, factsOf, withoutFacts, addFacts, editFacts, buildSystem, systemParts, spoken, missingSignals, DEFAULT_INSTRUCTIONS, MAX_GUIDE, MAX_MEMORY, MEMORY_BUDGET } from '../src/lib/guide.js';
+import { cleanGuide, matchesTab, aboutUrl, explainItems, factsOf, withoutFacts, addFacts, editFacts, buildSystem, systemParts, spoken, missingSignals, DEFAULT_INSTRUCTIONS, CONTEXT_SECTION, MAX_GUIDE, MAX_MEMORY, MEMORY_BUDGET } from '../src/lib/guide.js';
 import { contextLines, finishOf, notification } from '../src/lib/agents.js';
 
 const guide = cleanGuide({ v: 2, instructions: ' Use English. ', tabs: [{ pattern: 'github.com', about: 'Code' }, { pattern: 'github.com/acme/api', about: 'The payments API' }, { pattern: 'x.com', about: ' ' }], projects: { '~/code/app/': 'Our app.', '~/empty': '' } });
@@ -59,7 +59,7 @@ test('the instructions start as the default; older ones move into its rules sect
   assert.equal(cleanGuide({ v: 2, instructions: ' ' }).instructions, '');
   assert.equal(spoken('A\n  // note\nsee https://x.dev // y\n//z'), 'A\nsee https://x.dev // y');
   // The default saved untouched when cards had to-dos becomes today's; one you changed stays.
-  const was = DEFAULT_INSTRUCTIONS.replace(/# Working with other agents\n[\s\S]*?\n\n?(?=# )/, `# Working with other agents
+  const was = DEFAULT_INSTRUCTIONS.replace(CONTEXT_SECTION, '').replace(/# Working with other agents\n[\s\S]*?\n\n?(?=# )/, `# Working with other agents
 // A card can have several to-dos, each with its own agent.
 - When your task is one to-do on a card, do only that one. The others belong to other agents or to me.
 - Use what teammates found. Don't repeat work they have already proven.
@@ -69,7 +69,7 @@ test('the instructions start as the default; older ones move into its rules sect
   assert.notEqual(was, DEFAULT_INSTRUCTIONS);
   assert.equal(cleanGuide({ v: 2, instructions: was }).instructions, DEFAULT_INSTRUCTIONS);
   assert.equal(cleanGuide({ v: 2, instructions: `${was} Mine.` }).instructions, `${was} Mine.`);
-  assert.deepEqual(missingSignals('// NOT DONE:\nNEEDS YOU: REMEMBER:').map(s => s.word), ['NOT DONE:']);
+  assert.deepEqual(missingSignals('// NOT DONE:\nNEEDS YOU: REMEMBER:').map(s => s.word), ['NOT DONE:', 'CARD NOW:', 'CONTEXT NOTE:']);
 });
 
 test('the system prompt is only the guide and the agent’s own instructions; memory keeps to its room', () => {
